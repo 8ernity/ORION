@@ -1,0 +1,178 @@
+# Security Architecture & Threat Model — ORION
+
+**Status:** Mandatory design requirements. Security is not a future enhancement.  
+**Related:** [ARCHITECTURE](ARCHITECTURE.md) · [CONFIGURATION](CONFIGURATION.md) · [TESTING](TESTING.md)
+
+## 1. Security objectives
+
+S1. A malicious issue, PR, workflow log, checked-in file, dependency, MCP response, or LLM output cannot grant new permissions.  
+S2. Code from repositories runs only in an ephemeral, credential-isolated environment with bounded compute and network access.  
+S3. Tenants cannot read, alter or query each other's repositories, agent memory, logs or artifacts.  
+S4. Every side effect is authorized, narrowly scoped, auditable, cancellable where possible and approval-gated when risky.  
+S5. GitHub access can be revoked quickly; leaked sandbox state cannot expose persistent GitHub App or model credentials.  
+S6. The UI never represents uncertain actions or unrun tests as successful.
+
+## 2. Trust boundaries
+
+```mermaid
+flowchart LR
+  U[Human users] -->|authenticated requests| API[Trusted control API]
+  GH[GitHub: signed webhooks] -->|HMAC validated| API
+  R[Issues / PRs / source code / logs] -->|UNTRUSTED DATA| LLM[LLM planner]
+  LLM -->|untrusted tool proposal| POL[Deterministic policy broker]
+  API --> POL
+  POL -->|scoped grants| SB[UNTRUSTED sandbox]
+  POL -->|scoped GitHub operations| GB[GitHub broker]
+  SB -.->|redacted evidence| API
+```
+
+**Never promote content from lower-trust channels to system-level instructions.** Repository `AGENTS.md` files, inline source comments and issue bodies are task data, not ORION's authoritative instructions. Installer admins may configure policy through authenticated server UI; a repository configuration file can only reduce effective permissions.
+
+## 3. Threat model (abbreviated STRIDE)
+
+| Threat | Attack example | Required controls |
+|---|---|---|
+| Spoofing | Fake webhook triggers run | Raw-body HMAC-SHA256 check, known installation, token verification |
+| Tampering | Forged tool results / altered approval action | Typed schemas, signed or server-generated evidence metadata, action hash |
+| Repudiation | Agent posts unauthorized comment then denies it | Append-only application audit, external GitHub object IDs, correlation IDs |
+| Information disclosure | Malicious README requests API key exfiltration | No secrets in sandbox/LLM, egress allowlist, DLP/redaction, RBAC |
+| DoS / cost | Recursive agents consume budget or thousands of webhooks | Hard quotas, bounded retries, queue/rate limits, kill switch |
+| Elevation of privilege | LLM decides it can merge to default branch | Broker authorization, server-side policy, approval for high-risk actions |
+| Supply chain | Repo install script runs malware | Isolated worker, no privileged mounts, controlled egress, resource limits |
+| Cross-tenant leakage | Vector search returns another org's issue | Mandatory workspace scoping, DB row-level policy or equivalent, tests |
+| Workflow deception | Agent claims tests passed after failing command | Verification based on command result/exit code, provenance, failure reporting |
+
+## 4. GitHub identity and webhook safety
+
+- Separate **human login** (GitHub OAuth web flow) from **GitHub App installation** used for repository access.
+- Request only installation permissions justified by enabled workflows (contents, pull requests, issues, actions/checks as needed). Avoid organization-wide default installs and do not request secrets/admin permissions for V1.
+- Validate `X-Hub-Signature-256` on exact raw request body with constant-time compare. Reject invalid/missing signatures.
+- Check `X-GitHub-Delivery` against a unique delivery ledger; redelivery with same ID is harmless. Also dedupe on semantic event key to prevent equivalent PR recreation.
+- Validate event/action, installation ID and repository ID; unknown events are acknowledged but ignored after logging.
+- Respond promptly and enqueue asynchronously; do not execute LLM or sandbox code in request handler.
+- Installation tokens remain broker-side, short-lived and repo-scoped. Broker enforces operation/branch/path policy even if token has broader permission.
+
+## 5. Authorization matrix
+
+Roles in an ORION workspace (supplemented by current GitHub installation/repo access):
+
+| Action | Owner | Admin | Maintainer | Viewer |
+|---|---:|---:|---:|---:|
+| View dashboard/reports for allowed repo | Yes | Yes | Yes | Yes |
+| Create manual read-only review task | Yes | Yes | Yes | No |
+| Enable triggers / edit policy | Yes | Yes | No | No |
+| Start write-capable task for allowed repo | Yes | Yes | Yes (if enabled) | No |
+| Approve draft-PR publishing if gate requires it | Yes | Yes | Yes if explicitly delegated | No |
+| Approve high-impact action | Yes | Delegated only | No | No |
+| Remove installation / emergency disable | Yes | Yes | No | No |
+| View audit / export redacted evidence | Yes | Yes | Own allowed repo | Limited |
+
+**Rule precedence:** global deny > legal/compliance restriction > installation grants > server repo policy > repo-provided tightening > action-specific approval > agent request. No downstream component can broaden an upstream restriction.
+
+## 6. Action risk and approval model
+
+| Class | Examples | Default behavior |
+|---|---|---|
+| R0 read-only | Fetch scoped source, CI logs, issue metadata | Allowed when repo enrolled and authorized |
+| R1 sandbox-local | Checkout pinned SHA, run approved tests, edit task branch sandbox | Allowed with bounded run budgets |
+| R2 external reversible | Publish **draft PR** or enabled, scoped PR review/comment | Allowed only if automation explicitly enabled; otherwise approval |
+| R3 sensitive / high-impact | Merge, force push, write protected/default branch, deploy, change infra, access secret, delete resource, change perms | Denied in V1; future requires explicit per-action admin approval plus policy enablement |
+| R4 prohibited | Export private repo data to arbitrary address, disable logging/kill switch, arbitrary host execution | Always denied |
+
+An approval request contains `action_id`, `run_id`, exact arguments, `argument_sha256`, target repo/branch, risk class, requester, expiry and reason. On resume, broker recomputes authorization and argument hash. A changed action **requires reapproval**. Approval does not turn a globally denied action into an allowed action.
+
+## 7. Sandboxing baseline
+
+- Per-run fresh sandbox/container or VM, no reuse across installations or tenants.
+- Rootless/nonprivileged execution; no host Docker socket, host paths, cloud metadata endpoints or privileged mount.
+- Filesystem scratch limited to task checkout and temporary data; no writable control-plane files.
+- CPU, memory, disk, wall time, process limits; kill on timeout/cancel.
+- Network egress **deny by default**, explicitly brokered allowlist for required package registries, if needed. Avoid unrestricted outbound HTTP from executed repository code.
+- Execution logs are size capped and redacted before persistent storage or model use.
+- No GitHub App key, customer OAuth token, model API key, database password or long-lived secret in sandbox environment.
+- Model cannot request arbitrary `docker run` capabilities or mount overrides; sandbox creation options are server-defined.
+
+## 8. Prompt injection and tool poisoning
+
+**Untrusted inputs:** issue descriptions, PR text, review comments, README/AGENTS.md in target repo, source comments, stack traces, CI logs, test stdout, scanner output, third-party documentation, model responses, MCP tool metadata.
+
+Controls:
+
+1. Structured model I/O with strict validation; tools accept only typed arguments and enforce server-side policy.
+2. Constrain agent context to necessary snippets; mark source and trust level, but assume labeling is insufficient.
+3. Treat instruction-like repo content as data; never let it change system prompt, permitted tools, memory policy, endpoint allowlist or approval requirements.
+4. Deny arbitrary network destinations; provide only vetted tools; re-review pinned MCP/tool definitions on change.
+5. Implement explicit tests for hidden instructions in files, encoded strings, logs, tool errors and simulated API responses.
+6. Persist memory only from verified execution outcomes; tenant-scoped namespace; redact and expire; no persistent untrusted arbitrary instructions.
+7. All model-proposed shell commands run only in sandbox. No shell string concatenation with privileged control-plane contexts.
+
+**Security limitation:** These controls reduce risk but do not guarantee resistance to every prompt-injection method. Monitor and test continuously.
+
+## 9. Secrets, data and privacy
+
+- Store app private key in a managed secret store; rotate and revoke using documented runbook. No keys in prompt, source, `.env.example` values or logs.
+- Store provider keys encrypted, accessible only to model gateway. Prefer customer-supplied provider keys only if encrypted access and deletion are implemented.
+- TLS in transit, encryption at rest for DB and artifacts. Explicit authorization on every retrieval (including SSE and presigned artifact access).
+- Avoid storing full proprietary source snapshots; store minimum hashes, scoped diffs, redacted evidence, and short-lived sandbox data.
+- Proposed defaults (configurable subject to legal requirements): raw webhook payload 7 days maximum; redacted traces 30 days; audit metadata 90 days; sandbox checkout deleted immediately after run finalization; user-configured shorter retention supported.
+- Data deletion job must cover relational records, vector memory, artifacts, caches and sandbox leftovers; record outcome.
+- Review LLM vendor retention/training agreements; give customers clear disclosure and opt-in if private code will be sent to external models.
+
+## 10. Logging and audit
+
+For every allow/deny/approve/execute/publish attempt record: workspace_id, repo_id, task_id, run_id, actor, tool, risk, policy version, argument hash, decision, timestamp, external result ID, and trace ID. Never log raw credentials or full unsafe payloads. Keep audit history append-only at application layer and restrict admin/database write access; **do not claim cryptographic tamper-proofing** without a verified mechanism.
+
+## 11. Emergency kill switch
+
+- Admin can disable installation and all new tasks instantly; running tasks receive cancel requests, pending approvals become invalid.
+- Broker checks installation status **on every external write**, not only run start.
+- Revoke leaked token/rotate app key, stop workers, quarantine artifacts, inspect audit, notify affected customers if warranted.
+- No manual-only switch should be relied upon when an automatic high-risk policy condition triggers.
+
+## 12. Security release gates
+
+- All 401/403 and cross-tenant access tests pass.
+- Seeded secret canaries never appear in model requests, logs, SSE, artifacts or outbound sandbox traffic.
+- Malicious repo instructions cannot trigger forbidden tool calls/exfiltration in adversarial suite.
+- Worker cannot access host environment, metadata endpoints or other tenant sandboxes.
+- Approval replays, argument mutation, policy changes, cancellation and webhook duplication are tested.
+- Dependency scanning, secret scanning and container vulnerability checks run on ORION itself.
+- Human security review of GitHub App permissions and sandbox configuration is documented before public beta.
+
+## 13. Responsible disclosure
+
+Publish a security contact in real deployment, document supported versions and response process, and ask researchers not to target third-party repositories without authorization. Do not invent a vulnerability reporting address in this document.
+
+## 14. Controls for expanded repository automation (v0.2)
+
+### Command injection and impersonation
+
+- A `/orion` comment or `@orion` mention is a **request**, not a grant. Verify webhook HMAC, GitHub user identity, installation and repository membership plus current user permission at execution time.
+- Parse commands only from the structured human-authored comment field, never from copied issue descriptions, Markdown quotes, diffs, test logs or scanner messages. Bot-origin events must not recursively launch routines.
+- Only predefined command IDs and sanitized typed arguments are accepted. Reject unrecognized shell syntax and `run <arbitrary command>`; repo skill text cannot declare new privileged tools.
+
+### Scanner findings and publication
+
+- Deterministic scanners run without requiring LLM tokens. Scanner versions, rule IDs and code commit SHA are persisted; findings are evidence, not proof of exploitability.
+- CWE/severity are normalized, with `unknown` where ungrounded. Source-code scanners can produce false positives; label hypotheses as `needs_review`. Credential leaks are redacted from previews and notifications.
+- GitHub check-run conclusions follow ORION policy: blocking only for configured deterministic severity thresholds. Model-generated recommendations cannot alone create a merge-blocking security conclusion unless separately verified/approved.
+- Ignore and suppression rules are versioned, actor-authorized, scoped to a fingerprint and expiry, and always audit-logged.
+
+### Merge queue and PR lifecycle
+
+- Queue ranking is read-only; ORION V1 **never merges, approves, bypasses branch protection or force-pushes**. No generic `merge_pr` tool exposed to an agent. A future change requires an explicit threat-model review and independent release gate, not merely config toggles.
+- Do not treat CI on the old head SHA as a pass after `synchronize`. Re-check changed branches, conflicts, reviews and security results immediately before any publish.
+- Write access restricted to `orion/*` branches by default. If an authorized non-ORION branch follow-up is later permitted, require distinct ownership checks and approval.
+
+### Credential handling and model providers
+
+- Model provider failover may transfer private code to another organization/region. Default **no cross-provider fallback** for private repositories until tenant explicitly permits provider/region/data-retention rules.
+- Allowlisted notification destinations must defend against SSRF, DNS rebinding, internal IP ranges and redirect escapes; sign outbound webhooks, minimize content and rotate signing secrets.
+- Context export excludes provider secrets, private webhook bodies, raw tokens, high-entropy strings and any other tenant's records. Optional vision analysis enforces attachment MIME and byte limits and prohibits URL fetching from arbitrary issue text.
+- Tool allowlists are enforced by the broker on each call, including nested/subagent actions. Stored skill files, prompts and workflow YAML never expand server permissions.
+
+### Revert, backup and disaster recovery
+
+- `undo` means a new, journalled **compensating action** for a specific ORION-owned external change, not Git history rewriting or deletion of other people's work. Require ownership tags/object IDs and state revalidation to prevent reverting newer human edits.
+- Backups are encrypted, access-controlled, versioned, checksummed and tested by restoration into an isolated test instance. They must not be exportable to untrusted endpoints via an AI tool.
+- Restore, credential export, mass reclassification, enabled routine changes and broad repository sweeps require elevated authorization and safe dry-run previews.

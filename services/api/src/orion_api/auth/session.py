@@ -1,0 +1,73 @@
+"""Session token signing, verification, and CSRF protection."""
+
+import base64
+import hashlib
+import hmac
+import json
+import time
+from typing import Any
+
+from fastapi import HTTPException, status
+
+
+def sign_token(data: dict[str, Any], secret: str, ttl_seconds: int = 86400) -> str:
+    """Creates an HMAC-SHA256 signed session token with an expiration timestamp."""
+    payload = data.copy()
+    payload["exp"] = int(time.time()) + ttl_seconds
+    raw_json = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64_payload = base64.urlsafe_b64encode(raw_json).decode("utf-8")
+
+    sig = hmac.new(secret.encode("utf-8"), b64_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{b64_payload}.{sig}"
+
+
+def verify_token(token: str, secret: str) -> dict[str, Any]:
+    """Verifies a signed token and returns its decoded payload.
+
+    Raises HTTPException(401) on invalid signature or expiration.
+    """
+    if "." not in token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed session token format",
+        )
+
+    b64_payload, signature = token.split(".", 1)
+
+    expected_sig = hmac.new(secret.encode("utf-8"), b64_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected_sig):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session token signature",
+        )
+
+    try:
+        raw_json = base64.urlsafe_b64decode(b64_payload.encode("utf-8"))
+        payload: dict[str, Any] = json.loads(raw_json.decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Malformed session token payload: {e}",
+        ) from e
+
+    exp = payload.get("exp")
+    if not exp or int(time.time()) > exp:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session token has expired",
+        )
+
+    return payload
+
+
+def generate_csrf_token(session_id: str, csrf_secret: str) -> str:
+    """Derives a deterministic CSRF token bound to a session ID."""
+    return hmac.new(csrf_secret.encode("utf-8"), session_id.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_csrf_token(csrf_token: str | None, session_id: str, csrf_secret: str) -> bool:
+    """Validates the CSRF token matches the expected hash for the session."""
+    if not csrf_token:
+        return False
+    expected = generate_csrf_token(session_id, csrf_secret)
+    return hmac.compare_digest(csrf_token, expected)

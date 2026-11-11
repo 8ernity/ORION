@@ -1,0 +1,176 @@
+/**
+ * Strongly-typed domain models matching ORION OpenAPI contracts.
+ */
+
+export type WorkflowType =
+  | "ISSUE_TO_PR"
+  | "CI_REPAIR"
+  | "PR_REVIEW"
+  | "DEPENDENCY_UPDATE"
+  | "SECURITY_REMEDIATION";
+
+export type RunStatus =
+  | "RECEIVED"
+  | "VALIDATING"
+  | "QUEUED"
+  | "PLANNING"
+  | "EXECUTING"
+  | "AWAITING_APPROVAL"
+  | "VERIFYING"
+  | "REVIEWING"
+  | "DELIVERING"
+  | "SUCCEEDED"
+  | "BLOCKED"
+  | "FAILED"
+  | "CANCELLED"
+  | "TIMED_OUT";
+
+export type RiskClass = "R0" | "R1" | "R2" | "R3" | "R4";
+
+export type CheckStatus =
+  | "pending"
+  | "running"
+  | "passed"
+  | "failed"
+  | "not_run"
+  | "timed_out";
+
+export interface CheckEvidence {
+  name: string;
+  status: CheckStatus;
+  exit_code?: number | null;
+  duration_ms?: number | null;
+  command: string[];
+  artifact_id?: string | null;
+  reason?: string | null;
+}
+
+export interface TaskSummary {
+  task_id: string;
+  run_id?: string | null;
+  repo_id: string;
+  workflow_type: WorkflowType;
+  status: RunStatus;
+  objective: string;
+  created_at: string;
+}
+
+export interface RunDetail {
+  run_id: string;
+  attempt: number;
+  status: RunStatus;
+  base_commit_sha: string;
+  model_cost_usd: number;
+  tool_calls_used: number;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface TaskDetail {
+  task_id: string;
+  workspace_id: string;
+  repo_id: string;
+  workflow_type: WorkflowType;
+  status: RunStatus;
+  objective: string;
+  run?: RunDetail | null;
+  checks: CheckEvidence[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  run_id: string;
+  action_id: string;
+  argument_hash: string;
+  proposed_tool: string;
+  risk_class: RiskClass;
+  required_role: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "revoked" | "consumed";
+  reason: string;
+  expires_at: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  service: string;
+  timestamp: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  workspace_id: string;
+  repo_id?: string | null;
+  user_id?: string | null;
+  title: string;
+  model: string;
+  mode: string;
+  permission_profile: string;
+  status: string;
+  sandbox_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  reasoning_content?: string | null;
+  tool_call_json?: Record<string, any> | null;
+  verification_json?: Record<string, any> | null;
+  created_at: string;
+}
+
+export interface WorkspaceFileNode {
+  name: string;
+  path: string;
+  type: "file" | "directory";
+  size?: number;
+  modified?: boolean;
+  children?: WorkspaceFileNode[];
+}
+
+export interface ExecCommandResult {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
+export interface PolicyRule {
+  id: string;
+  name: string;
+  description: string;
+  deny_paths: string[];
+  allowed_tools: string[];
+  denied_tools: string[];
+  risk_threshold_requires_approval: RiskClass;
+}
+
+export interface RepoPolicySpec {
+  version: number;
+  enabled: boolean;
+  allowed_workflows: string[];
+  allowed_branches: string[];
+  protected_branches: string[];
+  allowed_paths: string[];
+  prohibited_paths: string[];
+  max_tool_calls: number;
+  max_repair_cycles: number;
+  max_runtime_minutes: number;
+  max_model_cost_usd: number;
+  max_changed_files: number;
+  require_approval_for_draft_pr: boolean;
+  custom_rules: PolicyRule[];
+}
+
+export interface RepositorySummary {
+  id: string;
+  workspace_id: string;
+  full_name: string;
+  enabled: boolean;
+}

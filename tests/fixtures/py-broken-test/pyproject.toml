@@ -1,0 +1,4 @@
+[project]
+name = "broken-calc"
+version = "0.1.0"
+dependencies = []

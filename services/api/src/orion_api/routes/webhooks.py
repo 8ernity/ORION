@@ -1,0 +1,364 @@
+"""GitHub Webhook Receiver with HMAC validation, App lifecycle handling, deduplication, and task ingestion."""
+
+import hashlib
+import hmac
+import json
+import logging
+from datetime import datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from orion_api.config import get_settings
+from orion_api.db.models import (
+    Installation,
+    Repository,
+    Run,
+    Task,
+    WebhookDelivery,
+)
+from orion_api.db.session import get_db
+from orion_contracts.models import RunStatus, WorkflowType
+from orion_contracts.webhooks import WebhookIntakeResult
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["webhooks"])
+
+
+def verify_github_signature(raw_body: bytes, signature_header: str | None, secret: str) -> bool:
+    """Verifies X-Hub-Signature-256 using HMAC-SHA256 with constant-time comparison."""
+    if not signature_header or not signature_header.startswith("sha256="):
+        return False
+    received_signature = signature_header[len("sha256=") :]
+    expected_mac = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(received_signature, expected_mac)
+
+
+def compute_event_semantic_key(
+    repo_id: str,
+    workflow_type: str,
+    source_kind: str,
+    source_id: str,
+    head_sha: str,
+) -> str:
+    """Computes a deterministic semantic identity hash for a task."""
+    raw = f"{repo_id}:{workflow_type}:{source_kind}:{source_id}:{head_sha}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+async def handle_installation_lifecycle(
+    event: str,
+    payload: dict[str, Any],
+    db: AsyncSession,
+) -> str:
+    """Handles GitHub App installation suspension, deletion, and repository updates."""
+    installation_info = payload.get("installation", {})
+    github_install_id = installation_info.get("id")
+    action = payload.get("action")
+
+    if not github_install_id:
+        return "No installation ID in payload"
+
+    stmt = select(Installation).where(Installation.github_installation_id == github_install_id)
+    res = await db.execute(stmt)
+    installation = res.scalar_one_or_none()
+
+    if not installation:
+        return f"Installation {github_install_id} not tracked locally"
+
+    if event == "installation":
+        if action in ("deleted", "suspend"):
+            installation.active = False
+            # Disable all associated repositories and cancel active tasks
+            repos_stmt = select(Repository).where(Repository.installation_id == installation.id)
+            repos_res = await db.execute(repos_stmt)
+            for repo in repos_res.scalars().all():
+                repo.enabled = False
+                # Cancel running tasks
+                tasks_stmt = select(Task).where(
+                    Task.repo_id == repo.id,
+                    Task.status.not_in(
+                        [
+                            RunStatus.SUCCEEDED.value,
+                            RunStatus.BLOCKED.value,
+                            RunStatus.FAILED.value,
+                            RunStatus.CANCELLED.value,
+                            RunStatus.TIMED_OUT.value,
+                        ]
+                    ),
+                )
+                tasks_res = await db.execute(tasks_stmt)
+                for task in tasks_res.scalars().all():
+                    task.status = RunStatus.CANCELLED.value
+                    task.updated_at = datetime.utcnow()
+            await db.commit()
+            return f"Installation {github_install_id} suspended/deleted; repos disabled and tasks cancelled"
+
+        elif action == "unsuspend":
+            installation.active = True
+            await db.commit()
+            return f"Installation {github_install_id} unsuspended"
+
+    elif event == "installation_repositories" and action == "removed":
+        removed_repos = payload.get("repositories_removed", [])
+        for r in removed_repos:
+            gid = r.get("id")
+            if gid:
+                repo_stmt = select(Repository).where(
+                    Repository.installation_id == installation.id,
+                    Repository.github_repo_id == gid,
+                )
+                repo_res = await db.execute(repo_stmt)
+                target_repo = repo_res.scalar_one_or_none()
+                if target_repo:
+                    target_repo.enabled = False
+        await db.commit()
+        return "Removed repositories disabled"
+
+    return f"Processed {event}.{action}"
+
+
+@router.post("/webhooks/github", response_model=WebhookIntakeResult, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/api/v1/webhooks/github",
+    response_model=WebhookIntakeResult,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def github_webhook_endpoint(
+    request: Request,
+    response: Response,
+    x_hub_signature_256: str | None = Header(None, alias="X-Hub-Signature-256"),
+    x_github_delivery: str | None = Header(None, alias="X-GitHub-Delivery"),
+    x_github_event: str | None = Header(None, alias="X-GitHub-Event"),
+    db: AsyncSession = Depends(get_db),
+) -> WebhookIntakeResult:
+    """Intakes GitHub webhooks, verifies HMAC signature, deduplicates, and enqueues tasks."""
+    settings = get_settings()
+
+    # 1. Read bounded raw request body
+    raw_body = await request.body()
+    if len(raw_body) > 25 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Webhook payload exceeds limit"
+        )
+
+    # 2. Verify HMAC signature
+    if not verify_github_signature(raw_body, x_hub_signature_256, settings.github_webhook_secret):
+        logger.warning(
+            "Webhook signature verification failed",
+            extra={"delivery_id": x_github_delivery, "event": x_github_event},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing X-Hub-Signature-256 signature",
+        )
+
+    # 3. Delivery ID validation
+    if not x_github_delivery:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing X-GitHub-Delivery header",
+        )
+
+    # 4. Check for duplicate delivery
+    stmt = select(WebhookDelivery).where(WebhookDelivery.github_delivery_id == x_github_delivery)
+    result = await db.execute(stmt)
+    existing_delivery = result.scalar_one_or_none()
+
+    if existing_delivery:
+        logger.info(
+            "Duplicate webhook delivery received; acknowledging without re-execution",
+            extra={"delivery_id": x_github_delivery},
+        )
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason="Duplicate webhook delivery acknowledged",
+            delivery_id=x_github_delivery,
+            task_id=UUID(existing_delivery.task_id) if existing_delivery.task_id else None,
+            duplicate=True,
+        )
+
+    # 5. Parse JSON payload
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Malformed JSON payload: {e}",
+        ) from e
+
+    # 6. Extract installation and repository metadata
+    installation_info = payload.get("installation", {})
+    installation_id = installation_info.get("id") or 0
+    repo_info = payload.get("repository", {})
+    github_repo_id = repo_info.get("id")
+    repo_full_name = repo_info.get("full_name", "")
+    action = payload.get("action")
+    payload_digest = hashlib.sha256(raw_body).hexdigest()
+
+    # Record delivery
+    new_delivery = WebhookDelivery(
+        github_delivery_id=x_github_delivery,
+        installation_id=installation_id,
+        event_type=x_github_event or "unknown",
+        action=action,
+        payload_digest=payload_digest,
+    )
+    db.add(new_delivery)
+    await db.flush()
+
+    # 7. Check for GitHub App Lifecycle Events
+    if x_github_event in ("installation", "installation_repositories"):
+        msg = await handle_installation_lifecycle(x_github_event, payload, db)
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=msg,
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    # 8. Workflow Event Mapping
+    workflow_type: WorkflowType | None = None
+    source_kind: str = x_github_event or "unknown"
+    source_id: str = ""
+    head_sha: str = "0" * 40
+    objective: str = ""
+
+    if x_github_event in ("workflow_run", "check_run") and action == "completed":
+        wf_run = payload.get("workflow_run") or payload.get("check_run", {})
+        conclusion = wf_run.get("conclusion")
+        if conclusion == "failure":
+            workflow_type = WorkflowType.CI_REPAIR
+            source_id = str(wf_run.get("id", ""))
+            head_sha = wf_run.get("head_sha", "0" * 40)
+            objective = (
+                f"Diagnose and repair failing CI check '{wf_run.get('name', 'build')}' on {head_sha[:7]}"
+            )
+
+    elif x_github_event == "issues" and action in ("opened", "labeled"):
+        issue = payload.get("issue", {})
+        label = payload.get("label", {}).get("name", "") if action == "labeled" else ""
+        # Accept opened issues or labeled with orion/fix/bug
+        if action == "opened" or "fix" in label.lower() or "bug" in label.lower() or "orion" in label.lower():
+            workflow_type = WorkflowType.ISSUE_TO_PR
+            source_id = str(issue.get("number", ""))
+            objective = f"Resolve issue #{issue.get('number')}: {issue.get('title', '')}"
+
+    elif x_github_event == "pull_request" and action in ("opened", "synchronize"):
+        pr = payload.get("pull_request", {})
+        workflow_type = WorkflowType.PR_REVIEW
+        source_id = str(pr.get("number", ""))
+        head_sha = pr.get("head", {}).get("sha", "0" * 40)
+        objective = f"Review pull request #{pr.get('number')} at commit {head_sha[:7]}"
+
+    # If event does not map to an enabled workflow, acknowledge safely
+    if not workflow_type or not github_repo_id:
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Event {x_github_event}.{action} acknowledged without task creation",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    # 9. Repository Enrollment and Enablement Verification
+    repo_stmt = select(Repository).where(Repository.github_repo_id == github_repo_id)
+    repo_res = await db.execute(repo_stmt)
+    repo = repo_res.scalar_one_or_none()
+
+    if not repo:
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Repository {repo_full_name} is not enrolled in ORION",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    if not repo.enabled:
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Automation is disabled on repository {repo_full_name}",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    # 10. Semantic Deduplication Key
+    semantic_key = compute_event_semantic_key(
+        repo_id=repo.id,
+        workflow_type=workflow_type.value,
+        source_kind=source_kind,
+        source_id=source_id,
+        head_sha=head_sha,
+    )
+
+    # Check if task already exists
+    task_stmt = select(Task).where(Task.repo_id == repo.id, Task.semantic_key == semantic_key)
+    task_res = await db.execute(task_stmt)
+    existing_task = task_res.scalar_one_or_none()
+
+    if existing_task:
+        new_delivery.task_id = existing_task.id
+        await db.commit()
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Task already exists for semantic key {semantic_key[:8]}",
+            delivery_id=x_github_delivery,
+            task_id=UUID(existing_task.id),
+            duplicate=True,
+        )
+
+    # 11. Transactionally Create Task and Initial Run
+    task_id = str(uuid4())
+    run_id = str(uuid4())
+
+    new_task = Task(
+        id=task_id,
+        workspace_id=repo.workspace_id,
+        repo_id=repo.id,
+        workflow_type=workflow_type.value,
+        source_kind=source_kind,
+        source_id=source_id,
+        semantic_key=semantic_key,
+        objective=objective,
+        status=RunStatus.QUEUED.value,
+    )
+    db.add(new_task)
+
+    new_run = Run(
+        id=run_id,
+        task_id=task_id,
+        attempt=1,
+        status=RunStatus.PLANNING.value,
+        base_commit_sha=head_sha,
+        started_at=datetime.utcnow(),
+    )
+    db.add(new_run)
+
+    new_delivery.task_id = task_id
+    await db.commit()
+
+    logger.info(
+        "Created and enqueued new task from webhook",
+        extra={
+            "task_id": task_id,
+            "run_id": run_id,
+            "workflow": workflow_type.value,
+            "repo": repo_full_name,
+        },
+    )
+
+    return WebhookIntakeResult(
+        accepted=True,
+        status_code=202,
+        reason=f"Created task {task_id} for workflow {workflow_type.value}",
+        delivery_id=x_github_delivery,
+        task_id=UUID(task_id),
+        duplicate=False,
+    )
