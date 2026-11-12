@@ -7,6 +7,11 @@ import os
 import time
 from typing import Any, AsyncGenerator
 
+from dotenv import find_dotenv, load_dotenv
+
+# Ensure .env is loaded into os.environ
+load_dotenv(find_dotenv(usecwd=True))
+
 from orion_orchestrator.providers.anthropic import AnthropicAdapter
 from orion_orchestrator.providers.base import (
     ModelProviderError,
@@ -50,7 +55,7 @@ class ProviderRegistry:
                 name="groq",
                 base_url="https://api.groq.com/openai/v1",
                 api_key=groq_key,
-                default_model="llama-3.3-70b-versatile",
+                default_model="qwen/qwen3.8-27b",
             )
         )
 
@@ -102,7 +107,7 @@ class ProviderRegistry:
         self.register(
             GeminiAdapter(
                 api_key=gemini_key,
-                default_model="gemini-2.0-flash",
+                default_model="gemini-3.1-flash-lite",
             )
         )
 
@@ -117,7 +122,7 @@ class ProviderRegistry:
 
         # Cloudflare Workers AI
         cf_account = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-        cf_token = os.getenv("CLOUDFLARE_API_TOKEN")
+        cf_token = os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_API_KEY")
         self.register(
             CloudflareWorkersAIAdapter(
                 account_id=cf_account,

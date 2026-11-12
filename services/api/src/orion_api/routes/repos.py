@@ -4,7 +4,11 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from orion_api.auth.dependencies import get_current_user, require_role
+from orion_api.auth.dependencies import (
+    get_current_user,
+    get_user_workspace_ids,
+    require_role,
+)
 from orion_api.db.models import Approval, AuditEvent, Repository, Run, Task, User
 from orion_api.db.session import get_db
 from orion_contracts.models import ApprovalStatus, RunStatus, UserRole
@@ -27,6 +31,11 @@ class RepoSummary(BaseModel):
 
 @router.get(
     "/workspaces/{workspace_id}/repos",
+    response_model=list[RepoSummary],
+    dependencies=[Depends(require_role(UserRole.VIEWER))],
+)
+@router.get(
+    "/api/v1/workspaces/{workspace_id}/repos",
     response_model=list[RepoSummary],
     dependencies=[Depends(require_role(UserRole.VIEWER))],
 )
@@ -58,10 +67,15 @@ async def list_workspace_repositories(
     response_model=list[RepoSummary],
 )
 async def list_all_repositories(
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[RepoSummary]:
-    """Lists all enrolled repositories for dashboard and CLI overview."""
-    stmt = select(Repository)
+    """Lists enrolled repositories accessible to the authenticated user's workspaces."""
+    user_ws_ids = await get_user_workspace_ids(current_user.id, db)
+    if not user_ws_ids:
+        return []
+
+    stmt = select(Repository).where(Repository.workspace_id.in_(user_ws_ids))
     result = await db.execute(stmt)
     records = result.scalars().all()
     return [
@@ -80,6 +94,11 @@ async def list_all_repositories(
 
 @router.post(
     "/repos/{repo_id}/enable",
+    response_model=RepoSummary,
+    dependencies=[Depends(require_role(UserRole.ADMIN))],
+)
+@router.post(
+    "/api/v1/repos/{repo_id}/enable",
     response_model=RepoSummary,
     dependencies=[Depends(require_role(UserRole.ADMIN))],
 )
@@ -124,6 +143,11 @@ async def enable_repository(
 
 @router.post(
     "/repos/{repo_id}/disable",
+    response_model=RepoSummary,
+    dependencies=[Depends(require_role(UserRole.ADMIN))],
+)
+@router.post(
+    "/api/v1/repos/{repo_id}/disable",
     response_model=RepoSummary,
     dependencies=[Depends(require_role(UserRole.ADMIN))],
 )

@@ -15,12 +15,14 @@ import {
   Key,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
-import { RepoPolicySpec } from "../../types/contracts";
+import { RepoPolicySpec, RepositorySummary } from "../../types/contracts";
 
 export default function SecurityPolicyPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [repos, setRepos] = useState<RepositorySummary[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<string>("default");
 
   const [policy, setPolicy] = useState<RepoPolicySpec>({
     version: 1,
@@ -39,11 +41,16 @@ export default function SecurityPolicyPage() {
     custom_rules: [],
   });
 
-  const loadPolicy = async () => {
+  const loadData = async (targetRepoId?: string) => {
     try {
       setLoading(true);
-      // Fetch default policy if available
-      const p = await api.getRepoPolicy("default").catch(() => null);
+      const reposList = await api.listRepos().catch(() => []);
+      setRepos(reposList);
+
+      const repoToFetch = targetRepoId || (reposList.length > 0 ? reposList[0].id : "default");
+      setSelectedRepo(repoToFetch);
+
+      const p = await api.getRepoPolicy(repoToFetch).catch(() => null);
       if (p) setPolicy(p);
     } catch (err) {
       console.error("Failed to load policy", err);
@@ -53,14 +60,28 @@ export default function SecurityPolicyPage() {
   };
 
   useEffect(() => {
-    loadPolicy();
+    loadData();
   }, []);
+
+  const handleRepoChange = async (repoId: string) => {
+    setSelectedRepo(repoId);
+    try {
+      setLoading(true);
+      const p = await api.getRepoPolicy(repoId).catch(() => null);
+      if (p) setPolicy(p);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSave = async () => {
     try {
       setSaving(true);
-      await api.updateRepoPolicy("default", policy);
-      setMessage("Policy guardrails successfully updated and active.");
+      await api.updateRepoPolicy(selectedRepo, policy);
+      const repoName = repos.find((r) => r.id === selectedRepo)?.full_name || "default repository";
+      setMessage(`Policy guardrails successfully updated for ${repoName}.`);
     } catch (err) {
       setMessage(`Policy saved locally: ${(err as Error).message}`);
     } finally {
@@ -69,24 +90,37 @@ export default function SecurityPolicyPage() {
   };
 
   return (
-    <div className="flex h-screen flex-1 flex-col bg-[#0f0f11] text-zinc-100 overflow-hidden">
+    <div className="flex h-screen flex-1 flex-col bg-[#171717] text-[#F5F5F5] overflow-hidden select-none">
       {/* Header */}
-      <header className="flex h-14 items-center justify-between border-b border-[#26262a] px-6 bg-[#141416]">
+      <header className="flex h-12 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
         <div className="flex items-center gap-3">
-          <img src="/logo.png" alt="ORION Logo" className="h-7 w-7 object-contain" />
+          <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
           <div>
-            <h1 className="text-sm font-semibold text-zinc-100">Security & Policy Center</h1>
-            <p className="text-[10px] text-zinc-500 font-mono">
-              Autonomous Risk Tiers (R0-R4), Branch Locks & Guardrails
+            <h1 className="text-xs font-semibold text-[#F5F5F5]">Security Center & Policy Guardrails</h1>
+            <p className="text-[10px] text-[#949494] font-mono">
+              Autonomous Risk Tiers (R0-R4), Branch Locks & Boundaries
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-3">
-          <button
-            onClick={loadPolicy}
+          <select
+            value={selectedRepo}
+            onChange={(e) => handleRepoChange(e.target.value)}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-lg border border-[#26262a] bg-[#1a1a1e] px-2.5 py-1 text-xs text-zinc-300 hover:bg-[#222228] transition"
+            className="rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] outline-none hover:border-[#404040] transition"
+          >
+            {repos.length === 0 && <option value="default">Default Repository Policy</option>}
+            {repos.map((r) => (
+              <option key={r.id} value={r.id} className="bg-[#262626]">
+                {r.full_name}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={() => loadData(selectedRepo)}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] transition"
           >
             <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Reset
@@ -94,7 +128,7 @@ export default function SecurityPolicyPage() {
           <button
             onClick={handleSave}
             disabled={saving}
-            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-medium text-white transition disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-lg bg-[#F5F5F5] text-[#171717] px-3 py-1 text-xs font-medium hover:bg-[#E5E5E5] transition disabled:opacity-40"
           >
             <Save className="h-3.5 w-3.5" />
             {saving ? "Saving..." : "Save Policy"}
@@ -103,9 +137,9 @@ export default function SecurityPolicyPage() {
       </header>
 
       {message && (
-        <div className="bg-emerald-600/10 border-b border-emerald-500/20 px-6 py-2 text-xs text-emerald-300 flex items-center justify-between">
+        <div className="bg-[#262626] border-b border-[#303030] px-6 py-2 text-xs text-[#F5F5F5] flex items-center justify-between">
           <span>{message}</span>
-          <button onClick={() => setMessage(null)} className="text-zinc-500 hover:text-zinc-300">
+          <button onClick={() => setMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
             &times;
           </button>
         </div>
@@ -115,56 +149,56 @@ export default function SecurityPolicyPage() {
       <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-5xl">
         {/* Security Posture Cards */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-[#121c16] flex items-center gap-3">
-            <ShieldCheck className="h-5 w-5 text-emerald-400 shrink-0" />
+          <div className="p-3.5 rounded-xl border border-[#303030] bg-[#202020] flex items-center gap-3">
+            <ShieldCheck className="h-5 w-5 text-[#4CAF74] shrink-0" />
             <div>
-              <div className="text-xs font-semibold text-emerald-300">Secret Redaction</div>
-              <div className="text-[10px] text-zinc-400 font-mono">Active (Regex + Canaries)</div>
+              <div className="text-xs font-semibold text-[#F5F5F5]">Secret Redaction</div>
+              <div className="text-[10px] text-[#949494] font-mono">Active (Regex + Canaries)</div>
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-[#121c16] flex items-center gap-3">
-            <Lock className="h-5 w-5 text-emerald-400 shrink-0" />
+          <div className="p-3.5 rounded-xl border border-[#303030] bg-[#202020] flex items-center gap-3">
+            <Lock className="h-5 w-5 text-[#4CAF74] shrink-0" />
             <div>
-              <div className="text-xs font-semibold text-emerald-300">Branch Locking</div>
-              <div className="text-[10px] text-zinc-400 font-mono">Reentrancy & Collision Safe</div>
+              <div className="text-xs font-semibold text-[#F5F5F5]">Branch Locking</div>
+              <div className="text-[10px] text-[#949494] font-mono">Reentrancy & Collision Safe</div>
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-[#121c16] flex items-center gap-3">
-            <FileCode className="h-5 w-5 text-emerald-400 shrink-0" />
+          <div className="p-3.5 rounded-xl border border-[#303030] bg-[#202020] flex items-center gap-3">
+            <FileCode className="h-5 w-5 text-[#4CAF74] shrink-0" />
             <div>
-              <div className="text-xs font-semibold text-emerald-300">Sandbox Isolation</div>
-              <div className="text-[10px] text-zinc-400 font-mono">Stripped Envs & Path Bounds</div>
+              <div className="text-xs font-semibold text-[#F5F5F5]">Sandbox Isolation</div>
+              <div className="text-[10px] text-[#949494] font-mono">Stripped Envs & Path Bounds</div>
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-[#121c16] flex items-center gap-3">
-            <Sliders className="h-5 w-5 text-emerald-400 shrink-0" />
+          <div className="p-3.5 rounded-xl border border-[#303030] bg-[#202020] flex items-center gap-3">
+            <Sliders className="h-5 w-5 text-[#4CAF74] shrink-0" />
             <div>
-              <div className="text-xs font-semibold text-emerald-300">Zero Autonomous Merge</div>
-              <div className="text-[10px] text-zinc-400 font-mono">Draft PRs Only (V1 Invariant)</div>
+              <div className="text-xs font-semibold text-[#F5F5F5]">Zero Autonomous Merge</div>
+              <div className="text-[10px] text-[#949494] font-mono">Draft PRs Only (R0 Invariant)</div>
             </div>
           </div>
         </div>
 
         {/* Policy Configuration Form */}
-        <div className="border border-[#26262c] rounded-xl bg-[#141416] p-5 space-y-5">
-          <div className="flex items-center justify-between border-b border-[#222226] pb-3">
+        <div className="border border-[#303030] rounded-xl bg-[#202020] p-5 space-y-5">
+          <div className="flex items-center justify-between border-b border-[#303030] pb-3">
             <div>
-              <h2 className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
+              <h2 className="text-xs font-semibold text-[#F5F5F5] uppercase tracking-wider">
                 Guardrail Rules & Thresholds
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-[#949494] mt-0.5">
                 Define the autonomy boundaries and safety restrictions enforced for this repository.
               </p>
             </div>
-            <label className="flex items-center gap-2 cursor-pointer text-xs text-zinc-300">
+            <label className="flex items-center gap-2 cursor-pointer text-xs text-[#C7C7C7]">
               <input
                 type="checkbox"
                 checked={policy.enabled}
                 onChange={(e) => setPolicy({ ...policy, enabled: e.target.checked })}
-                className="h-4 w-4 rounded border-zinc-700 bg-zinc-800 text-violet-600 focus:ring-violet-500"
+                className="h-4 w-4 rounded border-[#383838] bg-[#262626] text-[#F5F5F5] focus:ring-0"
               />
               Enable Policy Enforcement
             </label>
@@ -172,7 +206,7 @@ export default function SecurityPolicyPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1">
+              <label className="block text-xs font-medium text-[#C7C7C7] mb-1">
                 Protected Branches (Comma separated)
               </label>
               <input
@@ -184,13 +218,13 @@ export default function SecurityPolicyPage() {
                     protected_branches: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
                   })
                 }
-                className="w-full rounded-lg border border-[#2a2a30] bg-[#1a1a1e] px-3 py-2 text-xs font-mono text-zinc-200 focus:border-violet-500 focus:outline-none"
+                className="w-full rounded-lg border border-[#303030] bg-[#262626] px-3 py-2 text-xs font-mono text-[#F5F5F5] focus:border-[#404040] focus:outline-none"
               />
-              <span className="text-[10px] text-zinc-500">Autonomous agents cannot directly push to these branches.</span>
+              <span className="text-[10px] text-[#949494]">Autonomous agents cannot directly push to these branches.</span>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1">
+              <label className="block text-xs font-medium text-[#C7C7C7] mb-1">
                 Prohibited Paths (Glob patterns, comma separated)
               </label>
               <input
@@ -202,7 +236,7 @@ export default function SecurityPolicyPage() {
                     prohibited_paths: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
                   })
                 }
-                className="w-full rounded-lg border border-[#2a2a30] bg-[#1a1a1e] px-3 py-2 text-xs font-mono text-zinc-200 focus:border-violet-500 focus:outline-none"
+                className="w-full rounded-lg border border-[#303030] bg-[#262626] px-3 py-2 text-xs font-mono text-[#F5F5F5] focus:border-[#404040] focus:outline-none"
               />
               <span className="text-[10px] text-zinc-500">Files matching these patterns are blocked from agent edits.</span>
             </div>

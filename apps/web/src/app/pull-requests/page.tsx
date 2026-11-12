@@ -79,25 +79,25 @@ export default function PullRequestsPage() {
       : resolvedApprovals;
 
   return (
-    <div className="flex h-screen flex-1 flex-col bg-[#0f0f11] text-zinc-100 overflow-hidden">
+    <div className="flex h-screen flex-1 flex-col bg-[#171717] text-[#F5F5F5] overflow-hidden select-none">
       {/* Header */}
-      <header className="flex h-14 items-center justify-between border-b border-[#26262a] px-6 bg-[#141416]">
+      <header className="flex h-12 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
         <div className="flex items-center gap-3">
-          <img src="/logo.png" alt="ORION Logo" className="h-7 w-7 object-contain" />
+          <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
           <div>
-            <h1 className="text-sm font-semibold text-zinc-100">Pull Requests & Approvals</h1>
-            <p className="text-[10px] text-zinc-500 font-mono">
-              Autonomous Draft PR Governance & Pre-Merge Gate
+            <h1 className="text-xs font-semibold text-[#F5F5F5]">Pull Requests & Approvals</h1>
+            <p className="text-[10px] text-[#949494] font-mono">
+              Autonomous Draft PR Governance & Verification Gate
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="flex items-center rounded-lg bg-[#1a1a1e] border border-[#2a2a30] p-0.5 text-xs">
+          <div className="flex items-center rounded-lg bg-[#262626] border border-[#303030] p-0.5 text-xs">
             <button
               onClick={() => setFilter("all")}
               className={`px-2.5 py-1 rounded-md transition ${
-                filter === "all" ? "bg-violet-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+                filter === "all" ? "bg-[#383838] text-[#F5F5F5]" : "text-[#949494] hover:text-[#F5F5F5]"
               }`}
             >
               All ({approvals.length})
@@ -105,7 +105,7 @@ export default function PullRequestsPage() {
             <button
               onClick={() => setFilter("pending")}
               className={`px-2.5 py-1 rounded-md transition ${
-                filter === "pending" ? "bg-violet-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+                filter === "pending" ? "bg-[#383838] text-[#F5F5F5]" : "text-[#949494] hover:text-[#F5F5F5]"
               }`}
             >
               Pending ({pendingApprovals.length})
@@ -113,7 +113,7 @@ export default function PullRequestsPage() {
             <button
               onClick={() => setFilter("resolved")}
               className={`px-2.5 py-1 rounded-md transition ${
-                filter === "resolved" ? "bg-violet-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+                filter === "resolved" ? "bg-[#383838] text-[#F5F5F5]" : "text-[#949494] hover:text-[#F5F5F5]"
               }`}
             >
               Resolved ({resolvedApprovals.length})
@@ -123,7 +123,7 @@ export default function PullRequestsPage() {
           <button
             onClick={loadData}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-lg border border-[#26262a] bg-[#1a1a1e] px-2.5 py-1 text-xs text-zinc-300 hover:bg-[#222228] transition"
+            className="flex items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] transition"
           >
             <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
@@ -132,9 +132,9 @@ export default function PullRequestsPage() {
       </header>
 
       {message && (
-        <div className="bg-violet-600/10 border-b border-violet-500/20 px-6 py-2 text-xs text-violet-300 flex items-center justify-between">
+        <div className="bg-[#262626] border-b border-[#303030] px-6 py-2 text-xs text-[#F5F5F5] flex items-center justify-between">
           <span>{message}</span>
-          <button onClick={() => setMessage(null)} className="text-zinc-500 hover:text-zinc-300">
+          <button onClick={() => setMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
             &times;
           </button>
         </div>
@@ -242,16 +242,16 @@ export default function PullRequestsPage() {
         <div>
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
-              <GitBranch className="h-4 w-4 text-violet-400" />
-              <h2 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
+              <GitBranch className="h-4 w-4 text-[#949494]" />
+              <h2 className="text-xs font-semibold text-[#949494] uppercase tracking-wider">
                 Automated Pull Request Workflows
               </h2>
             </div>
-            <span className="text-xs text-zinc-500">{prTasks.length} PR workflow(s) recorded</span>
+            <span className="text-xs text-[#666666]">{prTasks.length} PR workflow(s) recorded</span>
           </div>
 
           {prTasks.length === 0 ? (
-            <div className="p-8 rounded-xl border border-[#222226] bg-[#141416] text-center text-xs text-zinc-500">
+            <div className="p-8 rounded-xl border border-[#303030] bg-[#202020] text-center text-xs text-[#666666]">
               No automated PR tasks recorded yet. Launch an autonomous session from Home.
             </div>
           ) : (
@@ -259,11 +259,11 @@ export default function PullRequestsPage() {
               {prTasks.map((t) => (
                 <div
                   key={t.task_id}
-                  className="p-4 rounded-xl border border-[#26262c] bg-[#141416] flex flex-col justify-between"
+                  className="p-4 rounded-xl border border-[#303030] bg-[#202020] flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-violet-600/20 text-violet-300 border border-violet-500/30">
+                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[#262626] text-[#F5F5F5] border border-[#383838]">
                         {t.workflow_type}
                       </span>
                       <span

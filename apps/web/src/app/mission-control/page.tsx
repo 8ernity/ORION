@@ -150,43 +150,43 @@ function MissionControlContent() {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#111113]">
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#171717] select-none">
       {/* Top Header */}
-      <header className="flex h-14 items-center justify-between border-b border-[#26262a] px-6 bg-[#141416]">
+      <header className="flex h-12 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
         <div className="flex items-center gap-3">
-          <img src="/logo.png" alt="ORION Logo" className="h-6 w-6 object-contain" />
-          <h1 className="text-sm font-semibold text-zinc-100">Mission Control</h1>
-          <span className="rounded bg-[#202026] px-2 py-0.5 text-[10px] font-mono text-zinc-400">
-            Administrative Cockpit
+          <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
+          <h1 className="text-xs font-semibold text-[#F5F5F5]">Mission Control</h1>
+          <span className="rounded bg-[#262626] px-2 py-0.5 text-[10px] font-mono text-[#949494] border border-[#303030]">
+            Autonomous Engine
           </span>
         </div>
 
         {/* Global Health Pill */}
         <div className="flex items-center gap-2">
           {health?.status === "ok" ? (
-            <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-0.5 text-xs text-emerald-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              All Systems Operational
+            <span className="flex items-center gap-1.5 rounded-full bg-[#4CAF74]/10 border border-[#4CAF74]/30 px-2.5 py-0.5 text-xs text-[#4CAF74]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#4CAF74]" />
+              API Ready
             </span>
           ) : (
-            <span className="flex items-center gap-1.5 rounded-full bg-amber-500/10 border border-amber-500/30 px-2.5 py-0.5 text-xs text-amber-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            <span className="flex items-center gap-1.5 rounded-full bg-[#D4A557]/10 border border-[#D4A557]/30 px-2.5 py-0.5 text-xs text-[#D4A557]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#D4A557]" />
               API Offline
             </span>
           )}
           <button
             onClick={loadHealthAndData}
             disabled={loading}
-            className="rounded p-1 text-zinc-400 hover:bg-[#222228] hover:text-zinc-200 transition"
+            className="rounded p-1 text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition"
             title="Refresh Data"
           >
-            <RotateCcw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
         </div>
       </header>
 
       {/* Tabs Bar */}
-      <div className="flex border-b border-[#26262a] px-6 bg-[#16161a]">
+      <div className="flex border-b border-[#303030] px-6 bg-[#1D1D1D] gap-1">
         {[
           { id: "tasks", label: `Tasks Board (${tasks.length})` },
           { id: "approvals", label: `Approval Queue (${approvals.length})` },
@@ -198,8 +198,8 @@ function MissionControlContent() {
             onClick={() => setActiveTab(tab.id as any)}
             className={`border-b-2 px-4 py-2.5 text-xs font-medium transition ${
               activeTab === tab.id
-                ? "border-violet-500 text-violet-400 bg-[#1c1c22]"
-                : "border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-[#1a1a1e]"
+                ? "border-[#F5F5F5] text-[#F5F5F5] bg-[#262626]"
+                : "border-transparent text-[#949494] hover:text-[#F5F5F5] hover:bg-[#202020]"
             }`}
           >
             {tab.label}
@@ -208,9 +208,9 @@ function MissionControlContent() {
       </div>
 
       {message && (
-        <div className="bg-violet-600/10 border-b border-violet-500/20 px-6 py-1.5 text-xs text-violet-300 flex items-center justify-between">
+        <div className="bg-[#262626] border-b border-[#303030] px-6 py-1.5 text-xs text-[#F5F5F5] flex items-center justify-between">
           <span>{message}</span>
-          <button onClick={() => setMessage(null)} className="text-zinc-500 hover:text-zinc-300">
+          <button onClick={() => setMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
             &times;
           </button>
         </div>
@@ -221,13 +221,13 @@ function MissionControlContent() {
         {/* TASKS TAB */}
         {activeTab === "tasks" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-1 border border-[#26262c] rounded-xl bg-[#18181c] p-4 flex flex-col h-[75vh]">
-              <h2 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider mb-3">
+            <div className="lg:col-span-1 border border-[#303030] rounded-xl bg-[#202020] p-4 flex flex-col h-[75vh]">
+              <h2 className="text-xs font-semibold text-[#949494] uppercase tracking-wider mb-3">
                 Autonomous Tasks
               </h2>
               <div className="flex-1 overflow-y-auto space-y-2 pr-1">
                 {tasks.length === 0 ? (
-                  <div className="text-center py-10 text-xs text-zinc-500">
+                  <div className="text-center py-10 text-xs text-[#666666]">
                     No background tasks enqueued.
                   </div>
                 ) : (
@@ -237,8 +237,8 @@ function MissionControlContent() {
                       onClick={() => handleSelectTask(t.task_id)}
                       className={`p-3 rounded-lg border transition cursor-pointer ${
                         selectedTask?.task_id === t.task_id
-                          ? "border-violet-500 bg-[#22222a]"
-                          : "border-[#2a2a30] bg-[#1a1a1e] hover:border-zinc-700"
+                          ? "border-[#F5F5F5] bg-[#2D2D2D]"
+                          : "border-[#303030] bg-[#262626] hover:border-[#404040]"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 mb-1">

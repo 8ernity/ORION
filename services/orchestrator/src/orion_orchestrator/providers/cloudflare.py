@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any, AsyncGenerator
@@ -14,6 +15,7 @@ from orion_orchestrator.providers.base import (
     ModelResponse,
     ProviderAdapter,
     StreamChunk,
+    ToolCall,
     ToolDefinition,
 )
 
@@ -21,7 +23,7 @@ logger = logging.getLogger("orion.providers.cloudflare")
 
 
 class CloudflareWorkersAIAdapter(ProviderAdapter):
-    """Adapter for Cloudflare Workers AI using the OpenAI-compatible v1 or direct run endpoints."""
+    """Adapter for Cloudflare Workers AI using the OpenAI-compatible v1 chat/completions endpoint."""
 
     def __init__(
         self,
@@ -97,6 +99,19 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
             "max_tokens": max_tokens,
         }
 
+        if tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    },
+                }
+                for t in tools
+            ]
+
         timeout = timeout_s or self.timeout_s
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -110,11 +125,36 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
                 content = msg.get("content", "") or ""
                 usage = data.get("usage", {})
 
+                # Parse tool calls
+                raw_tool_calls = msg.get("tool_calls") or []
+                parsed_tool_calls: list[ToolCall] = []
+                for tc in raw_tool_calls:
+                    fn = tc.get("function", {})
+                    fn_args = fn.get("arguments", {})
+                    if isinstance(fn_args, str):
+                        try:
+                            fn_args = json.loads(fn_args)
+                        except Exception:
+                            fn_args = {}
+                    parsed_tool_calls.append(
+                        ToolCall(
+                            id=tc.get("id") or f"call_{len(parsed_tool_calls)}",
+                            name=fn.get("name", ""),
+                            arguments=fn_args,
+                        )
+                    )
+
+                in_tokens = usage.get("prompt_tokens", 0)
+                out_tokens = usage.get("completion_tokens", 0)
+                # Cloudflare Neurons pricing: roughly $0.0002 per 1k tokens
+                cost = (in_tokens + out_tokens) / 1000.0 * 0.0002
+
                 return ModelResponse(
                     content=content,
-                    input_tokens=usage.get("prompt_tokens", 0),
-                    output_tokens=usage.get("completion_tokens", 0),
-                    estimated_cost_usd=0.0001,
+                    tool_calls=parsed_tool_calls,
+                    input_tokens=in_tokens,
+                    output_tokens=out_tokens,
+                    estimated_cost_usd=cost,
                     finish_reason=choice.get("finish_reason", "stop"),
                     provider=self.name,
                     model=target_model,
@@ -145,19 +185,73 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
         """Streams completion chunks from Cloudflare Workers AI."""
 
         async def _generator() -> AsyncGenerator[StreamChunk, None]:
-            resp = await self.complete(
-                model=model,
-                messages=messages,
-                tools=tools,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                timeout_s=timeout_s,
-            )
-            yield StreamChunk(
-                delta_text=resp.content,
-                is_complete=True,
-                finish_reason=resp.finish_reason,
-            )
+            if not self.api_token or not self.account_id:
+                raise ModelProviderError(
+                    "Cloudflare Workers AI credentials missing",
+                    category=ErrorCategory.AUTHENTICATION,
+                    retryable=False,
+                )
+
+            target_model = model or self.default_model
+            url = f"{self._get_base_url()}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {self.api_token}",
+                "Content-Type": "application/json",
+            }
+            payload: dict[str, Any] = {
+                "model": target_model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": True,
+            }
+            if tools:
+                payload["tools"] = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.parameters,
+                        },
+                    }
+                    for t in tools
+                ]
+
+            timeout = timeout_s or self.timeout_s
+            try:
+                async with (
+                    httpx.AsyncClient(timeout=timeout) as client,
+                    client.stream("POST", url, json=payload, headers=headers) as resp,
+                ):
+                    if resp.status_code >= 400:
+                        body = await resp.aread()
+                        raise self._classify_error(resp.status_code, body.decode("utf-8", errors="replace"))
+
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_json = json.loads(data_str)
+                            choice = chunk_json.get("choices", [{}])[0]
+                            delta = choice.get("delta", {})
+                            delta_text = delta.get("content", "") or ""
+                            finish_reason = choice.get("finish_reason")
+
+                            yield StreamChunk(
+                                delta_text=delta_text,
+                                is_complete=finish_reason is not None,
+                                finish_reason=finish_reason,
+                            )
+                        except json.JSONDecodeError:
+                            continue
+            except Exception as exc:
+                if isinstance(exc, ModelProviderError):
+                    raise
+                raise ModelProviderError(f"Cloudflare stream error: {exc}", category=ErrorCategory.SERVER_ERROR) from exc
 
         return _generator()
 
@@ -172,7 +266,7 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
                 max_tokens=10,
                 timeout_s=10.0,
             )
-            return bool(resp.content)
+            return bool(resp.content or resp.finish_reason)
         except Exception:
             return False
 

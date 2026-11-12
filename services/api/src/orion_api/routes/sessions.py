@@ -10,10 +10,15 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from orion_api.auth.dependencies import get_current_user
+from orion_api.auth.dependencies import (
+    get_current_user,
+    get_user_workspace_ids,
+    verify_workspace_access,
+)
 from orion_api.db.models import Message, Session, User
 from orion_api.db.session import get_db
 from orion_api.services.sandbox_service import get_sandbox_service
+from orion_contracts.models import UserRole
 from orion_orchestrator.agent_runtime import get_agent_runtime
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -69,6 +74,18 @@ class MessageResponse(BaseModel):
     created_at: datetime
 
 
+async def _verify_session_access(
+    session: Session,
+    user: User,
+    db: AsyncSession,
+    min_role: UserRole = UserRole.VIEWER,
+) -> None:
+    """Ensures caller is either session creator or authorized member of session workspace."""
+    if session.user_id == user.id:
+        return
+    await verify_workspace_access(session.workspace_id, user, db, min_role=min_role)
+
+
 @router.get("", response_model=list[SessionResponse])
 async def list_sessions(
     repo_id: str | None = None,
@@ -77,8 +94,12 @@ async def list_sessions(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[SessionResponse]:
-    """Lists conversation sessions ordered by most recently updated."""
-    query = select(Session).order_by(desc(Session.updated_at)).limit(limit)
+    """Lists conversation sessions ordered by most recently updated for user's workspaces."""
+    user_ws_ids = await get_user_workspace_ids(user.id, db)
+    query = select(Session).where(
+        (Session.user_id == user.id) | (Session.workspace_id.in_(user_ws_ids))
+    ).order_by(desc(Session.updated_at)).limit(limit)
+
     if repo_id:
         query = query.where(Session.repo_id == repo_id)
     if search:
@@ -115,13 +136,16 @@ async def create_session(
     session_id = str(uuid4())
     ws_id = body.workspace_id or "default-workspace"
 
+    # Verify workspace membership if workspace_id was specified
+    if body.workspace_id and body.workspace_id != "default-workspace":
+        await verify_workspace_access(body.workspace_id, user, db, min_role=UserRole.VIEWER)
+
     # Initialize sandbox
     sandbox_service = get_sandbox_service()
     sandbox_id = await sandbox_service.ensure_session_sandbox(session_id)
 
     title = body.title
     if title == "New Session" and body.initial_prompt:
-        # Create a descriptive title from first ~40 characters of prompt
         first_line = body.initial_prompt.strip().split("\n")[0][:45]
         title = first_line or "New Session"
 
@@ -140,7 +164,6 @@ async def create_session(
     db.add(session)
     await db.flush()
 
-    # If initial prompt was supplied, store user message and generate initial agent plan
     if body.initial_prompt:
         user_msg = Message(
             id=str(uuid4()),
@@ -149,30 +172,67 @@ async def create_session(
             content=body.initial_prompt,
         )
         db.add(user_msg)
+        await db.flush()
 
-        # Initial agent greeting & planning response
-        agent_reasoning = f"Analyzing objective: '{body.initial_prompt[:100]}...'\nInspecting workspace files and checking test suite status."
-        agent_content = (
-            f"I have initialized an isolated workspace sandbox (`{sandbox_id}`) for this task.\n\n"
-            f"**Objective:** {body.initial_prompt}\n\n"
-            f"I am ready to inspect files, execute sandbox terminal commands, or propose verified code edits. How would you like to proceed?"
+        # Run real multi-turn agent reasoning and LLM completion
+        runtime = get_agent_runtime()
+        turn_res = await runtime.run_turn(
+            session_id=session_id,
+            user_prompt=body.initial_prompt,
+            history=[],
+            model=session.model,
+            repo_ref=session.repo_id,
+            mode=session.mode,
         )
+
+        tool_calls_payload = None
+        if turn_res.tool_calls:
+            first_call = turn_res.tool_calls[0]
+            tool_name = (
+                first_call.get("tool")
+                if isinstance(first_call, dict)
+                else getattr(first_call, "tool", "")
+            )
+            tool_args = (
+                first_call.get("arguments")
+                if isinstance(first_call, dict)
+                else getattr(first_call, "arguments", {})
+            )
+            tool_calls_payload = {
+                "tool": tool_name,
+                "arguments": tool_args,
+                "calls": turn_res.tool_calls,
+                "count": len(turn_res.tool_calls),
+            }
+
         agent_msg = Message(
             id=str(uuid4()),
             session_id=session_id,
             role="assistant",
-            content=agent_content,
-            reasoning_content=agent_reasoning,
-            tool_call_json={
-                "tool": "sandbox.checkout",
-                "status": "ok",
-                "arguments": {"sandbox_id": sandbox_id},
-            },
+            content=turn_res.content,
+            reasoning_content=turn_res.reasoning,
+            tool_call_json=tool_calls_payload,
+            verification_json=turn_res.verification,
         )
         db.add(agent_msg)
 
     await db.commit()
     await db.refresh(session)
+
+    return SessionResponse(
+        id=session.id,
+        workspace_id=session.workspace_id,
+        repo_id=session.repo_id,
+        user_id=session.user_id,
+        title=session.title,
+        model=session.model,
+        mode=session.mode,
+        permission_profile=session.permission_profile,
+        status=session.status,
+        sandbox_id=session.sandbox_id,
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
 
     return SessionResponse(
         id=session.id,
@@ -196,11 +256,13 @@ async def get_session(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> SessionResponse:
-    """Retrieves session details."""
+    """Retrieves session details for authorized user."""
     result = await db.execute(select(Session).where(Session.id == session_id))
     session = result.scalar_one_or_none()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    await _verify_session_access(session, user, db, min_role=UserRole.VIEWER)
 
     return SessionResponse(
         id=session.id,
@@ -225,11 +287,13 @@ async def update_session(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> SessionResponse:
-    """Updates session metadata."""
+    """Updates session metadata (owner or maintainer)."""
     result = await db.execute(select(Session).where(Session.id == session_id))
     session = result.scalar_one_or_none()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    await _verify_session_access(session, user, db, min_role=UserRole.MAINTAINER)
 
     if body.title is not None:
         session.title = body.title
@@ -264,11 +328,13 @@ async def delete_session(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> None:
-    """Deletes session and associated messages."""
+    """Deletes session and associated messages (owner or admin)."""
     result = await db.execute(select(Session).where(Session.id == session_id))
     session = result.scalar_one_or_none()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    await _verify_session_access(session, user, db, min_role=UserRole.ADMIN)
 
     # Clean up sandbox
     if session.sandbox_id:
@@ -286,7 +352,14 @@ async def get_messages(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[MessageResponse]:
-    """Retrieves chronological message history for a session."""
+    """Retrieves chronological message history for an authorized session."""
+    sess_res = await db.execute(select(Session).where(Session.id == session_id))
+    session = sess_res.scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    await _verify_session_access(session, user, db, min_role=UserRole.VIEWER)
+
     result = await db.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at.asc())
     )
@@ -319,6 +392,8 @@ async def post_message(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _verify_session_access(session, user, db, min_role=UserRole.MAINTAINER)
+
     user_msg = Message(
         id=str(uuid4()),
         session_id=session_id,
@@ -347,7 +422,26 @@ async def post_message(
         mode=session.mode,
     )
 
-    primary_tool = turn_res.tool_calls[0] if turn_res.tool_calls else None
+    # Persist complete tool-call history
+    tool_calls_payload = None
+    if turn_res.tool_calls:
+        first_call = turn_res.tool_calls[0]
+        tool_name = (
+            first_call.get("tool")
+            if isinstance(first_call, dict)
+            else getattr(first_call, "tool", "")
+        )
+        tool_args = (
+            first_call.get("arguments")
+            if isinstance(first_call, dict)
+            else getattr(first_call, "arguments", {})
+        )
+        tool_calls_payload = {
+            "tool": tool_name,
+            "arguments": tool_args,
+            "calls": turn_res.tool_calls,
+            "count": len(turn_res.tool_calls),
+        }
 
     assistant_msg = Message(
         id=str(uuid4()),
@@ -355,7 +449,7 @@ async def post_message(
         role="assistant",
         content=turn_res.content,
         reasoning_content=turn_res.reasoning,
-        tool_call_json=primary_tool,
+        tool_call_json=tool_calls_payload,
         verification_json=turn_res.verification,
     )
     db.add(assistant_msg)
@@ -381,6 +475,12 @@ async def stream_session(
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """Server-Sent Events (SSE) stream for interactive session progress."""
+    sess_res = await db.execute(select(Session).where(Session.id == session_id))
+    session = sess_res.scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    await _verify_session_access(session, user, db, min_role=UserRole.VIEWER)
 
     async def event_generator() -> AsyncGenerator[str, None]:
         yield f"event: connected\ndata: {json.dumps({'session_id': session_id, 'status': 'connected'})}\n\n"

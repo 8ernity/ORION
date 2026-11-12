@@ -1,7 +1,10 @@
 """Health and readiness check endpoints."""
 
+import os
 import time
+from typing import Any
 
+import httpx
 from fastapi import APIRouter, Response, status
 from orion_api.config import get_settings
 from orion_api.db.session import get_engine
@@ -15,6 +18,112 @@ router = APIRouter(tags=["health"])
 async def liveness_probe() -> HealthResponse:
     """Public liveness check; reports process status with zero secrets."""
     return HealthResponse(status="ok")
+
+
+@router.get("/api/v1/github/health")
+async def github_app_health() -> dict[str, Any]:
+    """Inspects genuine GitHub App or token credentials, returning verified connection status without leaking secrets."""
+    app_id = os.getenv("GITHUB_APP_ID")
+    token = os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN")
+    private_key = os.getenv("GITHUB_APP_PRIVATE_KEY")
+    key_path = os.getenv("GITHUB_PRIVATE_KEY_PATH")
+
+    if not private_key and key_path and os.path.exists(key_path):
+        try:
+            with open(key_path, "r", encoding="utf-8") as f:
+                private_key = f.read()
+        except Exception:
+            pass
+
+    # 1. Test GitHub App credentials if configured
+    if app_id and private_key:
+        try:
+            from orion_worker.github_broker import generate_github_app_jwt
+
+            jwt_token = generate_github_app_jwt(app_id, private_key)
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.get(
+                    "https://api.github.com/app",
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "Authorization": f"Bearer {jwt_token}",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+                if res.status_code == 200:
+                    app_data = res.json()
+                    # Check installations count
+                    inst_res = await client.get(
+                        "https://api.github.com/app/installations",
+                        headers={
+                            "Accept": "application/vnd.github+json",
+                            "Authorization": f"Bearer {jwt_token}",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                    )
+                    installations = inst_res.json() if inst_res.status_code == 200 else []
+                    return {
+                        "status": "connected",
+                        "auth_type": "app",
+                        "app_id": app_id,
+                        "app_name": app_data.get("name"),
+                        "app_slug": app_data.get("slug"),
+                        "installations_count": len(installations) if isinstance(installations, list) else 0,
+                        "message": f"GitHub App '{app_data.get('name')}' authenticated successfully",
+                    }
+                else:
+                    return {
+                        "status": "error",
+                        "auth_type": "app",
+                        "app_id": app_id,
+                        "message": f"GitHub App authentication failed: HTTP {res.status_code}",
+                    }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "auth_type": "app",
+                "app_id": app_id,
+                "message": f"GitHub App verification error: {exc!s}",
+            }
+
+    # 2. Test Personal Access Token if configured
+    if token:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.get(
+                    "https://api.github.com/user",
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "Authorization": f"Bearer {token}",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+                if res.status_code == 200:
+                    user_data = res.json()
+                    return {
+                        "status": "connected",
+                        "auth_type": "pat",
+                        "login": user_data.get("login"),
+                        "message": f"GitHub PAT authenticated for @{user_data.get('login')}",
+                    }
+                else:
+                    return {
+                        "status": "error",
+                        "auth_type": "pat",
+                        "message": f"GitHub token authentication failed: HTTP {res.status_code}",
+                    }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "auth_type": "pat",
+                "message": f"GitHub PAT verification error: {exc!s}",
+            }
+
+    return {
+        "status": "not_configured",
+        "auth_type": "none",
+        "message": "GitHub App credentials (GITHUB_APP_ID & GITHUB_APP_PRIVATE_KEY) or GITHUB_TOKEN not configured in environment.",
+    }
 
 
 @router.get("/health/ready", response_model=ReadinessResponse)

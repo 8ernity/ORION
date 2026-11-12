@@ -51,8 +51,8 @@ yarn-error.log*
 
 # Environment and Secrets (CRITICAL: never commit actual secrets)
 .env
-.env.local
-.env.*.local
+.env*
+!.env.example
 *.pem
 *.key
 *.cert

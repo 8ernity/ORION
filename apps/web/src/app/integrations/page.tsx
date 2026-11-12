@@ -1,0 +1,419 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import {
+  Cpu,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  RotateCcw,
+  Key,
+  ShieldCheck,
+  FolderGit2,
+  RefreshCw,
+} from "lucide-react";
+import { api } from "../../lib/api-client";
+import { ProviderInfo, RepositorySummary } from "../../types/contracts";
+
+export default function IntegrationsPage() {
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [repos, setRepos] = useState<RepositorySummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [testingProvider, setTestingProvider] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
+  const [configuringProvider, setConfiguringProvider] = useState<string | null>(null);
+  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  const [configMessage, setConfigMessage] = useState<string | null>(null);
+  const [githubHealth, setGithubHealth] = useState<{
+    status: "connected" | "error" | "not_configured";
+    auth_type: string;
+    app_id?: string;
+    app_name?: string;
+    app_slug?: string;
+    installations_count?: number;
+    login?: string;
+    message: string;
+  } | null>(null);
+
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      const [provs, repoList, ghHealth] = await Promise.all([
+        api.listProviders().catch(() => []),
+        api.listRepos().catch(() => []),
+        api.getGithubHealth().catch((e) => ({
+          status: "not_configured" as const,
+          auth_type: "none",
+          message: e?.message || "Failed to inspect GitHub health",
+        })),
+      ]);
+      setProviders(provs);
+      setRepos(repoList);
+      setGithubHealth(ghHealth);
+    } catch (err) {
+      console.error("Failed to load integrations", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const handleTestConnection = async (providerName: string, modelName?: string) => {
+    try {
+      setTestingProvider(providerName);
+      const customKey = keyInputs[providerName]?.trim() || undefined;
+      const result = await api.testProvider(providerName, modelName, customKey);
+      setTestResults((prev) => ({
+        ...prev,
+        [providerName]: { success: result.success, message: result.message },
+      }));
+    } catch (err: any) {
+      setTestResults((prev) => ({
+        ...prev,
+        [providerName]: { success: false, message: err?.message || "Connection failed" },
+      }));
+    } finally {
+      setTestingProvider(null);
+    }
+  };
+
+  const handleSaveKey = async (providerName: string) => {
+    const key = keyInputs[providerName]?.trim();
+    if (!key) return;
+    try {
+      setConfiguringProvider(providerName);
+      await api.configureProvider(providerName, key);
+      setConfigMessage(`Credentials updated for ${providerName}.`);
+      setKeyInputs((prev) => ({ ...prev, [providerName]: "" }));
+      await loadData();
+    } catch (err: any) {
+      setConfigMessage(`Error: ${err?.message || "Failed to configure key"}`);
+    } finally {
+      setConfiguringProvider(null);
+    }
+  };
+
+  const getProviderMeta = (name: string) => {
+    const n = name.toLowerCase();
+    switch (n) {
+      case "gemini":
+        return {
+          title: "Google Gemini",
+          desc: "Gemini 2.5 Flash, 2.0 Flash & Pro via Generative Language API",
+          badge: "Official REST",
+        };
+      case "groq":
+        return {
+          title: "Groq",
+          desc: "Ultra-fast Llama 3.3 70B & Mixtral inference",
+          badge: "OpenAI Compatible",
+        };
+      case "openrouter":
+        return {
+          title: "OpenRouter",
+          desc: "Unified routing to Claude 3.5 Sonnet, GPT-4o, DeepSeek-R1",
+          badge: "Multi-Model Router",
+        };
+      case "cloudflare":
+        return {
+          title: "Cloudflare Workers AI",
+          desc: "Edge-hosted Llama 3.1 70B & Qwen 2.5 with function calling",
+          badge: "Workers AI v1",
+        };
+      case "openai":
+        return {
+          title: "OpenAI",
+          desc: "GPT-4o, o3-mini, and GPT-4-turbo",
+          badge: "Direct API",
+        };
+      case "anthropic":
+        return {
+          title: "Anthropic",
+          desc: "Claude 3.5 Sonnet & Claude 3.5 Haiku direct",
+          badge: "Direct REST",
+        };
+      case "ollama":
+        return {
+          title: "Ollama",
+          desc: "Local machine model execution with zero egress costs",
+          badge: "Local Runtime",
+        };
+      default:
+        return {
+          title: name.toUpperCase(),
+          desc: `${name} inference provider`,
+          badge: "Compatible",
+        };
+    }
+  };
+
+  return (
+    <div className="flex h-screen flex-1 flex-col bg-[#171717] text-[#C7C7C7] overflow-hidden">
+      {/* Header */}
+      <header className="flex h-14 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
+        <div className="flex items-center gap-3">
+          <img
+            src="/logo.png"
+            alt="ORION Logo"
+            width={28}
+            height={28}
+            style={{ width: "28px", height: "28px", objectFit: "contain" }}
+          />
+          <div>
+            <h1 className="text-sm font-medium text-[#F5F5F5]">Integrations & Credentials Center</h1>
+            <p className="text-[11px] text-[#949494]">
+              Live AI Provider Connectivity & GitHub App Authentication
+            </p>
+          </div>
+        </div>
+
+        <button
+          onClick={loadData}
+          disabled={loading}
+          className="flex items-center gap-1.5 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#C7C7C7] hover:text-[#F5F5F5] hover:bg-[#383838] transition"
+        >
+          <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          Refresh Status
+        </button>
+      </header>
+
+      {configMessage && (
+        <div className="bg-[#242424] border-b border-[#383838] px-6 py-2.5 text-xs text-[#F5F5F5] flex items-center justify-between">
+          <span>{configMessage}</span>
+          <button onClick={() => setConfigMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
+            &times;
+          </button>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-6xl">
+        {/* Section 1: AI Model Providers */}
+        <div>
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <Cpu className="h-4 w-4 text-[#949494]" />
+              <h2 className="text-xs font-semibold text-[#F5F5F5] uppercase tracking-wider">
+                AI Inference Providers
+              </h2>
+            </div>
+            <span className="text-xs text-[#949494] font-mono">
+              {providers.filter((p) => p.has_api_key).length} of {providers.length} configured
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {providers.map((p) => {
+              const meta = getProviderMeta(p.name);
+              const testResult = testResults[p.name];
+              const isTesting = testingProvider === p.name;
+              const isConfiguring = configuringProvider === p.name;
+
+              return (
+                <div
+                  key={p.name}
+                  className="p-5 rounded-xl border border-[#303030] bg-[#202020] flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-[#F5F5F5]">{meta.title}</span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#2B2B2B] text-[#949494] border border-[#3A3A3A]">
+                          {meta.badge}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded flex items-center gap-1 ${
+                          p.has_api_key
+                            ? "bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A]"
+                            : "bg-[#282828] text-[#949494] border border-[#383838]"
+                        }`}
+                      >
+                        {p.has_api_key ? (
+                          <>
+                            <CheckCircle2 className="h-3 w-3" /> Configured
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="h-3 w-3 text-[#D4A557]" /> Not Configured
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-[#949494] mb-3">{meta.desc}</p>
+
+                    {/* Supported Models */}
+                    <div className="mb-4">
+                      <div className="text-[10px] font-mono text-[#949494] mb-1.5 uppercase">
+                        Available Model Catalog:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {p.models.slice(0, 4).map((m) => (
+                          <span
+                            key={m}
+                            className="text-[10px] font-mono bg-[#262626] border border-[#343434] px-2 py-0.5 rounded text-[#C7C7C7]"
+                          >
+                            {m}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    {/* Test Result Message */}
+                    {testResult && (
+                      <div
+                        className={`mb-3 p-2 rounded text-xs flex items-center gap-2 ${
+                          testResult.success
+                            ? "bg-[#1A2E20] border border-[#2F5E3A] text-[#4CAF74]"
+                            : "bg-[#2D1B1B] border border-[#5E2B2B] text-[#D96B6B]"
+                        }`}
+                      >
+                        {testResult.success ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="line-clamp-1">{testResult.message}</span>
+                      </div>
+                    )}
+
+                    {/* Key Replacement & Actions */}
+                    <div className="pt-3 border-t border-[#2C2C2C] flex flex-col gap-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="password"
+                          value={keyInputs[p.name] || ""}
+                          placeholder={p.has_api_key ? "••••••••••••••••" : "Paste API key to configure..."}
+                          onChange={(e) =>
+                            setKeyInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
+                          }
+                          className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
+                        />
+                        <button
+                          onClick={() => handleSaveKey(p.name)}
+                          disabled={isConfiguring || !keyInputs[p.name]?.trim()}
+                          className="px-2.5 py-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] hover:bg-[#383838] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-40"
+                        >
+                          Save
+                        </button>
+                        <button
+                          onClick={() => handleTestConnection(p.name)}
+                          disabled={isTesting}
+                          className="px-2.5 py-1 rounded-lg bg-[#383838] hover:bg-[#444444] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-50 flex items-center gap-1"
+                        >
+                          {isTesting ? <RefreshCw className="h-3 w-3 animate-spin" /> : "Test"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Section 2: GitHub App Automation */}
+        <div className="pt-4 border-t border-[#303030]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <FolderGit2 className="h-4 w-4 text-[#949494]" />
+              <h2 className="text-xs font-semibold text-[#F5F5F5] uppercase tracking-wider">
+                GitHub App Integration
+              </h2>
+            </div>
+            <span className="text-xs text-[#949494] font-mono">
+              {repos.length} Enrolled Repositor{repos.length === 1 ? "y" : "ies"}
+            </span>
+          </div>
+
+          <div className="p-5 rounded-xl border border-[#303030] bg-[#202020]">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-lg bg-[#262626] border border-[#383838] flex items-center justify-center">
+                  <ShieldCheck className="h-5 w-5 text-[#4CAF74]" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-medium text-[#F5F5F5]">ORION Autonomous GitHub App</h3>
+                  <p className="text-xs text-[#949494]">
+                    RS256 JWT & Installation-token authentication for branches, commits, & Draft PRs
+                  </p>
+                </div>
+              </div>
+
+              {githubHealth?.status === "connected" ? (
+                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A] flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> App Connected ({githubHealth.app_name || githubHealth.login})
+                </span>
+              ) : githubHealth?.status === "error" ? (
+                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#2D1B1B] text-[#D96B6B] border border-[#5E2B2B] flex items-center gap-1.5">
+                  <XCircle className="h-3.5 w-3.5" /> Connection Failed
+                </span>
+              ) : (
+                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#282828] text-[#949494] border border-[#383838] flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 text-[#D4A557]" /> Not Configured
+                </span>
+              )}
+            </div>
+
+            {/* Genuine Health / Diagnostics Banner */}
+            {githubHealth && (
+              <div
+                className={`mb-4 p-2.5 rounded-lg text-xs flex items-center justify-between ${
+                  githubHealth.status === "connected"
+                    ? "bg-[#1A2E20] border border-[#2F5E3A] text-[#4CAF74]"
+                    : githubHealth.status === "error"
+                    ? "bg-[#2D1B1B] border border-[#5E2B2B] text-[#D96B6B]"
+                    : "bg-[#262626] border border-[#383838] text-[#949494]"
+                }`}
+              >
+                <span>{githubHealth.message}</span>
+                <button
+                  onClick={loadData}
+                  className="px-2 py-0.5 rounded bg-[#333333] hover:bg-[#3E3E3E] text-[10px] text-[#F5F5F5] transition"
+                >
+                  Recheck
+                </button>
+              </div>
+            )}
+
+            {/* Enrolled Repositories */}
+            <div>
+              <div className="text-[11px] font-mono text-[#949494] mb-2 uppercase">
+                Enrolled Repositories ({repos.length}):
+              </div>
+              {repos.length === 0 ? (
+                <div className="p-4 rounded-lg border border-[#2C2C2C] bg-[#1C1C1C] text-center text-xs text-[#949494]">
+                  No repositories enrolled yet. Install the GitHub App on your organization or user account.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {repos.map((r) => (
+                    <div
+                      key={r.id}
+                      className="p-3 rounded-lg border border-[#303030] bg-[#1C1C1C] flex items-center justify-between"
+                    >
+                      <div className="flex items-center gap-2">
+                        <FolderGit2 className="h-4 w-4 text-[#949494]" />
+                        <span className="text-xs font-medium text-[#F5F5F5]">{r.full_name}</span>
+                      </div>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#262626] text-[#949494]">
+                        {r.default_branch}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

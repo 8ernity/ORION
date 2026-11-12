@@ -43,11 +43,36 @@ echo [*] Initializing local database schema...
 call uv run python -c "import asyncio; from orion_api.db.session import init_db; asyncio.run(init_db()); print('  -> Database schema verified (orion.db)')"
 
 echo.
-echo [*] Launching ORION API Server on http://localhost:8000 ...
-start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 0.0.0.0 --port 8000 --reload"
+echo [*] Checking Redis and Celery broker status...
+call uv run python -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 6379)); s.close(); exit(0 if res == 0 else 1)"
+if errorlevel 1 (
+    echo   [INFO] Redis is not running on localhost:6379.
+    echo          Background task queuing via Celery will be inactive until Redis is started.
+    echo          To enable: run 'docker run -p 6379:6379 redis:7-alpine' or use Docker Compose.
+) else (
+    echo   [+] Redis detected! Launching Celery background worker...
+    start "ORION Celery Worker" cmd /k "title ORION Celery Worker && uv run celery -A orion_worker.tasks worker --loglevel=INFO -P solo"
+)
 
-echo [*] Launching ORION Web Dashboard on http://localhost:3000 ...
-start "ORION Web Dashboard" cmd /k "title ORION Web Dashboard && cd apps\web && npm run dev"
+echo.
+echo [*] Checking ORION API Server on http://127.0.0.1:8000 ...
+call uv run python -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 8000)); s.close(); exit(0 if res == 0 else 1)"
+if errorlevel 1 (
+    echo   -> Launching ORION API Server...
+    start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port 8000 --reload"
+) else (
+    echo   [+] ORION API Server is already active on http://127.0.0.1:8000.
+)
+
+echo.
+echo [*] Checking ORION Web Dashboard on http://localhost:3000 ...
+call uv run python -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 3000)); s.close(); exit(0 if res == 0 else 1)"
+if errorlevel 1 (
+    echo   -> Launching ORION Web Dashboard...
+    start "ORION Web Dashboard" cmd /k "title ORION Web Dashboard && cd apps\web && npm run dev"
+) else (
+    echo   [+] ORION Web Dashboard is already active on http://localhost:3000.
+)
 
 echo.
 echo =====================================================================
@@ -67,6 +92,7 @@ echo   To stop, simply close the opened terminal windows.
 echo =====================================================================
 echo.
 
-:: Wait 2 seconds and open browser
-ping 127.0.0.1 -n 3 >nul
+:: Wait for Web Dashboard to be ready before opening browser
+echo [*] Waiting for Web Dashboard to compile and become ready on http://localhost:3000 ...
+powershell -NoProfile -Command "$ready = $false; for ($i=0; $i -lt 45; $i++) { try { $res = Invoke-WebRequest -Uri 'http://localhost:3000' -UseBasicParsing -TimeoutSec 2; if ($res.StatusCode -eq 200) { $ready = $true; break } } catch { Start-Sleep -Seconds 1 } }; if ($ready) { Write-Host '  [+] Web Dashboard is compiled and ready!' } else { Write-Host '  [!] Server taking longer to compile; opening browser...' }"
 start http://localhost:3000

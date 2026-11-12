@@ -42,6 +42,18 @@ async def reconcile_orphan_tasks(
         task.updated_at = now
         reconciled_queued.append(task.id)
 
+        # Attempt re-dispatch to Celery queue if worker is reachable
+        try:
+            from orion_worker.tasks import execute_task
+
+            r_stmt = select(Run.id).where(Run.task_id == task.id).order_by(Run.attempt.desc())
+            r_res = await db.execute(r_stmt)
+            latest_run_id = r_res.scalar_one_or_none()
+            if latest_run_id:
+                execute_task.delay(task.id, latest_run_id)
+        except Exception as exc:
+            logger.debug("Celery re-dispatch failed during reconciliation: %s", exc)
+
     # 2. Check for active runs that exceeded stale timeout without progress
     stale_stmt = select(Run).where(
         Run.status.in_([RunStatus.PLANNING.value, RunStatus.EXECUTING.value, RunStatus.VERIFYING.value]),

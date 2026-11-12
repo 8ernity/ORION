@@ -168,9 +168,18 @@ export interface RepoPolicySpec {
   custom_rules: PolicyRule[];
 }
 
+export interface ProviderInfo {
+  name: string;
+  available: boolean;
+  cooldown_remaining_s: number;
+  models: string[];
+  has_api_key: boolean;
+}
+
 export interface RepositorySummary {
   id: string;
   workspace_id: string;
   full_name: string;
+  default_branch?: string;
   enabled: boolean;
 }

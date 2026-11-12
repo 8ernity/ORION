@@ -4,10 +4,14 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from orion_api.auth.dependencies import get_current_user
-from orion_api.db.models import Approval, User
+from orion_api.auth.dependencies import (
+    get_current_user,
+    get_user_workspace_ids,
+    verify_workspace_access,
+)
+from orion_api.db.models import Approval, Run, Task, User
 from orion_api.db.session import get_db
-from orion_contracts.models import ApprovalStatus, RiskClass
+from orion_contracts.models import ApprovalStatus, RiskClass, UserRole
 from orion_contracts.policy import ApprovalRequest
 from pydantic import BaseModel
 from sqlalchemy import desc, select
@@ -27,10 +31,19 @@ async def list_pending_approvals(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[ApprovalRequest]:
-    """Lists pending human approval requests."""
+    """Lists pending human approval requests for workspaces the user has access to."""
+    user_ws_ids = await get_user_workspace_ids(current_user.id, db)
+    if not user_ws_ids:
+        return []
+
     stmt = (
         select(Approval)
-        .where(Approval.status == ApprovalStatus.PENDING.value)
+        .join(Run, Approval.run_id == Run.id)
+        .join(Task, Run.task_id == Task.id)
+        .where(
+            Approval.status == ApprovalStatus.PENDING.value,
+            Task.workspace_id.in_(user_ws_ids),
+        )
         .order_by(desc(Approval.expires_at))
     )
     result = await db.execute(stmt)
@@ -72,6 +85,28 @@ async def submit_approval_decision(
 
     if not approval:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found")
+
+    # Locate Run and Task to determine workspace ownership
+    run_stmt = select(Run).where(Run.id == approval.run_id)
+    run_res = await db.execute(run_stmt)
+    run = run_res.scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated run not found")
+
+    task_stmt = select(Task).where(Task.id == run.task_id)
+    task_res = await db.execute(task_stmt)
+    task = task_res.scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated task not found")
+
+    # Determine required role
+    try:
+        req_role = UserRole(approval.required_role)
+    except ValueError:
+        req_role = UserRole.MAINTAINER
+
+    # Enforce RBAC access on workspace with required role
+    await verify_workspace_access(task.workspace_id, current_user, db, min_role=req_role)
 
     if approval.status != ApprovalStatus.PENDING.value:
         raise HTTPException(

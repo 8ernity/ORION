@@ -3,11 +3,12 @@
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from orion_api.auth.dependencies import get_current_user
-from orion_api.db.models import Session, TerminalCommand, User
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from orion_api.auth.dependencies import get_current_user, verify_workspace_access
+from orion_api.db.models import Session, TerminalCommand, User, Workspace
 from orion_api.db.session import get_db
 from orion_api.services.sandbox_service import get_sandbox_service
+from orion_contracts.models import UserRole
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,17 +40,36 @@ class ExecCommandResponse(BaseModel):
     duration_ms: int
 
 
-async def _resolve_sandbox_id(workspace_id: str, db: AsyncSession) -> str:
-    """Resolves workspace_id to an active sandbox ID."""
-    # Check if workspace_id is a direct session_id
+async def _resolve_sandbox_id(
+    workspace_id: str,
+    user: User,
+    db: AsyncSession,
+    min_role: UserRole = UserRole.VIEWER,
+) -> str:
+    """Resolves workspace_id or session_id to an authorized active sandbox ID. Rejects unverified IDs."""
+    # 1. Check if workspace_id matches an authorized session
     res = await db.execute(select(Session).where(Session.id == workspace_id))
     session = res.scalar_one_or_none()
-    if session and session.sandbox_id:
-        return session.sandbox_id
+    if session:
+        if session.user_id != user.id:
+            await verify_workspace_access(session.workspace_id, user, db, min_role=min_role)
+        if session.sandbox_id:
+            return session.sandbox_id
+        sandbox_service = get_sandbox_service()
+        return await sandbox_service.ensure_session_sandbox(session.id)
 
-    # Fallback to direct sandbox_id format sbx-{workspace_id}
-    sandbox_service = get_sandbox_service()
-    return await sandbox_service.ensure_session_sandbox(workspace_id)
+    # 2. Check if workspace_id matches a registered workspace
+    ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
+    workspace = ws_res.scalar_one_or_none()
+    if workspace:
+        await verify_workspace_access(workspace_id, user, db, min_role=min_role)
+        sandbox_service = get_sandbox_service()
+        return await sandbox_service.ensure_session_sandbox(workspace_id)
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Workspace or session '{workspace_id}' not found or access denied.",
+    )
 
 
 @router.get("/{workspace_id}/files")
@@ -59,7 +79,7 @@ async def get_workspace_files(
     user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """Returns directory file tree of the workspace sandbox."""
-    sandbox_id = await _resolve_sandbox_id(workspace_id, db)
+    sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.VIEWER)
     sandbox_service = get_sandbox_service()
     try:
         return sandbox_service.get_file_tree(sandbox_id)
@@ -75,7 +95,7 @@ async def read_file_content(
     user: User = Depends(get_current_user),
 ) -> FileContentResponse:
     """Reads a file's content from the workspace sandbox."""
-    sandbox_id = await _resolve_sandbox_id(workspace_id, db)
+    sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.VIEWER)
     sandbox_service = get_sandbox_service()
     try:
         res = await sandbox_service.read_file(sandbox_id, path)
@@ -99,8 +119,8 @@ async def save_file_content(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Writes or saves a file directly into the workspace sandbox."""
-    sandbox_id = await _resolve_sandbox_id(workspace_id, db)
+    """Writes or saves a file directly into the workspace sandbox (Requires maintainer role)."""
+    sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.MAINTAINER)
     sandbox_service = get_sandbox_service()
     try:
         return await sandbox_service.write_file(sandbox_id, body.path, body.content)
@@ -117,7 +137,7 @@ async def get_workspace_diff(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Returns the unified git diff of all modifications inside the sandbox."""
-    sandbox_id = await _resolve_sandbox_id(workspace_id, db)
+    sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.VIEWER)
     sandbox_service = get_sandbox_service()
     try:
         diff_output = await sandbox_service.get_diff(sandbox_id)
@@ -133,8 +153,8 @@ async def exec_terminal_command(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> ExecCommandResponse:
-    """Executes a command inside the workspace sandbox and logs execution."""
-    sandbox_id = await _resolve_sandbox_id(workspace_id, db)
+    """Executes a command inside the workspace sandbox and logs execution (Requires maintainer role)."""
+    sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.MAINTAINER)
     sandbox_service = get_sandbox_service()
 
     try:

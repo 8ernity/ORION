@@ -4,83 +4,100 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Code2,
-  Terminal,
-  Shield,
-  Layers,
-  Settings,
+  House,
+  FolderCode,
+  FolderGit2,
+  Activity,
   GitPullRequest,
-  Plus,
+  ShieldCheck,
+  Plug,
+  Settings,
+  SquarePen,
   Search,
   Trash2,
-  ChevronLeft,
-  ChevronRight,
-  FolderGit2,
-  Bot,
-  PlayCircle,
-  ExternalLink,
+  PanelLeftClose,
+  PanelLeft,
+  ChevronDown,
+  Folder,
+  Plus,
+  Circle,
+  Terminal,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
-import { SessionSummary } from "../../types/contracts";
+import { RepositorySummary, SessionSummary } from "../../types/contracts";
+import { SettingsModal } from "./settings-modal";
 
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const [collapsed, setCollapsed] = useState(false);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [loading, setLoading] = useState(false);
 
-  const loadSessions = async () => {
+  // Collapsible state (persisted in localStorage)
+  const [collapsed, setCollapsed] = useState<boolean>(false);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [repos, setRepos] = useState<RepositorySummary[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isSearching, setIsSearching] = useState(false);
+  const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("orion_sidebar_collapsed");
+    if (saved !== null) {
+      setCollapsed(saved === "true");
+    }
+  }, []);
+
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    localStorage.setItem("orion_sidebar_collapsed", String(next));
+  };
+
+  const loadData = async () => {
     try {
-      setLoading(true);
-      const data = await api.listSessions();
-      setSessions(data);
+      const [sessionsList, reposList] = await Promise.all([
+        api.listSessions().catch(() => []),
+        api.listRepos().catch(() => []),
+      ]);
+      setSessions(sessionsList);
+      setRepos(reposList);
     } catch {
-      // In local dev without backend, keep clean
-    } finally {
-      setLoading(false);
+      // Keep state clean on backend lag
     }
   };
 
   useEffect(() => {
-    loadSessions();
+    loadData();
   }, [pathname]);
 
-  const handleNewSession = async () => {
-    try {
-      const newSession = await api.createSession({
-        title: "New Session",
-        mode: "autonomous",
-        model: "claude-3-5-sonnet-latest",
-      });
-      router.push(`/workspace/${newSession.id}`);
-    } catch (err) {
-      router.push("/workspace");
+  const handleNewTask = () => {
+    router.push("/");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("orion:new-task"));
     }
   };
 
   const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    if (confirm("Delete this session and its sandbox?")) {
-      try {
-        await api.deleteSession(id);
-        setSessions((prev) => prev.filter((s) => s.id !== id));
-        if (pathname.includes(id)) {
-          router.push("/");
-        }
-      } catch (err) {
-        console.error(err);
+    try {
+      await api.deleteSession(id);
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (pathname.includes(id)) {
+        router.push("/");
       }
+    } catch (err) {
+      console.error(err);
     }
   };
 
-  const navItems = [
-    { label: "Home", href: "/", icon: Bot },
-    { label: "Workspace", href: "/workspace", icon: Code2 },
-    { label: "Mission Control", href: "/mission-control", icon: Layers },
+  // 1. Navigation Rail items
+  const railItems = [
+    { label: "Home", href: "/", icon: House },
+    { label: "Workspaces", href: "/workspace", icon: FolderCode },
+    { label: "Mission Control", href: "/mission-control", icon: Activity },
     { label: "Pull Requests", href: "/pull-requests", icon: GitPullRequest },
-    { label: "Security & Policy", href: "/security", icon: Shield },
+    { label: "Security", href: "/security", icon: ShieldCheck },
+    { label: "Integrations", href: "/integrations", icon: Plug },
   ];
 
   const filteredSessions = sessions.filter((s) =>
@@ -88,176 +105,308 @@ export function Sidebar() {
   );
 
   return (
-    <aside
-      className={`relative flex flex-col border-r border-[#26262a] bg-[#141416] transition-all duration-300 z-30 select-none ${
-        collapsed ? "w-16" : "w-64"
-      }`}
-    >
-      {/* Brand Header */}
-      <div className="flex h-14 items-center justify-between px-3 border-b border-[#26262a]">
-        <Link
-          href="/"
-          className="flex items-center gap-2.5 cursor-pointer overflow-hidden"
-        >
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg overflow-hidden shrink-0">
-            <img src="/logo.png" alt="ORION Logo" className="h-7 w-7 object-contain" />
+    <>
+      <div className="flex h-full select-none shrink-0 z-30">
+        {/* ========================================================= */}
+        {/* 1. LEFT NAVIGATION RAIL (52px, #1D1D1D)                   */}
+        {/* ========================================================= */}
+        <aside className="w-[52px] h-full flex flex-col items-center justify-between bg-[#1D1D1D] border-r border-[#292929] py-3 z-30 shrink-0">
+          {/* Top Rail Navigation */}
+          <div className="flex flex-col items-center gap-1 w-full px-1.5">
+            {/* Logo */}
+            <Link
+              href="/"
+              className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[#2D2D2D] transition mb-2"
+              title="ORION Home"
+            >
+              <img src="/logo.png" alt="ORION Logo" className="h-6 w-6 object-contain" />
+            </Link>
+
+            {/* Nav Items */}
+            {railItems.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname === item.href || pathname.startsWith(item.href + "/");
+
+              return (
+                <Link
+                  key={item.label}
+                  href={item.href}
+                  className={`group relative flex h-9 w-9 items-center justify-center rounded-lg transition duration-150 ${
+                    isActive
+                      ? "bg-[#383838] text-[#F5F5F5]"
+                      : "text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                  }`}
+                  title={item.label}
+                >
+                  <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                  {/* Tooltip */}
+                  <span className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded bg-[#333333] px-2 py-1 text-[11px] font-medium text-[#F5F5F5] opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border border-[#404040]">
+                    {item.label}
+                  </span>
+                </Link>
+              );
+            })}
           </div>
-          {!collapsed && (
-            <div className="flex flex-col">
-              <span className="text-sm font-semibold tracking-wider text-zinc-100">
-                ORION
+
+          {/* Bottom Rail Actions */}
+          <div className="flex flex-col items-center gap-2 w-full px-1.5">
+            {/* Settings Trigger */}
+            <button
+              onClick={() => setShowSettingsModal(true)}
+              className="group relative flex h-9 w-9 items-center justify-center rounded-lg text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition duration-150"
+              title="Settings"
+            >
+              <Settings className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              <span className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded bg-[#333333] px-2 py-1 text-[11px] font-medium text-[#F5F5F5] opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border border-[#404040]">
+                Settings
               </span>
-              <span className="text-[10px] text-zinc-500 font-mono tracking-tight">
-                AUTONOMOUS SE
-              </span>
-            </div>
-          )}
-        </Link>
+            </button>
 
-        <button
-          onClick={() => setCollapsed(!collapsed)}
-          className="rounded p-1 text-zinc-400 hover:bg-[#202024] hover:text-zinc-200 transition"
-          title={collapsed ? "Expand sidebar (Ctrl+\\)" : "Collapse sidebar (Ctrl+\\)"}
-        >
-          {collapsed ? (
-            <ChevronRight className="h-4 w-4" />
-          ) : (
-            <ChevronLeft className="h-4 w-4" />
-          )}
-        </button>
-      </div>
-
-      {/* New Session Button */}
-      <div className="p-3">
-        <button
-          onClick={handleNewSession}
-          className={`flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-xs font-medium text-white shadow hover:bg-violet-500 transition active:scale-[0.98] ${
-            collapsed ? "px-0" : ""
-          }`}
-          title="Start New Engineering Session"
-        >
-          <Plus className="h-4 w-4" />
-          {!collapsed && <span>New Session</span>}
-        </button>
-      </div>
-
-      {/* Main Navigation */}
-      <nav className="flex-1 space-y-0.5 px-2 overflow-y-auto">
-        <div className="py-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive =
-              item.href === "/"
-                ? pathname === "/"
-                : pathname === item.href || pathname.startsWith(item.href + "/");
-
-            return (
-              <Link
-                key={item.label}
-                href={item.href}
-                className={`group flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-                  isActive
-                    ? "bg-[#222228] text-violet-300 border-l-2 border-violet-500"
-                    : "text-zinc-400 hover:bg-[#1a1a1e] hover:text-zinc-200"
-                }`}
-                title={collapsed ? item.label : undefined}
+            {/* User Avatar */}
+            <div className="relative group">
+              <button
+                onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#262626] border border-[#383838] text-[11px] font-medium text-[#F5F5F5] hover:ring-1 hover:ring-[#4CAF74] transition"
               >
-                <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-violet-400" : "text-zinc-400 group-hover:text-zinc-200"}`} />
-                {!collapsed && <span>{item.label}</span>}
-              </Link>
-            );
-          })}
-        </div>
-
-        {/* Recent Sessions List */}
-        {!collapsed && (
-          <div className="pt-3 border-t border-[#222226]">
-            <div className="flex items-center justify-between px-2 mb-1.5">
-              <span className="text-[11px] font-medium tracking-wider text-zinc-500 uppercase">
-                Recent Sessions
-              </span>
-              <span className="text-[10px] text-zinc-600 font-mono">
-                {sessions.length}
-              </span>
+                OR
+              </button>
+              <span className="absolute bottom-0 right-0 h-2 w-2 rounded-full bg-[#4CAF74] ring-1 ring-[#1D1D1D]" />
             </div>
+          </div>
+        </aside>
 
-            {/* Session Search */}
-            <div className="relative mb-2 px-1">
-              <Search className="absolute left-3 top-2 h-3 w-3 text-zinc-500" />
-              <input
-                type="text"
-                placeholder="Search sessions..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full rounded-md border border-[#2a2a30] bg-[#1a1a1e] pl-7 pr-2 py-1 text-xs text-zinc-200 placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-              />
-            </div>
+        {/* ========================================================= */}
+        {/* 2. SECONDARY SIDEBAR (260px, #202020, Collapsible)        */}
+        {/* ========================================================= */}
+        <aside
+          className={`h-full flex flex-col bg-[#202020] border-r border-[#303030] transition-all duration-200 overflow-hidden shrink-0 ${
+            collapsed ? "w-0 border-none" : "w-[260px]"
+          }`}
+        >
+          {/* Header */}
+          <div className="flex h-12 items-center justify-between px-3 border-b border-[#303030] shrink-0">
+            {/* Workspace Switcher */}
+            <div className="relative">
+              <button
+                onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold text-[#F5F5F5] hover:bg-[#2D2D2D] transition"
+              >
+                <span>ORION</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#949494]" />
+              </button>
 
-            <div className="space-y-0.5 max-h-56 overflow-y-auto pr-1">
-              {filteredSessions.length === 0 ? (
-                <div className="px-2 py-3 text-center text-xs text-zinc-500">
-                  {loading ? "Loading..." : "No sessions yet."}
+              {/* Dropdown Menu */}
+              {showWorkspaceMenu && (
+                <div
+                  className="absolute left-0 top-9 w-48 rounded-lg border border-[#303030] bg-[#262626] py-1 text-xs text-[#C7C7C7] shadow-xl z-50"
+                  onClick={() => setShowWorkspaceMenu(false)}
+                >
+                  <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#949494] font-medium">
+                    Workspace
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-1.5 text-[#F5F5F5] bg-[#333333]">
+                    <span>Default Workspace</span>
+                    <Circle className="h-2 w-2 fill-[#4CAF74] text-[#4CAF74]" />
+                  </div>
+                  <div className="my-1 border-t border-[#303030]" />
+                  <Link
+                    href="/integrations"
+                    className="flex w-full items-center px-3 py-1.5 hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                  >
+                    Integrations & Keys
+                  </Link>
+                  <button
+                    onClick={() => setShowSettingsModal(true)}
+                    className="flex w-full items-center px-3 py-1.5 hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                  >
+                    Preferences
+                  </button>
+                  <div className="my-1 border-t border-[#303030]" />
+                  <a
+                    href="http://localhost:8000/docs"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex w-full items-center px-3 py-1.5 text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                  >
+                    API Documentation
+                  </a>
                 </div>
-              ) : (
-                filteredSessions.map((s) => {
-                  const isCurrent = pathname === `/workspace/${s.id}`;
-                  return (
-                    <div
-                      key={s.id}
-                      onClick={() => router.push(`/workspace/${s.id}`)}
-                      className={`group flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs cursor-pointer transition ${
-                        isCurrent
-                          ? "bg-[#24242c] text-violet-300 font-medium"
-                          : "text-zinc-400 hover:bg-[#1c1c20] hover:text-zinc-200"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 truncate">
-                        <Terminal className="h-3 w-3 shrink-0 text-zinc-500 group-hover:text-violet-400" />
-                        <span className="truncate">{s.title}</span>
-                      </div>
-                      <button
-                        onClick={(e) => handleDeleteSession(e, s.id)}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-red-400 transition"
-                        title="Delete Session"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
-                  );
-                })
               )}
             </div>
-          </div>
-        )}
-      </nav>
 
-      {/* Footer Profile & Status */}
-      <div className="p-3 border-t border-[#26262a] bg-[#111113]">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 overflow-hidden">
-            <div className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            {!collapsed && (
-              <div className="flex flex-col truncate">
-                <span className="text-xs text-zinc-200 truncate font-medium">
-                  Isolated Sandbox
-                </span>
-                <span className="text-[10px] text-zinc-500 font-mono">
-                  Online (v0.3.0)
+            {/* Quick Actions in Header */}
+            <div className="flex items-center gap-0.5">
+              <button
+                onClick={() => setIsSearching(!isSearching)}
+                className={`p-1.5 rounded-md transition ${
+                  isSearching
+                    ? "bg-[#333333] text-[#F5F5F5]"
+                    : "text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                }`}
+                title="Search tasks & repos"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={toggleCollapsed}
+                className="p-1.5 rounded-md text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition"
+                title="Collapse sidebar"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* New Task Action */}
+          <div className="p-2.5 shrink-0">
+            <button
+              onClick={handleNewTask}
+              className="flex w-full items-center gap-2 rounded-lg border border-[#303030] bg-[#262626] px-3 py-2 text-xs font-medium text-[#F5F5F5] hover:bg-[#2D2D2D] transition active:scale-[0.99]"
+            >
+              <SquarePen className="h-3.5 w-3.5 text-[#C7C7C7]" />
+              <span>New task</span>
+            </button>
+          </div>
+
+          {/* Search Bar (if activated) */}
+          {isSearching && (
+            <div className="px-2.5 pb-2 shrink-0">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2 h-3 w-3 text-[#949494]" />
+                <input
+                  type="text"
+                  placeholder="Filter tasks..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  autoFocus
+                  className="w-full rounded-md border border-[#303030] bg-[#262626] pl-7 pr-2 py-1 text-xs text-[#F5F5F5] placeholder-[#949494] focus:outline-none focus:border-[#404040]"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Scrollable Content (Repositories & Tasks) */}
+          <div className="flex-1 overflow-y-auto px-2 space-y-4">
+            {/* Section 1: REPOSITORIES */}
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[#949494] uppercase">
+                <span>Repositories</span>
+                <Link
+                  href="/pull-requests"
+                  className="text-[#949494] hover:text-[#F5F5F5] p-0.5 rounded hover:bg-[#2D2D2D] transition"
+                  title="Connect repository"
+                >
+                  <Plus className="h-3 w-3" />
+                </Link>
+              </div>
+
+              <div className="space-y-0.5 pt-0.5">
+                {repos.length === 0 ? (
+                  <div className="px-2 py-2 text-xs text-[#666666]">
+                    No repositories connected.
+                  </div>
+                ) : (
+                  repos.map((repo) => (
+                    <Link
+                      key={repo.id}
+                      href={`/pull-requests?repo=${repo.id}`}
+                      className="group flex items-center justify-between rounded-md px-2 py-1.5 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <Folder className="h-3.5 w-3.5 text-[#949494] group-hover:text-[#F5F5F5] shrink-0" />
+                        <span className="truncate">{repo.full_name}</span>
+                      </div>
+                      <span className="text-[10px] text-[#666666] font-mono shrink-0">
+                        {repo.default_branch}
+                      </span>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Section 2: RECENT TASKS */}
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[#949494] uppercase">
+                <span>Recent Tasks</span>
+                <span className="text-[10px] font-mono text-[#666666]">
+                  {sessions.length}
                 </span>
               </div>
-            )}
+
+              <div className="space-y-0.5 pt-0.5">
+                {filteredSessions.length === 0 ? (
+                  <div className="px-2 py-3 text-center text-xs text-[#666666]">
+                    No recent tasks.
+                  </div>
+                ) : (
+                  filteredSessions.map((s) => {
+                    const isCurrent =
+                      pathname === `/workspace/${s.id}` ||
+                      (pathname === "/" && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("session") === s.id);
+                    return (
+                      <div
+                        key={s.id}
+                        onClick={() => router.push(`/?session=${s.id}`)}
+                        className={`group flex items-center justify-between rounded-md px-2 py-1.5 text-xs cursor-pointer transition ${
+                          isCurrent
+                            ? "bg-[#383838] text-[#F5F5F5] font-medium"
+                            : "text-[#C7C7C7] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <Terminal className="h-3 w-3 text-[#949494] group-hover:text-[#F5F5F5] shrink-0" />
+                          <span className="truncate">{s.title}</span>
+                        </div>
+                        <button
+                          onClick={(e) => handleDeleteSession(e, s.id)}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 text-[#949494] hover:text-[#D96B6B] transition"
+                          title="Delete Task"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           </div>
-          {!collapsed && (
+
+          {/* Footer Status */}
+          <div className="p-2.5 border-t border-[#303030] bg-[#1D1D1D] shrink-0">
+            <div className="flex items-center justify-between text-[11px]">
+              <div className="flex items-center gap-2 text-[#949494]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#4CAF74]" />
+                <span>Isolated Sandbox Online</span>
+              </div>
+              <span className="font-mono text-[#666666]">v0.3.0</span>
+            </div>
+          </div>
+        </aside>
+
+        {/* Collapsed Sidebar Toggle (when secondary sidebar is collapsed) */}
+        {collapsed && (
+          <div className="absolute left-[56px] top-3 z-40">
             <button
-              onClick={() => router.push("/mission-control")}
-              className="text-zinc-500 hover:text-zinc-300 p-1"
-              title="System Health"
+              onClick={toggleCollapsed}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#303030] bg-[#202020] text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] shadow-lg transition"
+              title="Open sidebar"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <PanelLeft className="h-4 w-4" />
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
-    </aside>
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+      />
+    </>
   );
 }

@@ -1,273 +1,706 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  ArrowRight,
-  Bot,
-  Code2,
-  Cpu,
-  FileCode,
+  ArrowUp,
+  Plus,
+  ChevronDown,
+  Wrench,
+  ShieldCheck,
+  GitPullRequest,
   FolderGit2,
-  History,
-  Play,
-  RotateCcw,
-  ShieldAlert,
-  Sparkles,
-  Terminal,
+  Mic,
+  Check,
+  SquarePen,
+  Cpu,
+  Terminal as TerminalIcon,
+  RefreshCw,
 } from "lucide-react";
 import { api } from "../lib/api-client";
-import { RepositorySummary, SessionSummary } from "../types/contracts";
+import {
+  MessageRecord,
+  ProviderInfo,
+  RepositorySummary,
+  SessionSummary,
+} from "../types/contracts";
+import { WorkspaceView } from "../components/workspace/workspace-view";
 
-export default function OrionHomePage() {
+function OrionHomeContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const sessionQueryId = searchParams.get("session");
+
+  // Mode: "chat" or "work" (default: "chat")
+  const [activeTab, setActiveTab] = useState<"chat" | "work">("chat");
   const [prompt, setPrompt] = useState("");
-  const [model, setModel] = useState("claude-3-5-sonnet-latest");
+  const [model, setModel] = useState("gemini:gemini-3.1-flash-lite");
   const [selectedRepo, setSelectedRepo] = useState<string>("");
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
-  const [mode, setMode] = useState("autonomous");
-  const [permissionProfile, setPermissionProfile] = useState("standard");
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [recentSessions, setRecentSessions] = useState<SessionSummary[]>([]);
-  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
 
+  // Active in-place conversation state
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  const [currentSession, setCurrentSession] = useState<SessionSummary | null>(null);
+  const [messages, setMessages] = useState<MessageRecord[]>([]);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Click outside to dismiss model dropdown
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+        setIsModelMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  // Load repositories and configured providers
   useEffect(() => {
     loadInitialData();
   }, []);
 
   const loadInitialData = async () => {
     try {
-      setLoadingSessions(true);
-      const [sessionsList, reposList] = await Promise.all([
-        api.listSessions().catch(() => []),
-        api.listRepos("default-workspace").catch(() => []),
+      const [reposList, provsList] = await Promise.all([
+        api.listRepos().catch(() => []),
+        api.listProviders().catch(() => []),
       ]);
-      setRecentSessions(sessionsList.slice(0, 5));
       setRepos(reposList);
+      setProviders(provsList);
+
       if (reposList.length > 0) {
         setSelectedRepo(reposList[0].id);
       }
+
+      if (provsList.length > 0) {
+        const configured = provsList.find((p) => p.has_api_key);
+        if (configured && configured.models.length > 0) {
+          setModel(`${configured.name}:${configured.models[0]}`);
+        }
+      }
     } catch (err: unknown) {
       console.error("Initial load error", err);
-    } finally {
-      setLoadingSessions(false);
     }
   };
 
-  const handleCreateSession = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!prompt.trim() || submitting) return;
+  // Sync session with URL query parameter ?session=...
+  useEffect(() => {
+    if (sessionQueryId) {
+      if (sessionQueryId !== currentSessionId) {
+        loadSession(sessionQueryId);
+      }
+    } else {
+      // Cleared URL -> return to fresh greeting
+      setCurrentSessionId(null);
+      setCurrentSession(null);
+      setMessages([]);
+    }
+  }, [sessionQueryId]);
+
+  // Listen for "orion:new-task" event from sidebar
+  useEffect(() => {
+    const handleNewTaskEvent = () => {
+      setCurrentSessionId(null);
+      setCurrentSession(null);
+      setMessages([]);
+      setPrompt("");
+      if (typeof window !== "undefined") {
+        window.history.pushState(null, "", "/");
+      }
+    };
+    window.addEventListener("orion:new-task", handleNewTaskEvent);
+    return () => window.removeEventListener("orion:new-task", handleNewTaskEvent);
+  }, []);
+
+  const loadSession = async (id: string) => {
+    try {
+      const [sess, msgs] = await Promise.all([
+        api.getSession(id),
+        api.listMessages(id),
+      ]);
+      setCurrentSessionId(sess.id);
+      setCurrentSession(sess);
+      setMessages(msgs);
+      if (sess.model) {
+        setModel(sess.model);
+      }
+    } catch (err) {
+      console.error("Failed to load session:", err);
+    }
+  };
+
+  // Auto-scroll chat to bottom when messages change
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, sendingMessage]);
+
+  // Auto-resize prompt textarea
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+    }
+  }, [prompt]);
+
+  // Handle submit: In-place session creation or multi-turn posting
+  const handleSendMessage = async (customPrompt?: string) => {
+    const textToSubmit = customPrompt || prompt;
+    if (!textToSubmit.trim() || submitting || sendingMessage) return;
 
     try {
-      setSubmitting(true);
       setError(null);
-      const session = await api.createSession({
-        title: prompt.trim().split("\n")[0].slice(0, 45) || "New Session",
-        repo_id: selectedRepo || null,
-        model,
-        mode,
-        permission_profile: permissionProfile,
-        initial_prompt: prompt.trim(),
-      });
-      router.push(`/workspace/${session.id}`);
+
+      // Case 1: First turn on home page -> Create session and keep conversation in-place!
+      if (!currentSessionId) {
+        setSubmitting(true);
+        const session = await api.createSession({
+          title: textToSubmit.trim().split("\n")[0].slice(0, 48) || "New Task",
+          repo_id: selectedRepo || null,
+          model,
+          mode: activeTab === "chat" ? "pair" : "autonomous",
+          permission_profile: "standard",
+          initial_prompt: textToSubmit.trim(),
+        });
+
+        setCurrentSessionId(session.id);
+        setCurrentSession(session);
+        const initialMsgs = await api.listMessages(session.id);
+        setMessages(initialMsgs);
+
+        // Update URL quietly without redirecting or refreshing
+        if (typeof window !== "undefined") {
+          window.history.pushState(null, "", `/?session=${session.id}`);
+        }
+        setPrompt("");
+        setSubmitting(false);
+      } else {
+        // Case 2: Subsequent turn in active session
+        const optimisticUserMsg: MessageRecord = {
+          id: `temp-${Date.now()}`,
+          session_id: currentSessionId,
+          role: "user",
+          content: textToSubmit.trim(),
+          created_at: new Date().toISOString(),
+        };
+        setMessages((prev) => [...prev, optimisticUserMsg]);
+        setPrompt("");
+        setSendingMessage(true);
+
+        await api.postMessage(currentSessionId, textToSubmit.trim());
+        const updatedMsgs = await api.listMessages(currentSessionId);
+        setMessages(updatedMsgs);
+        setSendingMessage(false);
+      }
     } catch (err: any) {
-      setError(err?.message || "Failed to create session");
+      setError(err?.message || "Failed to process request");
       setSubmitting(false);
+      setSendingMessage(false);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      handleCreateSession();
+      handleSendMessage();
     }
   };
 
-  const promptChips = [
-    { label: "Diagnose CI failure", prompt: "Inspect the latest CI failure logs, reproduce in sandbox, and propose a verified fix." },
-    { label: "Implement Issue", prompt: "Implement the feature requested in issue #12, adding complete unit tests." },
-    { label: "Security & Secret Audit", prompt: "Run AST and regex scanner across repository to check for secrets, vulnerable dependencies, and CWE patterns." },
-    { label: "Run Test Suite", prompt: "Run pytest in the isolated sandbox, capture stdout/stderr and verify zero regressions." },
-  ];
+  const handleResetToNew = () => {
+    setCurrentSessionId(null);
+    setCurrentSession(null);
+    setMessages([]);
+    setPrompt("");
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", "/");
+    }
+  };
+
+  // Contextual suggestions matching exact texts requested
+  const suggestions =
+    activeTab === "chat"
+      ? [
+          {
+            icon: Wrench,
+            text: "Explain how ORION autonomous pipeline works",
+            prompt: "Explain how the ORION multi-agent architecture and verification loops work.",
+          },
+          {
+            icon: ShieldCheck,
+            text: "Audit workspace security and guardrail policies",
+            prompt: "Audit the current workspace security posture and list active R0-R4 policies.",
+          },
+          {
+            icon: GitPullRequest,
+            text: "Help me write a specification for a new autonomous task",
+            prompt: "Help me draft a specification and execution plan for a new autonomous coding task.",
+          },
+        ]
+      : [
+          {
+            icon: Wrench,
+            text: "Fix issues in a connected repository",
+            prompt: "Scan the repository, run verification tests, and fix any failing tests or syntax errors.",
+          },
+          {
+            icon: ShieldCheck,
+            text: "Review repository security",
+            prompt: "Perform a security and compliance audit on the codebase, identifying untrusted inputs or leaked secrets.",
+          },
+          {
+            icon: GitPullRequest,
+            text: "Create a verified pull request",
+            prompt: "Implement the requested feature, execute local verification checks, and prepare a verified draft pull request.",
+          },
+        ];
+
+  const getModelDisplayLabel = () => {
+    const parts = model.split(":");
+    const modelName = parts[1] || "";
+    if (!modelName) return "Auto";
+    if (modelName.includes("gemini-2.0-flash") || modelName.includes("gemini-2.5-flash")) return "Auto";
+    const short = modelName.split("/").pop() || modelName;
+    return short.length > 14 ? `${short.slice(0, 12)}…` : short;
+  };
+
+  // Render Pill Composer Component (used both in hero and pinned at bottom of conversation)
+  const renderPillComposer = (isPinned: boolean = false) => (
+    <div
+      className={`w-full ${
+        isPinned ? "max-w-[760px]" : "max-w-[720px]"
+      } min-h-[52px] rounded-full bg-[#2F2F2F] hover:bg-[#323232] border border-transparent hover:border-[#3D3D3D] focus-within:border-[#4A4A4A] transition-all flex items-center px-3.5 py-1.5 gap-2.5 shadow-md`}
+    >
+      {/* Left: Attachment (+) Button */}
+      <button
+        type="button"
+        onClick={() => {
+          const input = document.createElement("input");
+          input.type = "file";
+          input.onchange = () => {
+            if (input.files?.[0]) {
+              setPrompt((prev) => `${prev}\n[Attached file: ${input.files![0].name}]`);
+            }
+          };
+          input.click();
+        }}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#9E9E9E] hover:text-[#F5F5F5] hover:bg-[#3D3D3D] transition cursor-pointer"
+        title="Attach file"
+      >
+        <Plus className="h-5 w-5" strokeWidth={1.8} />
+      </button>
+
+      {/* Connected Repository Tag */}
+      {repos.length > 0 && (
+        <div className="flex items-center gap-1 shrink-0 rounded-full bg-[#242424] px-2.5 py-1 text-[11px] text-[#A0A0A0] border border-[#3A3A3A]">
+          <FolderGit2 className="h-3 w-3 text-[#8E8E8E]" />
+          <select
+            value={selectedRepo}
+            onChange={(e) => setSelectedRepo(e.target.value)}
+            className="bg-transparent text-[11px] text-[#C7C7C7] focus:outline-none cursor-pointer max-w-[110px] truncate"
+          >
+            {repos.map((r) => (
+              <option key={r.id} value={r.id} className="bg-[#262626] text-[#F5F5F5]">
+                {r.full_name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Centered Prompt Input Area */}
+      <textarea
+        ref={textareaRef}
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        onKeyDown={handleKeyDown}
+        placeholder={
+          activeTab === "chat"
+            ? "Ask ORION anything..."
+            : "Describe what you want ORION to build or fix..."
+        }
+        rows={1}
+        className="flex-1 resize-none bg-transparent text-[14px] text-[#ECECEC] placeholder-[#8E8E8E] focus:outline-none leading-relaxed py-1.5 px-1 max-h-[160px] overflow-y-auto"
+      />
+
+      {/* Right Section: Model Selector + Mic + Action/Send Button */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {/* Minimal Model Selector with zero gap */}
+        <div ref={modelMenuRef} className="relative flex items-center">
+          <button
+            type="button"
+            onClick={() => setIsModelMenuOpen((prev) => !prev)}
+            className="flex items-center gap-1 text-[13px] text-[#9E9E9E] hover:text-[#ECECEC] transition font-normal cursor-pointer select-none py-1 px-1 rounded-md hover:bg-[#3D3D3D]/40"
+            title="Select AI Model"
+          >
+            <span className="truncate max-w-[140px]">{getModelDisplayLabel()}</span>
+            <ChevronDown
+              className={`h-3 w-3 shrink-0 text-[#9E9E9E] transition-transform duration-150 ${
+                isModelMenuOpen ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          {isModelMenuOpen && (
+            <div className="absolute right-0 bottom-full mb-3 w-64 rounded-xl bg-[#242424] border border-[#383838] shadow-2xl py-1.5 z-50 max-h-72 overflow-y-auto">
+              {providers.length === 0 ? (
+                <div className="px-3 py-2 text-xs text-[#9E9E9E]">No models discovered</div>
+              ) : (
+                providers.map((p) => (
+                  <div key={p.name} className="py-1">
+                    <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-[#7E7E7E] uppercase flex items-center justify-between">
+                      <span>{p.name}</span>
+                      <span
+                        className={`text-[9px] ${
+                          p.has_api_key ? "text-[#4CAF74]" : "text-[#7E7E7E]"
+                        }`}
+                      >
+                        {p.has_api_key ? "Configured" : "No Key"}
+                      </span>
+                    </div>
+                    {p.models.map((m) => {
+                      const fullVal = `${p.name}:${m}`;
+                      const isSelected = model === fullVal;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            setModel(fullVal);
+                            setIsModelMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-3 py-1.5 text-xs text-left transition cursor-pointer ${
+                            isSelected
+                              ? "bg-[#333333] text-[#F5F5F5] font-medium"
+                              : "text-[#C7C7C7] hover:bg-[#2C2C2C] hover:text-[#F5F5F5]"
+                          }`}
+                        >
+                          <span className="truncate">{m}</span>
+                          {isSelected && (
+                            <Check className="h-3.5 w-3.5 text-[#4CAF74] shrink-0 ml-2" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Microphone Icon Button */}
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof window !== "undefined" && ("webkitSpeechRecognition" in window || "SpeechRecognition" in window)) {
+              const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+              const recognition = new SpeechRec();
+              recognition.onresult = (ev: any) => {
+                const text = ev.results[0][0].transcript;
+                setPrompt((prev) => (prev ? `${prev} ${text}` : text));
+              };
+              recognition.start();
+            }
+          }}
+          className="flex h-8 w-8 items-center justify-center rounded-full text-[#9E9E9E] hover:text-[#ECECEC] transition cursor-pointer"
+          title="Voice input"
+        >
+          <Mic className="h-4.5 w-4.5" strokeWidth={1.8} />
+        </button>
+
+        {/* Action Button: Green voice icon when empty, circular send button when typed */}
+        {prompt.trim() ? (
+          <button
+            type="button"
+            disabled={submitting || sendingMessage}
+            onClick={() => handleSendMessage()}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F5F5F5] text-[#171717] hover:bg-white transition duration-150 shadow-sm active:scale-95 cursor-pointer"
+            title="Send prompt (Enter)"
+          >
+            <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#10A37F] hover:bg-[#12B78F] transition duration-150 shadow-sm cursor-pointer"
+            title="Voice mode"
+          >
+            {/* 4-bar sound wave icon */}
+            <div className="flex items-center gap-[2.5px] justify-center h-3.5">
+              <span className="w-[2px] h-2.5 bg-white rounded-full"></span>
+              <span className="w-[2px] h-4 bg-white rounded-full"></span>
+              <span className="w-[2px] h-2 bg-white rounded-full"></span>
+              <span className="w-[2px] h-3 bg-white rounded-full"></span>
+            </div>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  // If session is active and user has toggled "work", render the OpenHands workspace seamlessly!
+  if (currentSessionId && activeTab === "work") {
+    return (
+      <WorkspaceView
+        initialSessionId={currentSessionId}
+        viewMode="work"
+        onTabChange={(tab) => setActiveTab(tab)}
+      />
+    );
+  }
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-between p-6 overflow-y-auto bg-[#111113]">
-      <div className="w-full max-w-3xl flex-1 flex flex-col justify-center items-center py-10">
-        
-        {/* Welcome Header */}
-        <div className="text-center mb-8 flex flex-col items-center">
-          <img src="/logo.png" alt="ORION Logo" className="h-16 w-16 mb-3 object-contain drop-shadow" />
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#1c1c22] border border-[#2e2e36] text-xs font-mono text-violet-400 mb-3">
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Autonomous Software Engineering Workspace</span>
-          </div>
-          <h1 className="text-4xl font-semibold tracking-tight text-zinc-100 sm:text-5xl">
-            Let&apos;s build something.
-          </h1>
-          <p className="mt-2 text-sm text-zinc-400">
-            Pair with an autonomous agent inside an isolated sandbox. Real code, real tests, verifiable evidence.
-          </p>
-        </div>
-
-        {/* Prompt Composer Box */}
-        <div className="w-full rounded-2xl border border-[#2b2b32] bg-[#18181c] shadow-2xl transition-all focus-within:border-violet-500/70 focus-within:ring-2 focus-within:ring-violet-500/20">
-          <div className="p-4">
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="What would you like to build, debug, or verify? (Press Ctrl+Enter to submit)"
-              rows={3}
-              className="w-full resize-none bg-transparent text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none"
-            />
-          </div>
-
-          {/* Quick Action Suggestion Chips */}
-          <div className="px-4 pb-3 flex flex-wrap gap-1.5">
-            {promptChips.map((chip) => (
+    <div className="flex-1 flex flex-col h-full bg-[#171717] overflow-hidden select-none">
+      {/* Top Bar: Centered Chat / Work segmented control */}
+      <header className="flex h-12 items-center justify-between px-4 border-b border-[#262626] bg-[#171717] shrink-0 z-20">
+        {/* Left: Active session title & new task action */}
+        <div className="flex items-center gap-2 min-w-0">
+          {currentSessionId ? (
+            <div className="flex items-center gap-2">
               <button
-                key={chip.label}
-                type="button"
-                onClick={() => setPrompt(chip.prompt)}
-                className="rounded-full bg-[#222228] border border-[#2e2e38] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-[#2c2c36] hover:text-white transition active:scale-95"
+                onClick={handleResetToNew}
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#242424] hover:bg-[#2C2C2C] text-xs text-[#A0A0A0] hover:text-[#F5F5F5] border border-[#333333] transition"
+                title="New Chat"
               >
-                {chip.label}
+                <SquarePen className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">New chat</span>
               </button>
-            ))}
-          </div>
-
-          {/* Composer Footer & Options */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#26262c] px-4 py-2.5 bg-[#141416] rounded-b-2xl">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              
-              {/* Model Picker */}
-              <div className="flex items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#1c1c20] px-2.5 py-1 text-zinc-300">
-                <Cpu className="h-3.5 w-3.5 text-violet-400" />
-                <select
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer"
-                >
-                  <option value="claude-3-5-sonnet-latest" className="bg-[#18181c]">Claude 3.5 Sonnet</option>
-                  <option value="gpt-4o" className="bg-[#18181c]">GPT-4o</option>
-                  <option value="deepseek-v3" className="bg-[#18181c]">DeepSeek-V3</option>
-                  <option value="local-ollama" className="bg-[#18181c]">Local / Ollama</option>
-                </select>
-              </div>
-
-              {/* Execution Mode */}
-              <div className="flex items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#1c1c20] px-2.5 py-1 text-zinc-300">
-                <Bot className="h-3.5 w-3.5 text-emerald-400" />
-                <select
-                  value={mode}
-                  onChange={(e) => setMode(e.target.value)}
-                  className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer"
-                >
-                  <option value="autonomous" className="bg-[#18181c]">Autonomous Fix</option>
-                  <option value="pair" className="bg-[#18181c]">Interactive Pair</option>
-                  <option value="plan_only" className="bg-[#18181c]">Plan Only</option>
-                  <option value="review" className="bg-[#18181c]">Code Review</option>
-                </select>
-              </div>
-
-              {/* Repository Selector (if available) */}
-              {repos.length > 0 && (
-                <div className="flex items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#1c1c20] px-2.5 py-1 text-zinc-300">
-                  <FolderGit2 className="h-3.5 w-3.5 text-blue-400" />
-                  <select
-                    value={selectedRepo}
-                    onChange={(e) => setSelectedRepo(e.target.value)}
-                    className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer"
-                  >
-                    {repos.map((r) => (
-                      <option key={r.id} value={r.id} className="bg-[#18181c]">
-                        {r.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-
-            {/* Submit Button */}
-            <button
-              onClick={() => handleCreateSession()}
-              disabled={submitting || !prompt.trim()}
-              className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white shadow-md hover:bg-violet-500 disabled:opacity-40 disabled:hover:bg-violet-600 transition active:scale-95"
-            >
-              {submitting ? (
-                <span>Initializing...</span>
-              ) : (
-                <>
-                  <span>Start Session</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {error && (
-          <div className="mt-3 w-full rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-400">
-            {error}
-          </div>
-        )}
-
-        {/* Previous Sessions Shelf */}
-        {recentSessions.length > 0 && (
-          <div className="w-full mt-10">
-            <div className="flex items-center justify-between mb-3 px-1">
-              <span className="text-xs font-medium text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-                <History className="h-3.5 w-3.5" />
-                Resume Recent Sessions
+              <span className="text-xs font-medium text-[#F5F5F5] truncate max-w-[200px]">
+                {currentSession?.title || "Conversation"}
               </span>
-              <button
-                onClick={() => router.push("/workspace")}
-                className="text-xs text-violet-400 hover:text-violet-300 transition"
-              >
-                Open Latest Workspace &rarr;
-              </button>
             </div>
+          ) : (
+            <div className="w-16" />
+          )}
+        </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {recentSessions.map((s) => (
-                <div
-                  key={s.id}
-                  onClick={() => router.push(`/workspace/${s.id}`)}
-                  className="group flex flex-col justify-between p-3.5 rounded-xl border border-[#24242a] bg-[#16161a] hover:border-violet-500/50 hover:bg-[#1a1a20] transition cursor-pointer"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-xs font-medium text-zinc-200 group-hover:text-violet-300 line-clamp-1">
-                      {s.title}
-                    </span>
-                    <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 shrink-0">
-                      {s.mode}
-                    </span>
+        {/* Center: Segmented Chat / Work Control */}
+        <div className="flex items-center rounded-full bg-[#292929] p-1 border border-[#303030]">
+          <button
+            onClick={() => setActiveTab("chat")}
+            className={`rounded-full px-5 py-1 text-xs font-medium transition duration-150 cursor-pointer ${
+              activeTab === "chat"
+                ? "bg-[#404040] text-[#F5F5F5] shadow-xs"
+                : "text-[#949494] hover:text-[#F5F5F5]"
+            }`}
+          >
+            Chat
+          </button>
+          <button
+            onClick={() => setActiveTab("work")}
+            className={`rounded-full px-5 py-1 text-xs font-medium transition duration-150 cursor-pointer ${
+              activeTab === "work"
+                ? "bg-[#404040] text-[#F5F5F5] shadow-xs"
+                : "text-[#949494] hover:text-[#F5F5F5]"
+            }`}
+          >
+            Work
+          </button>
+        </div>
+
+        {/* Right: Refresh / status */}
+        <div className="flex items-center gap-2 min-w-0">
+          {currentSessionId && (
+            <button
+              onClick={() => loadSession(currentSessionId)}
+              className="p-1.5 rounded text-[#949494] hover:text-[#F5F5F5] hover:bg-[#262626] transition"
+              title="Refresh conversation"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      {currentSessionId && messages.length > 0 ? (
+        /* ======================================================== */
+        /* IN-PLACE CHAT EXPERIENCE (ChatGPT Desktop Conversation)  */
+        /* ======================================================== */
+        <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden">
+          {/* Scrollable Message Thread */}
+          <div className="flex-1 overflow-y-auto px-4 py-6 w-full flex flex-col items-center">
+            <div className="w-full max-w-[760px] space-y-6">
+              {messages.map((m) => {
+                const isUser = m.role === "user";
+                return (
+                  <div
+                    key={m.id}
+                    className={`w-full flex ${isUser ? "justify-end" : "justify-start"}`}
+                  >
+                    {isUser ? (
+                      /* User Message Bubble */
+                      <div className="max-w-[75%] rounded-2xl bg-[#2F2F2F] text-[#ECECEC] px-4 py-2.5 text-[14px] leading-relaxed shadow-sm">
+                        <div className="whitespace-pre-wrap">{m.content}</div>
+                      </div>
+                    ) : (
+                      /* Assistant Message (ChatGPT Desktop layout) */
+                      <div className="w-full flex items-start gap-3 text-[14px]">
+                        <img
+                          src="/logo.png"
+                          alt="ORION"
+                          className="h-6 w-6 shrink-0 object-contain mt-0.5"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1.5">
+                            <span className="text-xs font-semibold text-[#F5F5F5]">
+                              ORION Agent
+                            </span>
+                            <span className="text-[10px] text-[#666666] font-mono">
+                              {new Date(m.created_at).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+
+                          {/* Collapsible Reasoning & Plan */}
+                          {m.reasoning_content && (
+                            <div className="mb-3 rounded-xl bg-[#202020] border border-[#2E2E2E] p-3 text-xs text-[#B5B5B5]">
+                              <div className="flex items-center gap-1.5 font-medium text-[#D4D4D4] mb-1">
+                                <Cpu className="h-3.5 w-3.5 text-[#949494]" />
+                                <span>Agent Reasoning & Plan</span>
+                              </div>
+                              <div className="font-mono text-[11px] text-[#A0A0A0] whitespace-pre-wrap leading-relaxed">
+                                {m.reasoning_content}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Tool Invocation Record */}
+                          {m.tool_call_json && (
+                            <div className="mb-3 rounded-lg bg-[#1E1E1E] border border-[#2B2B2B] px-3 py-2 text-xs font-mono text-[#9E9E9E] flex items-center justify-between">
+                              <div className="flex items-center gap-2 truncate">
+                                <TerminalIcon className="h-3.5 w-3.5 text-[#D4A557]" />
+                                <span>
+                                  Tool:{" "}
+                                  <span className="text-[#ECECEC]">
+                                    {m.tool_call_json.tool}
+                                  </span>
+                                </span>
+                              </div>
+                              {m.tool_call_json.exit_code !== undefined && (
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                    m.tool_call_json.exit_code === 0
+                                      ? "bg-[#4CAF74]/20 text-[#4CAF74]"
+                                      : "bg-[#D96B6B]/20 text-[#D96B6B]"
+                                  }`}
+                                >
+                                  exit {m.tool_call_json.exit_code}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Markdown Response Content */}
+                          <div className="text-[#ECECEC] text-[14px] leading-relaxed whitespace-pre-wrap">
+                            {m.content}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center justify-between mt-3 text-[11px] text-zinc-500">
-                    <span className="font-mono">{new Date(s.updated_at).toLocaleDateString()}</span>
-                    <span className="flex items-center gap-1 text-zinc-400 group-hover:text-zinc-200">
-                      Resume <ArrowRight className="h-3 w-3" />
-                    </span>
+                );
+              })}
+
+              {/* Streaming / Thinking indicator */}
+              {(submitting || sendingMessage) && (
+                <div className="w-full flex items-start gap-3 text-[14px]">
+                  <img
+                    src="/logo.png"
+                    alt="ORION"
+                    className="h-6 w-6 shrink-0 object-contain mt-0.5 animate-pulse"
+                  />
+                  <div className="flex items-center gap-2 text-xs text-[#9E9E9E] py-1">
+                    <span className="inline-block h-2 w-2 rounded-full bg-[#10A37F] animate-ping" />
+                    <span>ORION is reasoning...</span>
                   </div>
                 </div>
-              ))}
+              )}
+
+              <div ref={messagesEndRef} />
             </div>
           </div>
-        )}
 
-      </div>
-
-      {/* Footer Info */}
-      <footer className="w-full max-w-3xl border-t border-[#222226] pt-4 pb-2 flex items-center justify-between text-[11px] text-zinc-500">
-        <div className="flex items-center gap-4">
-          <span>Sandbox Isolation Active</span>
-          <span>Policy Enforcement: R0-R4</span>
-          <span>Draft PRs Only</span>
+          {/* Bottom Pinned Pill Composer */}
+          <div className="w-full flex flex-col items-center px-4 pb-4 pt-1 bg-[#171717] shrink-0 border-t border-[#222222]/50">
+            {error && (
+              <div className="mb-2 text-xs text-[#D96B6B] bg-[#D96B6B]/10 border border-[#D96B6B]/30 px-3 py-1.5 rounded-lg max-w-[760px] w-full text-center">
+                {error}
+              </div>
+            )}
+            {renderPillComposer(true)}
+            <div className="text-[11px] text-[#666666] text-center pt-2">
+              ORION may produce bugs or unintended patches. Verify code changes before merging.
+            </div>
+          </div>
         </div>
-        <div className="font-mono">ORION v0.3.0</div>
-      </footer>
+      ) : (
+        /* ======================================================== */
+        /* FRESH HOMEPAGE HERO (What shall we build?)                */
+        /* ======================================================== */
+        <div className="flex-1 flex flex-col items-center justify-between px-4 py-8 overflow-y-auto">
+          <div className="w-full max-w-[720px] flex flex-col items-center my-auto">
+            {/* Centered Minimal Greeting */}
+            <h1 className="text-[32px] font-normal tracking-tight text-[#F5F5F5] mb-6 text-center">
+              What shall we build?
+            </h1>
+
+            {/* Pill Composer */}
+            {renderPillComposer(false)}
+
+            {/* Error Notification */}
+            {error && (
+              <div className="mt-3 text-xs text-[#D96B6B] bg-[#D96B6B]/10 border border-[#D96B6B]/30 px-3 py-1.5 rounded-lg w-full text-center">
+                {error}
+              </div>
+            )}
+
+            {/* Suggestion Rows (Exact texts preserved) */}
+            <div className="w-full mt-7 flex flex-col space-y-3.5 pl-5">
+              {suggestions.map((s, idx) => {
+                const Icon = s.icon;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleSendMessage(s.prompt)}
+                    className="flex items-center gap-3.5 text-left text-[14px] text-[#A0A0A0] hover:text-[#ECECEC] transition duration-150 group cursor-pointer w-fit"
+                  >
+                    <Icon
+                      className="h-4.5 w-4.5 text-[#8E8E8E] group-hover:text-[#ECECEC] transition shrink-0"
+                      strokeWidth={1.75}
+                    />
+                    <span>{s.text}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom Subtle Disclaimer */}
+          <div className="text-[11px] text-[#666666] text-center pb-1">
+            ORION may produce bugs or unintended patches. Verify code changes before merging.
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function OrionHomePage() {
+  return (
+    <Suspense fallback={<div className="flex-1 bg-[#171717]" />}>
+      <OrionHomeContent />
+    </Suspense>
   );
 }

@@ -148,33 +148,89 @@ class AgentExecutionRuntime:
         self.registry = registry or get_provider_registry()
         self.max_turns = max_turns
 
-    def _resolve_provider_and_model(self, model_spec: str) -> tuple[str, str, list[tuple[str, str]]]:
+    def _resolve_provider_and_model(
+        self, model_spec: str, explicit_provider: str | None = None
+    ) -> tuple[str, str, list[tuple[str, str]]]:
         """Resolves target provider, model, and automatic fallback candidates."""
-        spec = (model_spec or "gemini-2.0-flash").lower()
+        provider = explicit_provider
+        target_model = model_spec or ""
+
+        if ":" in target_model and not target_model.startswith("http"):
+            parts = target_model.split(":", 1)
+            provider = parts[0].strip().lower()
+            target_model = parts[1].strip()
+
+        if target_model.startswith("@cf/") or (provider and provider.lower() in ("cf", "cloudflare")):
+            provider = "cloudflare"
+
+        if provider:
+            provider = provider.lower()
+            if not target_model:
+                defaults = {
+                    "gemini": "gemini-3.1-flash-lite",
+                    "groq": "qwen/qwen3.8-27b",
+                    "openrouter": "anthropic/claude-3.5-sonnet",
+                    "cloudflare": "@cf/meta/llama-3.1-70b-instruct",
+                    "openai": "gpt-4o",
+                    "anthropic": "claude-3-5-sonnet-20241022",
+                    "deepseek": "deepseek-chat",
+                }
+                target_model = defaults.get(provider, "gemini-3.1-flash-lite")
+
+            fallbacks: list[tuple[str, str]] = []
+            if os.getenv("ENABLE_MODEL_FALLBACK", "true").lower() in ("true", "1", "yes"):
+                if provider != "groq" and os.getenv("GROQ_API_KEY"):
+                    fallbacks.append(("groq", "qwen/qwen3.8-27b"))
+                if provider != "gemini" and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+                    fallbacks.append(("gemini", "gemini-3.1-flash-lite"))
+                if (
+                    provider != "cloudflare"
+                    and os.getenv("CLOUDFLARE_API_TOKEN")
+                    and os.getenv("CLOUDFLARE_ACCOUNT_ID")
+                ):
+                    fallbacks.append(("cloudflare", "@cf/meta/llama-3.1-70b-instruct"))
+                if provider != "openrouter" and os.getenv("OPENROUTER_API_KEY"):
+                    fallbacks.append(("openrouter", "anthropic/claude-3.5-sonnet"))
+            return provider, target_model, fallbacks
+
+        spec = target_model.lower()
+        if "gemini" in spec:
+            return "gemini", target_model, [("groq", "qwen/qwen3.8-27b"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")]
+        if "groq" in spec or "llama-3.3" in spec or "mixtral" in spec or "qwen" in spec:
+            actual_groq = target_model if "qwen" in target_model or "oss" in target_model else "qwen/qwen3.8-27b"
+            return "groq", actual_groq, [("gemini", "gemini-3.1-flash-lite"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")]
+        if "/" in target_model and not target_model.startswith("@"):
+            return "openrouter", target_model, [("gemini", "gemini-3.1-flash-lite"), ("groq", "qwen/qwen3.8-27b")]
         if "claude" in spec:
-            return "anthropic", model_spec, [("gemini", "gemini-2.0-flash"), ("openai", "gpt-4o")]
+            if os.getenv("OPENROUTER_API_KEY") and not os.getenv("ANTHROPIC_API_KEY"):
+                return "openrouter", "anthropic/claude-3.5-sonnet", [("gemini", "gemini-3.1-flash-lite")]
+            return "anthropic", target_model, [("gemini", "gemini-3.1-flash-lite"), ("groq", "qwen/qwen3.8-27b")]
         if "gpt" in spec or "o1" in spec or "o3" in spec:
-            return "openai", model_spec, [("groq", "llama-3.3-70b-versatile"), ("gemini", "gemini-2.0-flash")]
-        if "llama" in spec or "mixtral" in spec:
-            return "groq", model_spec, [("gemini", "gemini-2.0-flash"), ("openai", "gpt-4o-mini")]
+            if os.getenv("GROQ_API_KEY") and "oss" in spec:
+                return "groq", target_model, [("gemini", "gemini-3.1-flash-lite")]
+            if os.getenv("OPENROUTER_API_KEY") and not os.getenv("OPENAI_API_KEY"):
+                return "openrouter", f"openai/{target_model}", [("gemini", "gemini-3.1-flash-lite")]
+            return "openai", target_model, [("groq", "qwen/qwen3.8-27b"), ("gemini", "gemini-3.1-flash-lite")]
         if "deepseek" in spec:
+            if os.getenv("OPENROUTER_API_KEY") and not os.getenv("DEEPSEEK_API_KEY"):
+                return "openrouter", "deepseek/deepseek-chat", [("gemini", "gemini-3.1-flash-lite")]
             return (
                 "deepseek",
-                model_spec,
-                [("groq", "llama-3.3-70b-versatile"), ("gemini", "gemini-2.0-flash")],
+                target_model,
+                [("groq", "qwen/qwen3.8-27b"), ("gemini", "gemini-3.1-flash-lite")],
             )
-        if "gemini" in spec:
-            return "gemini", model_spec, [("groq", "llama-3.3-70b-versatile"), ("openai", "gpt-4o-mini")]
 
-        # Default to Gemini or OpenAI depending on configured keys
-        if os.getenv("GEMINI_API_KEY"):
-            return "gemini", "gemini-2.0-flash", [("openai", "gpt-4o-mini")]
-        if os.getenv("OPENAI_API_KEY"):
-            return "openai", "gpt-4o", [("groq", "llama-3.3-70b-versatile")]
+        # Default fallback
+        if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
+            return "gemini", target_model or "gemini-3.1-flash-lite", [("groq", "qwen/qwen3.8-27b")]
         if os.getenv("GROQ_API_KEY"):
-            return "groq", "llama-3.3-70b-versatile", []
+            return "groq", target_model or "qwen/qwen3.8-27b", [("gemini", "gemini-3.1-flash-lite")]
+        if os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"):
+            return "cloudflare", target_model or "@cf/meta/llama-3.1-70b-instruct", []
+        if os.getenv("OPENROUTER_API_KEY"):
+            return "openrouter", target_model or "anthropic/claude-3.5-sonnet", []
 
-        return "gemini", "gemini-2.0-flash", []
+        return "gemini", target_model or "gemini-3.1-flash-lite", []
 
     def _has_active_provider_keys(self) -> bool:
         return any(
@@ -188,7 +244,7 @@ class AgentExecutionRuntime:
                 "DEEPSEEK_API_KEY",
                 "OPENROUTER_API_KEY",
             )
-        )
+        ) or bool(os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"))
 
     async def execute_tool(
         self,
@@ -356,6 +412,11 @@ class AgentExecutionRuntime:
 
         # Check if external inference is available
         if not self._has_active_provider_keys():
+            if os.getenv("APP_ENV") == "production":
+                raise RuntimeError(
+                    "No AI model provider credentials configured in production environment. "
+                    "Configure GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or CLOUDFLARE_API_TOKEN."
+                )
             return await self._run_offline_turn(sandbox_id, user_prompt)
 
         primary_prov, primary_mod, fallback_chain = self._resolve_provider_and_model(model)

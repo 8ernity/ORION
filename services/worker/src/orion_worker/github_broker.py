@@ -69,6 +69,14 @@ class GitHubBroker(Protocol):
 
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str: ...
 
+    async def commit_and_push_changes(
+        self,
+        repo_full_name: str,
+        branch_name: str,
+        commit_message: str,
+        changed_files: dict[str, str],
+    ) -> str: ...
+
     async def create_draft_pr(
         self,
         repo_full_name: str,
@@ -97,6 +105,23 @@ class GitHubBroker(Protocol):
         body: str,
     ) -> dict[str, Any]: ...
 
+    async def list_repositories(self) -> list[dict[str, Any]]: ...
+
+    async def get_file_contents(
+        self,
+        repo_full_name: str,
+        path: str,
+        ref: str | None = None,
+    ) -> dict[str, Any] | None: ...
+
+    async def get_issue(self, repo_full_name: str, issue_number: int) -> dict[str, Any] | None: ...
+
+    async def get_pull_request(self, repo_full_name: str, pr_number: int) -> dict[str, Any] | None: ...
+
+    async def get_check_runs(self, repo_full_name: str, ref: str) -> list[dict[str, Any]]: ...
+
+    async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]: ...
+
 
 class RealGitHubBroker:
     """Production GitHub REST API client using Personal Access Token (PAT) or GitHub App token."""
@@ -111,6 +136,14 @@ class RealGitHubBroker:
         self.auth_token = auth_token or os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN") or ""
         self.app_id = app_id or os.getenv("GITHUB_APP_ID")
         self.private_key_pem = private_key_pem or os.getenv("GITHUB_APP_PRIVATE_KEY")
+        if not self.private_key_pem and os.getenv("GITHUB_PRIVATE_KEY_PATH"):
+            key_path = os.getenv("GITHUB_PRIVATE_KEY_PATH")
+            if key_path and os.path.exists(key_path):
+                try:
+                    with open(key_path, "r", encoding="utf-8") as f:
+                        self.private_key_pem = f.read()
+                except Exception as exc:
+                    logger.error("Failed to read GitHub App private key from %s: %s", key_path, exc)
         self.base_url = base_url.rstrip("/")
         self.posted_fingerprints: set[str] = set()
 
@@ -127,6 +160,13 @@ class RealGitHubBroker:
         self.auth_token = token
         return token
 
+    async def _ensure_token(self) -> None:
+        """Lazily obtains installation token if only App ID and private key are configured."""
+        if not self.auth_token and self.app_id and self.private_key_pem:
+            inst_id_env = os.getenv("GITHUB_INSTALLATION_ID")
+            if inst_id_env and inst_id_env.isdigit():
+                await self.authenticate_as_installation(int(inst_id_env))
+
     def _headers(self) -> dict[str, str]:
         headers = {
             "Accept": "application/vnd.github+json",
@@ -139,6 +179,7 @@ class RealGitHubBroker:
 
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str:
         """Creates a new ref on GitHub. Idempotent if branch already exists."""
+        await self._ensure_token()
         url = f"{self.base_url}/repos/{repo_full_name}/git/refs"
         payload = {
             "ref": f"refs/heads/{branch_name}",
@@ -156,8 +197,90 @@ class RealGitHubBroker:
             res.raise_for_status()
         return branch_name
 
+    async def commit_and_push_changes(
+        self,
+        repo_full_name: str,
+        branch_name: str,
+        commit_message: str,
+        changed_files: dict[str, str],
+    ) -> str:
+        """Creates Git blobs, tree, commit, and updates branch ref via GitHub Git Data API."""
+        await self._ensure_token()
+        headers = self._headers()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            # 1. Get latest commit SHA on target branch
+            ref_url = f"{self.base_url}/repos/{repo_full_name}/git/ref/heads/{branch_name}"
+            ref_res = await client.get(ref_url, headers=headers)
+            ref_res.raise_for_status()
+            latest_commit_sha = ref_res.json()["object"]["sha"]
+
+            # 2. Get latest commit to get its base tree
+            commit_url = f"{self.base_url}/repos/{repo_full_name}/git/commits/{latest_commit_sha}"
+            commit_res = await client.get(commit_url, headers=headers)
+            commit_res.raise_for_status()
+            base_tree_sha = commit_res.json()["tree"]["sha"]
+
+            # 3. Create blobs for each changed file
+            tree_items = []
+            for file_path, content in changed_files.items():
+                blob_url = f"{self.base_url}/repos/{repo_full_name}/git/blobs"
+                blob_res = await client.post(
+                    blob_url,
+                    json={"content": content, "encoding": "utf-8"},
+                    headers=headers,
+                )
+                blob_res.raise_for_status()
+                tree_items.append({
+                    "path": file_path,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": blob_res.json()["sha"],
+                })
+
+            # 4. Create new tree
+            tree_url = f"{self.base_url}/repos/{repo_full_name}/git/trees"
+            tree_res = await client.post(
+                tree_url,
+                json={"base_tree": base_tree_sha, "tree": tree_items},
+                headers=headers,
+            )
+            tree_res.raise_for_status()
+            new_tree_sha = tree_res.json()["sha"]
+
+            # 5. Create new commit
+            new_commit_url = f"{self.base_url}/repos/{repo_full_name}/git/commits"
+            new_commit_res = await client.post(
+                new_commit_url,
+                json={
+                    "message": commit_message,
+                    "tree": new_tree_sha,
+                    "parents": [latest_commit_sha],
+                },
+                headers=headers,
+            )
+            new_commit_res.raise_for_status()
+            new_commit_sha = new_commit_res.json()["sha"]
+
+            # 6. Update branch ref
+            update_ref_url = f"{self.base_url}/repos/{repo_full_name}/git/refs/heads/{branch_name}"
+            update_res = await client.patch(
+                update_ref_url,
+                json={"sha": new_commit_sha, "force": False},
+                headers=headers,
+            )
+            update_res.raise_for_status()
+            logger.info(
+                "Committed and pushed %s files to %s on %s (sha: %s)",
+                len(changed_files),
+                branch_name,
+                repo_full_name,
+                new_commit_sha,
+            )
+            return new_commit_sha
+
     async def reconcile_existing_pr(self, repo_full_name: str, head_branch: str) -> dict[str, Any] | None:
         """Queries for existing pull requests matching head_branch to reconcile lost API responses."""
+        await self._ensure_token()
         url = f"{self.base_url}/repos/{repo_full_name}/pulls"
         owner = repo_full_name.split("/")[0] if "/" in repo_full_name else ""
         head_query = f"{owner}:{head_branch}" if owner else head_branch
@@ -261,11 +384,84 @@ class RealGitHubBroker:
         body: str,
     ) -> dict[str, Any]:
         """Posts an execution status or verification comment on an issue."""
+        await self._ensure_token()
         url = f"{self.base_url}/repos/{repo_full_name}/issues/{issue_number}/comments"
         async with httpx.AsyncClient(timeout=30.0) as client:
             res = await client.post(url, json={"body": body}, headers=self._headers())
             res.raise_for_status()
             return cast(dict[str, Any], res.json())
+
+    async def list_repositories(self) -> list[dict[str, Any]]:
+        """Lists repositories accessible to this token / installation."""
+        await self._ensure_token()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(f"{self.base_url}/installation/repositories", headers=self._headers())
+            if res.status_code == 200:
+                data = res.json()
+                return cast(list[dict[str, Any]], data.get("repositories", []))
+            # Fallback to /user/repos
+            res = await client.get(f"{self.base_url}/user/repos", headers=self._headers())
+            if res.status_code == 200:
+                return cast(list[dict[str, Any]], res.json())
+        return []
+
+    async def get_file_contents(
+        self,
+        repo_full_name: str,
+        path: str,
+        ref: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Retrieves raw or base64 file content from GitHub repository."""
+        await self._ensure_token()
+        params = {"ref": ref} if ref else {}
+        url = f"{self.base_url}/repos/{repo_full_name}/contents/{path.lstrip('/')}"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, params=params, headers=self._headers())
+            if res.status_code == 200:
+                return cast(dict[str, Any], res.json())
+        return None
+
+    async def get_issue(self, repo_full_name: str, issue_number: int) -> dict[str, Any] | None:
+        """Fetches issue details by number."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/issues/{issue_number}"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code == 200:
+                return cast(dict[str, Any], res.json())
+        return None
+
+    async def get_pull_request(self, repo_full_name: str, pr_number: int) -> dict[str, Any] | None:
+        """Fetches pull request details by number."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/pulls/{pr_number}"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code == 200:
+                return cast(dict[str, Any], res.json())
+        return None
+
+    async def get_check_runs(self, repo_full_name: str, ref: str) -> list[dict[str, Any]]:
+        """Retrieves check runs and CI status for a commit SHA."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/commits/{ref}/check-runs"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code == 200:
+                data = res.json()
+                return cast(list[dict[str, Any]], data.get("check_runs", []))
+        return []
+
+    async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
+        """Retrieves GitHub Actions workflow runs."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/actions/runs"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code == 200:
+                data = res.json()
+                return cast(list[dict[str, Any]], data.get("workflow_runs", []))
+        return []
 
 
 class MockGitHubBroker:
@@ -279,6 +475,33 @@ class MockGitHubBroker:
         self.posted_fingerprints: set[str] = set()
         self.simulate_network_failure_once: bool = False
 
+    async def list_repositories(self) -> list[dict[str, Any]]:
+        return [{"full_name": repo, "default_branch": "main"} for repo in self.branches]
+
+    async def get_file_contents(
+        self,
+        repo_full_name: str,
+        path: str,
+        ref: str | None = None,
+    ) -> dict[str, Any] | None:
+        return {"path": path, "content": "mock content", "encoding": "utf-8"}
+
+    async def get_issue(self, repo_full_name: str, issue_number: int) -> dict[str, Any] | None:
+        return {"number": issue_number, "title": f"Mock Issue #{issue_number}", "body": "Mock issue body"}
+
+    async def get_pull_request(self, repo_full_name: str, pr_number: int) -> dict[str, Any] | None:
+        prs = self.pull_requests.get(repo_full_name, [])
+        for pr in prs:
+            if pr.get("number") == pr_number:
+                return pr
+        return None
+
+    async def get_check_runs(self, repo_full_name: str, ref: str) -> list[dict[str, Any]]:
+        return []
+
+    async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
+        return []
+
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str:
         if repo_full_name not in self.branches:
             self.branches[repo_full_name] = set()
@@ -288,6 +511,26 @@ class MockGitHubBroker:
             extra={"repo": repo_full_name, "branch": branch_name, "sha": base_sha},
         )
         return branch_name
+
+    async def commit_and_push_changes(
+        self,
+        repo_full_name: str,
+        branch_name: str,
+        commit_message: str,
+        changed_files: dict[str, str],
+    ) -> str:
+        """Simulates committing and pushing changes in mock environment."""
+        if repo_full_name not in self.branches:
+            self.branches[repo_full_name] = set()
+        self.branches[repo_full_name].add(branch_name)
+        simulated_sha = f"mock_commit_{len(self.pull_requests.get(repo_full_name, [])) + 1}_{branch_name[:6]}"
+        logger.info(
+            "Mock committed %s files to %s (sha: %s)",
+            len(changed_files),
+            branch_name,
+            simulated_sha,
+        )
+        return simulated_sha
 
     async def reconcile_existing_pr(self, repo_full_name: str, head_branch: str) -> dict[str, Any] | None:
         """Queries for existing PRs matching head_branch to reconcile lost API responses."""
@@ -404,7 +647,11 @@ class MockGitHubBroker:
 
 
 def get_default_github_broker() -> GitHubBroker:
-    """Returns RealGitHubBroker if token is configured, else MockGitHubBroker."""
-    if os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN"):
+    """Returns RealGitHubBroker if token or GitHub App credentials exist, else MockGitHubBroker."""
+    has_app = bool(
+        os.getenv("GITHUB_APP_ID")
+        and (os.getenv("GITHUB_APP_PRIVATE_KEY") or os.getenv("GITHUB_PRIVATE_KEY_PATH"))
+    )
+    if os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN") or has_app:
         return RealGitHubBroker()
     return MockGitHubBroker()

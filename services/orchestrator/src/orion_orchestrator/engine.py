@@ -211,11 +211,23 @@ class OrchestrationEngine:
                     await self._update_run_status(state, db)
                     check_results: list[CheckEvidence] = []
                     for check_name in plan.required_checks:
-                        cmd = ["python", "-c", "print('check passed'); exit(0)"]
+                        # Resolve real verification command
+                        if state.untrusted_input.get("test_cmd"):
+                            cmd = state.untrusted_input["test_cmd"]
+                        elif check_name in ("pytest", "unit_test", "test"):
+                            cmd = ["pytest", "-v"]
+                        elif check_name in ("typecheck", "tsc", "mypy"):
+                            cmd = ["mypy", "."]
+                        elif check_name in ("lint", "ruff", "flake8"):
+                            cmd = ["ruff", "check", "."]
+                        elif check_name in ("build", "npm_build"):
+                            cmd = ["npm", "run", "build"]
+                        else:
+                            cmd = [check_name]
                         evidence = await verifier.run_check(check_name=check_name, argv=cmd)
                         check_results.append(evidence)
                     state.executed_checks = check_results
-                    if all(c.status == CheckStatus.PASSED for c in check_results):
+                    if check_results and all(c.status == CheckStatus.PASSED for c in check_results):
                         break
 
             # Check if specialist terminated with blocked, failed, or cancelled
@@ -249,6 +261,24 @@ class OrchestrationEngine:
 
             async def perform_pr_delivery() -> dict[str, Any]:
                 await self.github.create_task_branch(repo_full_name, target_branch, state.base_commit_sha)
+
+                # Commit and push changed files to branch prior to opening PR
+                changed_files = state.untrusted_input.get("changed_files") or {}
+                if not changed_files and diff_output:
+                    # Provide patch summary in commit payload
+                    changed_files["ORION_PATCH.diff"] = diff_output
+
+                if changed_files:
+                    try:
+                        await self.github.commit_and_push_changes(
+                            repo_full_name=repo_full_name,
+                            branch_name=target_branch,
+                            commit_message=f"[ORION] {plan.objective}",
+                            changed_files=changed_files,
+                        )
+                    except Exception as exc:
+                        logger.warning("Commit and push via Git API failed or skipped: %s", exc)
+
                 return await self.github.create_draft_pr(
                     repo_full_name=repo_full_name,
                     title=pr_title,

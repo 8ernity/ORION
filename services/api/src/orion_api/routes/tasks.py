@@ -7,10 +7,14 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from orion_api.auth.dependencies import get_current_user
+from orion_api.auth.dependencies import (
+    get_current_user,
+    get_user_workspace_ids,
+    verify_workspace_access,
+)
 from orion_api.db.models import Repository, Run, Task, TaskEvent, User, WorkspaceMember
 from orion_api.db.session import get_db
-from orion_contracts.models import RunStatus, WorkflowType
+from orion_contracts.models import RunStatus, UserRole, WorkflowType
 from orion_contracts.tasks import (
     RunDetail,
     TaskCreateRequest,
@@ -29,10 +33,15 @@ async def list_tasks(
     workflow_type: WorkflowType | None = Query(None),
     status_filter: RunStatus | None = Query(None, alias="status"),
     limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[TaskSummary]:
-    """Lists engineering tasks with optional filters."""
-    stmt = select(Task).order_by(desc(Task.created_at)).limit(limit)
+    """Lists engineering tasks accessible to the authenticated user's workspaces."""
+    user_ws_ids = await get_user_workspace_ids(current_user.id, db)
+    if not user_ws_ids:
+        return []
+
+    stmt = select(Task).where(Task.workspace_id.in_(user_ws_ids)).order_by(desc(Task.created_at)).limit(limit)
     if repo_id:
         stmt = stmt.where(Task.repo_id == str(repo_id))
     if workflow_type:
@@ -134,6 +143,16 @@ async def create_task(
     db.add(new_run)
     await db.commit()
 
+    # Dispatch to Celery background execution queue
+    try:
+        from orion_worker.tasks import execute_task
+
+        execute_task.delay(task_id, run_id)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Celery queue dispatch deferred/unavailable: %s", exc)
+
     return TaskSummary(
         task_id=UUID(task_id),
         run_id=UUID(run_id),
@@ -146,14 +165,20 @@ async def create_task(
 
 
 @router.get("/{task_id}", response_model=TaskDetail)
-async def get_task_detail(task_id: UUID, db: AsyncSession = Depends(get_db)) -> TaskDetail:
-    """Fetches full task detail including current run and checks."""
+async def get_task_detail(
+    task_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> TaskDetail:
+    """Fetches full task detail including current run and checks for authorized workspace members."""
     stmt = select(Task).where(Task.id == str(task_id))
     result = await db.execute(stmt)
     task = result.scalar_one_or_none()
 
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+
+    await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.VIEWER)
 
     # Get latest run
     run_stmt = select(Run).where(Run.task_id == str(task_id)).order_by(desc(Run.attempt)).limit(1)
@@ -192,7 +217,7 @@ async def cancel_task(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """Marks task and its active run as CANCELLED."""
+    """Marks task and its active run as CANCELLED (Requires maintainer role or creator)."""
     stmt = select(Task).where(Task.id == str(task_id))
     result = await db.execute(stmt)
     task = result.scalar_one_or_none()
@@ -200,18 +225,11 @@ async def cancel_task(
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
-    # Authorize cancellation: creator or workspace member
-    if task.created_by and task.created_by != current_user.id:
-        mem_stmt = select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == task.workspace_id,
-            WorkspaceMember.user_id == current_user.id,
-        )
-        mem_res = await db.execute(mem_stmt)
-        if not mem_res.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to cancel this task",
-            )
+    # Authorize cancellation: creator or maintainer+
+    if task.created_by != current_user.id:
+        await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.MAINTAINER)
+    else:
+        await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.VIEWER)
 
     task.status = RunStatus.CANCELLED.value
     task.updated_at = datetime.utcnow()
@@ -232,9 +250,18 @@ async def cancel_task(
 async def stream_task_events(
     task_id: UUID,
     last_event_id: int | None = Header(None, alias="Last-Event-ID"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """Streams task execution events via Server-Sent Events (SSE)."""
+    """Streams task execution events via Server-Sent Events (SSE) for authorized workspace members."""
+    task_stmt = select(Task).where(Task.id == str(task_id))
+    task_res = await db.execute(task_stmt)
+    task = task_res.scalar_one_or_none()
+
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+
+    await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.VIEWER)
 
     async def event_generator() -> AsyncGenerator[str, None]:
         # Initial query for historical events

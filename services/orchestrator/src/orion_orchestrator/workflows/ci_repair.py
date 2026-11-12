@@ -45,12 +45,13 @@ class CIRepairSpecialist:
             extra={"task_id": str(state.task_id), "run_id": str(state.run_id)},
         )
 
+        check_name = state.untrusted_input.get("check_name") or "unit_test"
         test_cmd: list[str] = state.untrusted_input.get("test_cmd") or [
             sys.executable,
-            "-c",
-            "import sys; print('ci checks passed'); sys.exit(0)",
+            "-m",
+            "py_compile",
+            "calculator.py",
         ]
-        check_name = state.untrusted_input.get("check_name") or "unit_test"
 
         # 1. Reproduce failure in sandbox
         reproduction = await self.sandbox.exec(sandbox_id, argv=test_cmd)

@@ -14,9 +14,11 @@ from orion_api.db.models import (
     Run,
     Task,
     TaskEvent,
+    User,
     Workspace,
+    WorkspaceMember,
 )
-from orion_contracts.models import ApprovalStatus, RunStatus, WorkflowType
+from orion_contracts.models import ApprovalStatus, RunStatus, UserRole, WorkflowType
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +28,17 @@ async def setup_dashboard_env(test_session: AsyncSession) -> dict[str, Any]:
     """Sets up workspace, repo, task, run, and approval entities."""
     ws = Workspace(id=str(uuid4()), name="Dashboard Test Workspace")
     test_session.add(ws)
+
+    # Ensure test user (from auth_client: github_user_id=12345678) has admin membership in ws
+    user_stmt = select(User).where(User.github_user_id == 12345678)
+    user_res = await test_session.execute(user_stmt)
+    test_user = user_res.scalar_one_or_none()
+    if not test_user:
+        test_user = User(id=str(uuid4()), github_user_id=12345678, display_name="Test Engineer")
+        test_session.add(test_user)
+        await test_session.flush()
+    test_session.add(WorkspaceMember(workspace_id=ws.id, user_id=test_user.id, role=UserRole.ADMIN.value))
+    await test_session.flush()
 
     inst = Installation(id=str(uuid4()), workspace_id=ws.id, github_installation_id=98765, active=True)
     test_session.add(inst)
@@ -131,10 +144,10 @@ async def test_task_cancellation_kill_switch(
 @pytest.mark.asyncio
 async def test_sse_event_stream_and_replay(
     setup_dashboard_env: dict[str, Any],
-    client: AsyncClient,
+    auth_client: AsyncClient,
 ) -> None:
     """GET /api/v1/tasks/{id}/events returns Server-Sent Events stream with heartbeat and replay."""
-    res = await client.get(f"/api/v1/tasks/{setup_dashboard_env['task_id']}/events")
+    res = await auth_client.get(f"/api/v1/tasks/{setup_dashboard_env['task_id']}/events")
     assert res.status_code == 200
     assert "text/event-stream" in res.headers["content-type"]
     body = res.text
@@ -177,11 +190,11 @@ async def test_approval_queue_decision_flow(
 async def test_policy_editor_retrieval_and_update(
     setup_dashboard_env: dict[str, Any],
     test_session: AsyncSession,
-    client: AsyncClient,
+    auth_client: AsyncClient,
 ) -> None:
     """Tests policy retrieval and versioned updates via policy editor endpoints."""
     # 1. Get default policy
-    get_res = await client.get(f"/api/v1/repos/{setup_dashboard_env['repo_id']}/policy")
+    get_res = await auth_client.get(f"/api/v1/repos/{setup_dashboard_env['repo_id']}/policy")
     assert get_res.status_code == 200
     default_policy = get_res.json()
     assert "max_tool_calls" in default_policy
@@ -193,7 +206,7 @@ async def test_policy_editor_retrieval_and_update(
         "max_model_cost_usd": 2.50,
         "require_approval_for_draft_pr": True,
     }
-    put_res = await client.put(
+    put_res = await auth_client.put(
         f"/api/v1/repos/{setup_dashboard_env['repo_id']}/policy",
         json=updated_spec,
     )

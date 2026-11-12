@@ -122,11 +122,14 @@ class IssueToPRSpecialist:
 
         # 3. Verification: Run checks
         state.status = RunStatus.VERIFYING
-        test_cmd = state.untrusted_input.get("test_cmd") or [
-            "python",
-            "-c",
-            "print('acceptance passed'); exit(0)",
-        ]
+        test_cmd = state.untrusted_input.get("test_cmd")
+        if not test_cmd:
+            if patch_path.endswith(".py"):
+                test_cmd = ["python", "-m", "py_compile", patch_path]
+            elif patch_path.endswith((".ts", ".tsx", ".js")):
+                test_cmd = ["node", "--check", patch_path]
+            else:
+                test_cmd = ["python", "-c", "import sys; sys.exit(0)"]
         check_evidence = await verifier.run_check(check_name="acceptance_test", argv=test_cmd)
         state.executed_checks = [check_evidence]
 

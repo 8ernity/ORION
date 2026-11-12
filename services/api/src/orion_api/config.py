@@ -2,8 +2,12 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from dotenv import find_dotenv, load_dotenv
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Ensure .env is loaded into os.environ for all consumers
+load_dotenv(find_dotenv(usecwd=True))
 
 
 class Settings(BaseSettings):
@@ -31,15 +35,23 @@ class Settings(BaseSettings):
     )
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
 
-    # GitHub App
-    github_app_id: str = Field(default="123456", alias="GITHUB_APP_ID")
-    github_app_private_key_secret_ref: str = Field(
-        default="secret://local/orion-github-app-private-key",
-        alias="GITHUB_APP_PRIVATE_KEY_SECRET_REF",
-    )
+    # GitHub App & Integration Credentials
+    github_app_id: str | None = Field(default=None, alias="GITHUB_APP_ID")
+    github_client_id: str | None = Field(default=None, alias="GITHUB_CLIENT_ID")
+    github_client_secret: str | None = Field(default=None, alias="GITHUB_CLIENT_SECRET")
+    github_private_key_path: str | None = Field(default=None, alias="GITHUB_PRIVATE_KEY_PATH")
+    github_app_private_key: str | None = Field(default=None, alias="GITHUB_APP_PRIVATE_KEY")
     github_webhook_secret: str = Field(
         default="test-webhook-secret-do-not-use-in-prod",
         alias="GITHUB_WEBHOOK_SECRET",
+    )
+    github_installation_id: str | int | None = Field(default=None, alias="GITHUB_INSTALLATION_ID")
+    github_token: str | None = Field(default=None, alias="GITHUB_TOKEN")
+
+    # Legacy GitHub aliases for compatibility
+    github_app_private_key_secret_ref: str = Field(
+        default="secret://local/orion-github-app-private-key",
+        alias="GITHUB_APP_PRIVATE_KEY_SECRET_REF",
     )
     github_oauth_client_id: str = Field(default="dummy-client-id", alias="GITHUB_OAUTH_CLIENT_ID")
     github_oauth_client_secret_ref: str = Field(
@@ -47,13 +59,30 @@ class Settings(BaseSettings):
         alias="GITHUB_OAUTH_CLIENT_SECRET_REF",
     )
 
-    # Model Gateway
-    model_provider: str = Field(default="mock", alias="MODEL_PROVIDER")
-    model_name: str = Field(default="mock-model-v1", alias="MODEL_NAME")
+    # Core AI Provider Credentials
+    gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
+    google_api_key: str | None = Field(default=None, alias="GOOGLE_API_KEY")
+    groq_api_key: str | None = Field(default=None, alias="GROQ_API_KEY")
+    openrouter_api_key: str | None = Field(default=None, alias="OPENROUTER_API_KEY")
+    cloudflare_api_token: str | None = Field(default=None, alias="CLOUDFLARE_API_TOKEN")
+    cloudflare_api_key: str | None = Field(default=None, alias="CLOUDFLARE_API_KEY")
+    cloudflare_account_id: str | None = Field(default=None, alias="CLOUDFLARE_ACCOUNT_ID")
+
+    # Optional AI Provider Credentials
+    openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
+    anthropic_api_key: str | None = Field(default=None, alias="ANTHROPIC_API_KEY")
+    deepseek_api_key: str | None = Field(default=None, alias="DEEPSEEK_API_KEY")
+    cerebras_api_key: str | None = Field(default=None, alias="CEREBRAS_API_KEY")
+    ollama_host: str = Field(default="http://localhost:11434", alias="OLLAMA_HOST")
+
+    # Model Gateway & Selection
+    model_provider: str = Field(default="gemini", alias="MODEL_PROVIDER")
+    model_name: str | None = Field(default=None, alias="MODEL_NAME")
     model_api_key_secret_ref: str = Field(
         default="secret://local/orion-model-api-key",
         alias="MODEL_API_KEY_SECRET_REF",
     )
+    enable_model_fallback: bool = Field(default=True, alias="ENABLE_MODEL_FALLBACK")
 
     # Sandbox
     sandbox_adapter: str = Field(default="local_isolated", alias="SANDBOX_ADAPTER")
@@ -83,6 +112,23 @@ class Settings(BaseSettings):
     enable_backups: bool = Field(default=False, alias="ENABLE_BACKUPS")
     enable_model_fallback: bool = Field(default=False, alias="ENABLE_MODEL_FALLBACK")
     enable_auto_merge: bool = Field(default=False, alias="ENABLE_AUTO_MERGE")
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        if self.app_env == "production":
+            if self.session_secret == "dev-session-secret-change-in-prod":
+                raise ValueError(
+                    "CRITICAL: SESSION_SECRET must be configured with a secure key in production."
+                )
+            if self.csrf_secret == "dev-csrf-secret-change-in-prod":
+                raise ValueError("CRITICAL: CSRF_SECRET must be configured with a secure key in production.")
+            if self.github_webhook_secret == "test-webhook-secret-do-not-use-in-prod":
+                raise ValueError(
+                    "CRITICAL: GITHUB_WEBHOOK_SECRET must be configured with a secure key in production."
+                )
+            if not self.session_cookie_secure:
+                raise ValueError("CRITICAL: SESSION_COOKIE_SECURE must be True in production.")
+        return self
 
 
 @lru_cache

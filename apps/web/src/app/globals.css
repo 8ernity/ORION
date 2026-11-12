@@ -1,36 +1,48 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #111113;
-  --bg-surface: #18181b;
-  --bg-elevated: #222226;
-  --border-subtle: #2e2e32;
-  --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --accent: #8b5cf6;
+  --bg-primary: #171717;
+  --bg-sidebar: #202020;
+  --bg-rail: #1D1D1D;
+  --bg-surface: #262626;
+  --bg-input: #333333;
+  --bg-hover: #2D2D2D;
+  --bg-selected: #383838;
+  --bg-active: #404040;
+  --border-default: #303030;
+  --border-subtle: #292929;
+  --text-primary: #F5F5F5;
+  --text-secondary: #C7C7C7;
+  --text-muted: #949494;
+  --text-disabled: #666666;
+  --accent: #F1F1F1;
+  --success: #4CAF74;
+  --warning: #D4A557;
+  --danger: #D96B6B;
 }
 
 body {
-  background-color: #111113;
-  color: #f4f4f5;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background-color: #171717;
+  color: #F5F5F5;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   margin: 0;
   padding: 0;
-  overflow-x: hidden;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* Custom crisp dark scrollbars */
+/* ChatGPT desktop subtle dark scrollbars */
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: #141416;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a2a30;
-  border-radius: 3px;
+  background: #2E2E2E;
+  border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: #3E3E3E;
 }

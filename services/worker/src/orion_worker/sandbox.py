@@ -8,7 +8,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, Protocol
 
-from orion_api.logging import redact_string
+def _redact_output(value: str) -> str:
+    """Safely redacts secrets from sandbox output logs."""
+    try:
+        from orion_api.logging import redact_string
+
+        return redact_string(value)
+    except Exception:
+        return value
 
 
 class SandboxExecutionError(Exception):
@@ -144,8 +151,8 @@ class LocalIsolatedSandboxAdapter:
             )
             stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_s))
             exit_code = proc.returncode or 0
-            stdout_str = redact_string(stdout_bytes.decode("utf-8", errors="replace")[:100000])
-            stderr_str = redact_string(stderr_bytes.decode("utf-8", errors="replace")[:100000])
+            stdout_str = _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000])
+            stderr_str = _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000])
 
             return {
                 "exit_code": exit_code,

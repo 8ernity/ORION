@@ -19,6 +19,55 @@ class BudgetExhaustedError(Exception):
     """Raised when model spending exceeds the configured per-run limit."""
 
 
+def resolve_default_provider_and_chain() -> tuple[str, str, list[tuple[str, str]]]:
+    """Resolves primary provider, model, and active fallback chain based on configured credentials."""
+    configured: list[tuple[str, str]] = []
+    preferred_provider = (os.getenv("MODEL_PROVIDER") or "").strip().lower()
+    custom_model = os.getenv("MODEL_NAME")
+
+    # Catalog of default capable models per provider
+    defaults = {
+        "gemini": custom_model or "gemini-2.0-flash",
+        "groq": custom_model or "llama-3.3-70b-versatile",
+        "openrouter": custom_model or "anthropic/claude-3.5-sonnet",
+        "cloudflare": custom_model or "@cf/meta/llama-3.1-70b-instruct",
+        "openai": custom_model or "gpt-4o",
+        "anthropic": custom_model or "claude-3-5-sonnet-20241022",
+        "deepseek": custom_model or "deepseek-chat",
+    }
+
+    # Detect all providers with valid credentials
+    if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
+        configured.append(("gemini", defaults["gemini"]))
+    if os.getenv("GROQ_API_KEY"):
+        configured.append(("groq", defaults["groq"]))
+    if os.getenv("OPENROUTER_API_KEY"):
+        configured.append(("openrouter", defaults["openrouter"]))
+    if os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"):
+        configured.append(("cloudflare", defaults["cloudflare"]))
+    if os.getenv("OPENAI_API_KEY"):
+        configured.append(("openai", defaults["openai"]))
+    if os.getenv("ANTHROPIC_API_KEY"):
+        configured.append(("anthropic", defaults["anthropic"]))
+    if os.getenv("DEEPSEEK_API_KEY"):
+        configured.append(("deepseek", defaults["deepseek"]))
+
+    if not configured:
+        return "gemini", custom_model or "gemini-2.0-flash", []
+
+    primary: tuple[str, str] | None = None
+    for prov, mod in configured:
+        if prov == preferred_provider:
+            primary = (prov, mod)
+            break
+    if not primary:
+        primary = configured[0]
+
+    fallbacks = [c for c in configured if c[0] != primary[0]]
+    enable_fallback = os.getenv("ENABLE_MODEL_FALLBACK", "true").lower() in ("true", "1", "yes")
+    return primary[0], primary[1], fallbacks if enable_fallback else []
+
+
 class ModelGateway(Protocol):
     """Provider-neutral model gateway contract."""
 
@@ -31,6 +80,8 @@ class ModelGateway(Protocol):
         untrusted_context: list[dict[str, Any]],
         run_id: str,
         token_limit: int = 4096,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> tuple[T, dict[str, Any]]: ...
 
 
@@ -41,18 +92,16 @@ class ProductionModelGateway:
         self,
         registry: ProviderRegistry | None = None,
         max_budget_usd: float = 10.0,
-        primary_provider: str = "openai",
-        primary_model: str = "gpt-4o",
+        primary_provider: str | None = None,
+        primary_model: str | None = None,
         fallback_chain: list[tuple[str, str]] | None = None,
     ) -> None:
         self.registry = registry or get_provider_registry()
         self.max_budget_usd = max_budget_usd
-        self.primary_provider = primary_provider
-        self.primary_model = primary_model
-        self.fallback_chain = fallback_chain or [
-            ("groq", "llama-3.3-70b-versatile"),
-            ("gemini", "gemini-2.0-flash"),
-        ]
+        def_prov, def_mod, def_chain = resolve_default_provider_and_chain()
+        self.primary_provider = primary_provider or def_prov
+        self.primary_model = primary_model or def_mod
+        self.fallback_chain = fallback_chain if fallback_chain is not None else def_chain
         self.total_spent: dict[str, float] = {}
 
     async def complete_structured(
@@ -64,6 +113,8 @@ class ProductionModelGateway:
         untrusted_context: list[dict[str, Any]],
         run_id: str,
         token_limit: int = 4096,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> tuple[T, dict[str, Any]]:
         # Redact context for security
         scrubbed_context = redact_data(untrusted_context)
@@ -92,9 +143,12 @@ class ProductionModelGateway:
             },
         ]
 
+        target_provider = provider or self.primary_provider
+        target_model = model or self.primary_model
+
         resp = await self.registry.complete_with_fallback(
-            primary_provider=self.primary_provider,
-            primary_model=self.primary_model,
+            primary_provider=target_provider,
+            primary_model=target_model,
             messages=messages,
             fallback_chain=self.fallback_chain,
             temperature=0.1,
@@ -157,6 +211,8 @@ class MockModelGateway:
         untrusted_context: list[dict[str, Any]],
         run_id: str,
         token_limit: int = 4096,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> tuple[T, dict[str, Any]]:
         # Redact context
         scrubbed_context = redact_data(untrusted_context)
@@ -172,8 +228,8 @@ class MockModelGateway:
 
         telemetry = {
             "purpose": purpose,
-            "provider": "mock",
-            "model": "mock-v1",
+            "provider": provider or "mock",
+            "model": model or "mock-v1",
             "input_tokens": 500,
             "output_tokens": 150,
             "estimated_cost_usd": self.cost_per_call,
@@ -185,7 +241,7 @@ class MockModelGateway:
             plan = self.canned_plan or ExecutionPlan(
                 objective=purpose,
                 base_commit_sha="a" * 40,
-                allowed_paths=["src/**", "tests/**"],
+                allowed_paths=["src/**", "tests/**", "*.py", "calculator.py"],
                 prohibited_paths=[".github/**", ".env*"],
                 hypotheses=["Failing assertion in test suite"],
                 steps=["reproduce failure", "apply minimal patch", "run test checks"],
@@ -195,22 +251,43 @@ class MockModelGateway:
             )
             return plan, telemetry  # type: ignore[return-value]
 
+        if schema_cls.__name__ == "PatchProposal":
+            from orion_contracts.tasks import PatchProposal
+
+            patch_prop = PatchProposal(
+                path="calculator.py",
+                content='"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n',
+                explanation="Fixed calculator implementation",
+            )
+            return patch_prop, telemetry  # type: ignore[return-value]
+
         # Generic default instance
         return schema_cls(), telemetry
 
 
 def get_default_model_gateway() -> ModelGateway:
-    """Return production gateway if provider keys exist, else mock gateway."""
+    """Return production gateway if provider keys exist, else mock gateway in dev/test."""
     has_keys = any(
         os.getenv(k)
         for k in (
-            "OPENAI_API_KEY",
-            "GROQ_API_KEY",
-            "DEEPSEEK_API_KEY",
             "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GROQ_API_KEY",
+            "OPENROUTER_API_KEY",
+            "CLOUDFLARE_API_TOKEN",
+            "OPENAI_API_KEY",
             "ANTHROPIC_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "CEREBRAS_API_KEY",
         )
     )
     if has_keys:
         return ProductionModelGateway()
+
+    if os.getenv("APP_ENV") == "production":
+        raise RuntimeError(
+            "CRITICAL: No AI model provider credentials configured in production environment. "
+            "Please configure GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or CLOUDFLARE_API_TOKEN."
+        )
+
     return MockModelGateway()

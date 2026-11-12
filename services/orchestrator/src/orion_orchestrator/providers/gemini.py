@@ -33,7 +33,7 @@ class GeminiAdapter:
     def __init__(
         self,
         api_key: str | None = None,
-        default_model: str = "gemini-2.0-flash",
+        default_model: str = "gemini-3.1-flash-lite",
         timeout_s: float = 60.0,
     ) -> None:
         self.name = "gemini"
@@ -312,11 +312,18 @@ class GeminiAdapter:
                 model=target,
                 messages=[{"role": "user", "content": "ping"}],
                 max_tokens=2,
-                timeout_s=10.0,
+                timeout_s=25.0,
             )
             return bool(resp.content or resp.finish_reason)
         except Exception:
             return False
 
     def discover_models(self) -> list[str]:
-        return ["gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"]
+        return [
+            "gemini-3.1-flash-lite",
+            "gemini-flash-latest",
+            "gemini-flash-lite-latest",
+            "gemini-3.8-flash",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+        ]

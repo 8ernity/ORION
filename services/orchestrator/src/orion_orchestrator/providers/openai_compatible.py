@@ -65,6 +65,7 @@ class OpenAICompatibleAdapter:
     def _get_headers(self) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ORION/1.0",
             **self.custom_headers,
         }
         if self.api_key:
@@ -353,7 +354,14 @@ class OpenAICompatibleAdapter:
     def discover_models(self) -> list[str]:
         """Return popular or recognized models for this provider."""
         if "groq" in self.name.lower():
-            return ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"]
+            return [
+                "qwen/qwen3.8-27b",
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant",
+                "mixtral-8x7b-32768",
+            ]
         if "deepseek" in self.name.lower():
             return ["deepseek-chat", "deepseek-reasoner"]
         if "cerebras" in self.name.lower():

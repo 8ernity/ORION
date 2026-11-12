@@ -71,6 +71,39 @@ async def get_current_user(
     return user
 
 
+async def get_user_workspace_ids(user_id: str, db: AsyncSession) -> set[str]:
+    """Returns set of workspace IDs that the user is a member of."""
+    stmt = select(WorkspaceMember.workspace_id).where(WorkspaceMember.user_id == user_id)
+    result = await db.execute(stmt)
+    return set(result.scalars().all())
+
+
+async def verify_workspace_access(
+    workspace_id: str,
+    user: User,
+    db: AsyncSession,
+    min_role: UserRole = UserRole.VIEWER,
+) -> WorkspaceMember:
+    """Explicitly verifies user belongs to workspace_id with at least min_role."""
+    stmt = select(WorkspaceMember).where(
+        WorkspaceMember.workspace_id == str(workspace_id),
+        WorkspaceMember.user_id == user.id,
+    )
+    result = await db.execute(stmt)
+    membership = result.scalar_one_or_none()
+    if not membership:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: User is not an authorized member of this workspace.",
+        )
+    if not has_sufficient_role(membership.role, min_role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Operation requires '{min_role.value}' role, user has '{membership.role}'.",
+        )
+    return membership
+
+
 def require_role(min_role: UserRole) -> Callable[..., Any]:
     """Dependency factory enforcing minimum required role in workspace."""
 
@@ -90,6 +123,41 @@ def require_role(min_role: UserRole) -> Callable[..., Any]:
                 repo_stmt = select(Repository.workspace_id).where(Repository.id == str(repo_id))
                 repo_res = await db.execute(repo_stmt)
                 workspace_id = repo_res.scalar_one_or_none()
+
+        if not workspace_id:
+            # Check session_id
+            session_id = request.path_params.get("session_id")
+            if session_id:
+                from orion_api.db.models import Session
+
+                s_stmt = select(Session.workspace_id).where(Session.id == str(session_id))
+                s_res = await db.execute(s_stmt)
+                workspace_id = s_res.scalar_one_or_none()
+
+        if not workspace_id:
+            # Check task_id
+            task_id = request.path_params.get("task_id")
+            if task_id:
+                from orion_api.db.models import Task
+
+                t_stmt = select(Task.workspace_id).where(Task.id == str(task_id))
+                t_res = await db.execute(t_stmt)
+                workspace_id = t_res.scalar_one_or_none()
+
+        if not workspace_id:
+            # Check approval_id
+            approval_id = request.path_params.get("approval_id")
+            if approval_id:
+                from orion_api.db.models import Approval, Run, Task
+
+                a_stmt = (
+                    select(Task.workspace_id)
+                    .join(Run, Run.id == Approval.run_id)
+                    .join(Task, Task.id == Run.task_id)
+                    .where(Approval.id == str(approval_id))
+                )
+                a_res = await db.execute(a_stmt)
+                workspace_id = a_res.scalar_one_or_none()
 
         if not workspace_id:
             raise HTTPException(
