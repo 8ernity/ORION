@@ -13,6 +13,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from orion_api.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +180,12 @@ class RealGitHubBroker:
 
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str:
         """Creates a new ref on GitHub. Idempotent if branch already exists."""
+        settings = get_settings()
+        if not settings.enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+        if branch_name.lower() in ("main", "master", "release", "prod", "production"):
+            raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
+
         await self._ensure_token()
         url = f"{self.base_url}/repos/{repo_full_name}/git/refs"
         payload = {
@@ -205,6 +212,12 @@ class RealGitHubBroker:
         changed_files: dict[str, str],
     ) -> str:
         """Creates Git blobs, tree, commit, and updates branch ref via GitHub Git Data API."""
+        settings = get_settings()
+        if not settings.enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+        if branch_name.lower() in ("main", "master", "release", "prod", "production"):
+            raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
+
         await self._ensure_token()
         headers = self._headers()
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -311,6 +324,10 @@ class RealGitHubBroker:
         base_branch: str = "main",
     ) -> dict[str, Any]:
         """Creates a Draft Pull Request on GitHub with verification evidence."""
+        settings = get_settings()
+        if not settings.enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+
         # 1. Idempotency reconciliation check first
         existing = await self.reconcile_existing_pr(repo_full_name, head_branch)
         if existing:
@@ -503,6 +520,12 @@ class MockGitHubBroker:
         return []
 
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str:
+        settings = get_settings()
+        if not settings.enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+        if branch_name.lower() in ("main", "master", "release", "prod", "production"):
+            raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
+
         if repo_full_name not in self.branches:
             self.branches[repo_full_name] = set()
         self.branches[repo_full_name].add(branch_name)
@@ -520,6 +543,12 @@ class MockGitHubBroker:
         changed_files: dict[str, str],
     ) -> str:
         """Simulates committing and pushing changes in mock environment."""
+        settings = get_settings()
+        if not settings.enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+        if branch_name.lower() in ("main", "master", "release", "prod", "production"):
+            raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
+
         if repo_full_name not in self.branches:
             self.branches[repo_full_name] = set()
         self.branches[repo_full_name].add(branch_name)
@@ -553,6 +582,9 @@ class MockGitHubBroker:
         base_branch: str = "main",
     ) -> dict[str, Any]:
         """Creates a Draft PR, checking existing PRs first for idempotency reconciliation."""
+        settings = get_settings()
+        if not settings.enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
         # 1. Reconcile check first
         existing = await self.reconcile_existing_pr(repo_full_name, head_branch)
         if existing:

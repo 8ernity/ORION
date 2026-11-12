@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from orion_api.auth.dependencies import get_current_user
 from orion_api.auth.session import generate_csrf_token, sign_token
 from orion_api.config import get_settings
@@ -76,14 +76,18 @@ async def get_me(
 async def dev_login(
     login_req: DevLoginRequest,
     response: Response,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Issues a signed session token and CSRF token for dev/testing."""
+    """Issues a signed session token and CSRF token for dev/testing only in test mode."""
     settings = get_settings()
-    if settings.app_env not in ("development", "test"):
+    client_host = request.client.host if request.client else "unknown"
+    is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "testclient", "testserver")
+
+    if settings.app_env != "test" or not is_loopback:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Development login is disabled in non-development environments.",
+            detail="DEV_AUTH_DISABLED: Dev login is only permitted in test environment via loopback.",
         )
 
     # Find or create user
@@ -120,6 +124,13 @@ async def dev_login(
         key="orion_session",
         value=token,
         httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+    )
+    response.set_cookie(
+        key="orion_csrf",
+        value=csrf_token,
+        httponly=False,
         secure=settings.session_cookie_secure,
         samesite="lax",
     )

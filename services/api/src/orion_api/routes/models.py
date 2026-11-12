@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import os
+import socket
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, status
-from orion_api.auth.dependencies import get_current_user
+from orion_api.auth.dependencies import get_current_user, get_user_workspace_ids
 from orion_api.config import get_settings
-from orion_api.db.models import ProviderCredential, User
+from orion_api.db.models import ProviderCredential, User, WorkspaceMember
 from orion_api.db.session import get_db
 from orion_orchestrator.providers.anthropic import AnthropicAdapter
 from orion_orchestrator.providers.base import ModelProviderError, ProviderAdapter
@@ -28,8 +31,13 @@ router = APIRouter(prefix="/api/v1/models", tags=["models"])
 
 
 def _get_cipher() -> Fernet:
-    secret = get_settings().session_secret.encode("utf-8")
-    derived_key = base64.urlsafe_b64encode(hashlib.sha256(secret).digest())
+    settings = get_settings()
+    # Separate encryption key from auth session secret (Finding OR-11)
+    if settings.credential_encryption_key:
+        key_source = settings.credential_encryption_key.encode("utf-8")
+    else:
+        key_source = b"orion-credential-encryption-isolated-salt:" + settings.session_secret.encode("utf-8")
+    derived_key = base64.urlsafe_b64encode(hashlib.sha256(key_source).digest())
     return Fernet(derived_key)
 
 
@@ -39,6 +47,43 @@ def encrypt_secret(val: str) -> str:
 
 def decrypt_secret(val: str) -> str:
     return _get_cipher().decrypt(val.encode("utf-8")).decode("utf-8")
+
+
+def is_safe_provider_url(url_str: str, provider: str, app_env: str) -> tuple[bool, str]:
+    """Validates that a provider URL is safe and not targeting internal networks or metadata endpoints (SSRF)."""
+    parsed = urlparse(url_str)
+    if not parsed.scheme:
+        return False, "URL must include scheme (e.g. https://)"
+
+    # Only ollama in dev/test is permitted http
+    if parsed.scheme.lower() != "https":
+        if provider == "ollama" and app_env in ("development", "test"):
+            pass
+        else:
+            return False, "Only secure HTTPS provider endpoints are allowed."
+
+    hostname = parsed.hostname
+    if not hostname:
+        return False, "Invalid URL hostname."
+
+    # Deny localhost unless ollama in dev/test
+    if hostname.lower() in ("localhost", "127.0.0.1", "::1"):
+        if provider == "ollama" and app_env in ("development", "test"):
+            return True, ""
+        return False, "Access to localhost or loopback is blocked."
+
+    # Resolve IP and check against private/link-local/metadata ranges
+    try:
+        addr_info = socket.getaddrinfo(hostname, None)
+        for _, _, _, _, sockaddr in addr_info:
+            ip_str = sockaddr[0]
+            ip = ipaddress.ip_address(ip_str)
+            if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                return False, f"Access to private/internal network IP ({ip_str}) is blocked."
+    except Exception as exc:
+        return False, f"DNS resolution failed: {exc}"
+
+    return True, ""
 
 
 class ModelInfo(BaseModel):
@@ -158,10 +203,20 @@ async def test_provider_connection(
     body: TestConnectionRequest,
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Tests live connection to a model provider."""
+    """Tests live connection to a model provider with SSRF validation."""
     prov = body.provider.lower()
     registry = get_provider_registry()
     adapter = registry.get(prov)
+
+    # SSRF protection on custom URL (Finding OR-09)
+    if body.base_url:
+        settings = get_settings()
+        is_safe, reason = is_safe_provider_url(body.base_url, prov, settings.app_env)
+        if not is_safe:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"SSRF_PROHIBITED: {reason}",
+            )
 
     # If custom key or url supplied, instantiate a test adapter of the correct provider type
     if body.api_key or body.base_url:
@@ -222,31 +277,37 @@ async def configure_provider(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Dynamically registers, updates, and encrypts API credentials for a provider (Admin only)."""
-    if user.role != "admin":
+    # Authorize via WorkspaceMember role (Finding OR-10)
+    user_ws_ids = await get_user_workspace_ids(user.id, db)
+    if not user_ws_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role in workspace required to configure provider credentials",
+        )
+    mem_stmt = select(WorkspaceMember).where(
+        WorkspaceMember.user_id == user.id,
+        WorkspaceMember.role.in_(["admin", "owner", "maintainer"]),
+    )
+    mem_res = await db.execute(mem_stmt)
+    if not mem_res.first():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin role required to configure provider credentials",
         )
 
     prov = body.provider.lower()
-    key_env_map = {
-        "openai": "OPENAI_API_KEY",
-        "groq": "GROQ_API_KEY",
-        "deepseek": "DEEPSEEK_API_KEY",
-        "gemini": "GEMINI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "openrouter": "OPENROUTER_API_KEY",
-        "cerebras": "CEREBRAS_API_KEY",
-        "cloudflare": "CLOUDFLARE_API_TOKEN",
-    }
-    env_var = key_env_map.get(prov)
-    if env_var:
-        os.environ[env_var] = body.api_key
 
-    if prov == "cloudflare" and body.account_id:
-        os.environ["CLOUDFLARE_ACCOUNT_ID"] = body.account_id
+    # SSRF protection on custom URL
+    if body.base_url:
+        settings = get_settings()
+        is_safe, reason = is_safe_provider_url(body.base_url, prov, settings.app_env)
+        if not is_safe:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"SSRF_PROHIBITED: {reason}",
+            )
 
-    # Persist encrypted credential to database
+    # Persist encrypted credential to database (Finding OR-11: no os.environ mutation)
     stmt = select(ProviderCredential).where(ProviderCredential.provider == prov)
     res = await db.execute(stmt)
     cred = res.scalar_one_or_none()

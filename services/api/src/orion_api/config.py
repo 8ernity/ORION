@@ -26,7 +26,12 @@ class Settings(BaseSettings):
     # Security & Auth
     session_secret: str = Field(default="dev-session-secret-change-in-prod", alias="SESSION_SECRET")
     csrf_secret: str = Field(default="dev-csrf-secret-change-in-prod", alias="CSRF_SECRET")
+    credential_encryption_key: str = Field(default="", alias="CREDENTIAL_ENCRYPTION_KEY")
     session_cookie_secure: bool = Field(default=False, alias="SESSION_COOKIE_SECURE")
+    allowed_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"],
+        alias="ALLOWED_ORIGINS",
+    )
 
     # Database & Cache
     database_url: str = Field(
@@ -85,6 +90,7 @@ class Settings(BaseSettings):
     enable_model_fallback: bool = Field(default=True, alias="ENABLE_MODEL_FALLBACK")
 
     # Sandbox
+    enable_sandbox_execution: bool = Field(default=False, alias="ENABLE_SANDBOX_EXECUTION")
     sandbox_adapter: str = Field(default="local_isolated", alias="SANDBOX_ADAPTER")
     sandbox_image_digest: str = Field(default="sha256:dummy", alias="SANDBOX_IMAGE_DIGEST")
     sandbox_egress_mode: str = Field(default="deny_by_default", alias="SANDBOX_EGRESS_MODE")

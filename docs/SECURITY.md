@@ -176,3 +176,31 @@ Publish a security contact in real deployment, document supported versions and r
 - `undo` means a new, journalled **compensating action** for a specific ORION-owned external change, not Git history rewriting or deletion of other people's work. Require ownership tags/object IDs and state revalidation to prevent reverting newer human edits.
 - Backups are encrypted, access-controlled, versioned, checksummed and tested by restoration into an isolated test instance. They must not be exportable to untrusted endpoints via an AI tool.
 - Restore, credential export, mass reclassification, enabled routine changes and broad repository sweeps require elevated authorization and safe dry-run previews.
+
+## 15. Audit Remediation and Implemented Hardening Controls (Nov 2026)
+
+Following a comprehensive audit of ORION's execution plane, the following mandatory controls are enforced in code:
+1. **Host Execution & Sandbox Gating (OR-01, OR-02, OR-03, OR-04, OR-18):**
+   - Execution in local sandboxes requires explicit configuration `ENABLE_SANDBOX_EXECUTION=true`. In production environments, sandbox execution fails closed if not explicitly enabled.
+   - Strict command timeouts (capped at 300s) and tree process termination on Windows and POSIX ensure no rogue sub-processes linger.
+   - Sandbox network egress is blocked by default (`sandbox_egress_mode="deny_by_default"`), forbidding raw network clients (`curl`, `wget`, `nc`, `ssh`, `socat`).
+   - Filesystem jail verification blocks directory traversal outside the sandbox root.
+   - Safe tool policy: Tool execution like `run_verification` and terminal commands is strictly prohibited when sessions are in `read_only` or `plan_only` modes.
+2. **Authentication, RBAC & CSRF Protection (OR-05, OR-06, OR-07, OR-08, OR-21, OR-23):**
+   - Dev login bypass (`/auth/login/dev`) is restricted exclusively to `APP_ENV=test` and loopback clients.
+   - Dual-token CSRF protection (`CSRFMiddleware` and `orion_csrf` cookie matched with `X-CSRF-Token` header) protects all mutating API endpoints.
+   - Direct session and workspace access bypasses have been removed; active workspace membership and required roles (`maintainer` / `editor`) are strictly enforced.
+   - Message roles are forced to `user` on user input endpoints, preventing prompt injection of `system` or `developer` instructions into history.
+3. **Model Provider Security & SSRF Protection (OR-10, OR-11, OR-12):**
+   - Provider endpoint configuration validates URLs using `is_safe_provider_url`, rejecting loopback (`127.0.0.1`, `localhost`), link-local metadata endpoints (`169.254.169.254`), RFC 1918 private ranges, and non-HTTPS endpoints.
+   - Provider credentials are encrypted using isolated key derivations and are never injected into process-wide environment variables (`os.environ`).
+4. **GitHub Broker & Repository Policy Fail-Closed (OR-13, OR-14, OR-15):**
+   - Writing to remote repositories requires explicit opt-in `ENABLE_GITHUB_WRITE_ACTIONS=true`.
+   - Broker prevents direct commits or pushes to protected branches (`main`, `master`, `release`, `prod`, `production`).
+   - Repository execution fails closed if a repository or its policy is disabled, deleted, or unverified.
+   - Orchestration re-raises git push/commit errors and aborts pull request generation if any step fails.
+5. **Webhook and Operational Hygiene (OR-17, OR-19, OR-22, OR-24):**
+   - Webhook payloads reject request bodies exceeding 25MB via early `Content-Length` enforcement and enforce installation record linkage.
+   - Backup HMAC signing secrets are strictly separated from authentication keys.
+   - Logging redaction rules expanded to scrub fine-grained GitHub PATs, Groq keys, Google AI keys, and bearer tokens.
+

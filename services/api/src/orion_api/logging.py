@@ -21,9 +21,12 @@ SECRET_PATTERNS = [
     re.compile(r"(ghs_[A-Za-z0-9]{36,})", re.IGNORECASE),
     re.compile(r"(gho_[A-Za-z0-9]{36,})", re.IGNORECASE),
     re.compile(r"(ghu_[A-Za-z0-9]{36,})", re.IGNORECASE),
+    re.compile(r"(github_pat_[A-Za-z0-9_]{20,})", re.IGNORECASE),
     # Common Model Provider API Keys
-    re.compile(r"(sk-[A-Za-z0-9_\-]{20,})", re.IGNORECASE),
     re.compile(r"(sk-ant-[A-Za-z0-9_\-]{20,})", re.IGNORECASE),
+    re.compile(r"(sk-[A-Za-z0-9_\-]{20,})", re.IGNORECASE),
+    re.compile(r"(gsk_[A-Za-z0-9_\-]{20,})", re.IGNORECASE),
+    re.compile(r"(AIza[0-9A-Za-z\-_]{20,})"),
     # Cloud Provider Keys
     re.compile(r"(AKIA[0-9A-Z]{16})"),
     # Generic Bearer Tokens
@@ -33,7 +36,7 @@ SECRET_PATTERNS = [
     # Seeded Test Canaries
     re.compile(r"(ORION_TEST_CANARY_[A-Za-z0-9_]+)"),
     # Standard password/secret key-value patterns
-    re.compile(r'((?:password|secret|token|api_key|private_key)\s*[:=]\s*["\']?)([^"\'\s,]+)', re.IGNORECASE),
+    re.compile(r'((?:password|secret|token|api_key|private_key|auth_token)\s*[:=]\s*["\']?)([^"\'\s,]+)', re.IGNORECASE),
 ]
 
 

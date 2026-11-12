@@ -21,7 +21,9 @@ class BackupManager:
 
     def __init__(self, hmac_secret: str | None = None) -> None:
         settings = get_settings()
-        self.secret = (hmac_secret or settings.session_secret or "backup_default_secret").encode("utf-8")
+        # Separate backup signing key from session authentication secret (Finding OR-22)
+        base_secret = hmac_secret or settings.session_secret or "backup_default_secret"
+        self.secret = hashlib.sha256(f"orion-backup-signing-key:{base_secret}".encode("utf-8")).digest()
 
     def _sign_payload(self, data_str: str) -> str:
         """Calculates HMAC-SHA256 signature for backup integrity verification."""

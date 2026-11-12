@@ -58,10 +58,15 @@ yarn-error.log*
 *.cert
 
 # Databases and caches
+orion.db
+*.db
 *.sqlite
 *.sqlite3
 data/
 local_sandboxes/
+scratch/
+*.bak
+*.tar.gz
 
 # IDE & OS
 .DS_Store
@@ -71,3 +76,8 @@ Thumbs.db
 *.swp
 *.swo
 *.zip
+
+# Landing Page (kept local for direct Vercel deployment; do not push to GitHub)
+apps/web/src/app/landing/
+apps/web/src/components/landing/
+apps/web/public/landing/

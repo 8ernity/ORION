@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from orion_api.auth.dependencies import (
     get_current_user,
@@ -80,9 +80,10 @@ async def _verify_session_access(
     db: AsyncSession,
     min_role: UserRole = UserRole.VIEWER,
 ) -> None:
-    """Ensures caller is either session creator or authorized member of session workspace."""
-    if session.user_id == user.id:
-        return
+    """Ensures caller has active membership and required role in the session's workspace.
+    
+    Session ownership does NOT bypass workspace membership or role checks.
+    """
     await verify_workspace_access(session.workspace_id, user, db, min_role=min_role)
 
 
@@ -94,10 +95,13 @@ async def list_sessions(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[SessionResponse]:
-    """Lists conversation sessions ordered by most recently updated for user's workspaces."""
+    """Lists conversation sessions ordered by most recently updated for user's authorized workspaces."""
     user_ws_ids = await get_user_workspace_ids(user.id, db)
+    if not user_ws_ids:
+        return []
+
     query = select(Session).where(
-        (Session.user_id == user.id) | (Session.workspace_id.in_(user_ws_ids))
+        Session.workspace_id.in_(user_ws_ids)
     ).order_by(desc(Session.updated_at)).limit(limit)
 
     if repo_id:
@@ -126,6 +130,10 @@ async def list_sessions(
     ]
 
 
+VALID_MODES = {"autonomous", "interactive", "plan_only", "read_only"}
+VALID_PROFILES = {"read_only", "draft_pr", "maintainer", "standard"}
+
+
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
 async def create_session(
     body: CreateSessionRequest,
@@ -133,12 +141,34 @@ async def create_session(
     user: User = Depends(get_current_user),
 ) -> SessionResponse:
     """Creates a new interactive engineering pairing session and sets up sandbox."""
-    session_id = str(uuid4())
-    ws_id = body.workspace_id or "default-workspace"
+    # Validate mode and permission profile
+    if body.mode not in VALID_MODES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid execution mode: '{body.mode}'. Allowed modes: {sorted(VALID_MODES)}",
+        )
+    if body.permission_profile not in VALID_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid permission profile: '{body.permission_profile}'. Allowed: {sorted(VALID_PROFILES)}",
+        )
 
-    # Verify workspace membership if workspace_id was specified
-    if body.workspace_id and body.workspace_id != "default-workspace":
-        await verify_workspace_access(body.workspace_id, user, db, min_role=UserRole.VIEWER)
+    # Require valid workspace
+    user_ws_ids = await get_user_workspace_ids(user.id, db)
+    if not user_ws_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User does not belong to any workspace.",
+        )
+
+    ws_id = body.workspace_id
+    if not ws_id or ws_id == "default-workspace":
+        ws_id = sorted(user_ws_ids)[0]
+
+    # Verify workspace membership with at least MAINTAINER rights to create session / sandbox
+    await verify_workspace_access(ws_id, user, db, min_role=UserRole.MAINTAINER)
+
+    session_id = str(uuid4())
 
     # Initialize sandbox
     sandbox_service = get_sandbox_service()
@@ -218,21 +248,6 @@ async def create_session(
 
     await db.commit()
     await db.refresh(session)
-
-    return SessionResponse(
-        id=session.id,
-        workspace_id=session.workspace_id,
-        repo_id=session.repo_id,
-        user_id=session.user_id,
-        title=session.title,
-        model=session.model,
-        mode=session.mode,
-        permission_profile=session.permission_profile,
-        status=session.status,
-        sandbox_id=session.sandbox_id,
-        created_at=session.created_at,
-        updated_at=session.updated_at,
-    )
 
     return SessionResponse(
         id=session.id,
@@ -397,19 +412,23 @@ async def post_message(
     user_msg = Message(
         id=str(uuid4()),
         session_id=session_id,
-        role=body.role,
+        role="user",
         content=body.content,
     )
     db.add(user_msg)
     session.updated_at = datetime.utcnow()
     await db.flush()
 
-    # Fetch recent message history for agent context
+    # Fetch recent message history for agent context (sanitize roles)
     prior_result = await db.execute(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at.asc())
     )
     prior_messages = prior_result.scalars().all()
-    history = [{"role": m.role, "content": m.content} for m in prior_messages if m.id != user_msg.id]
+    history = [
+        {"role": "user" if m.role not in ("user", "assistant") else m.role, "content": m.content}
+        for m in prior_messages
+        if m.id != user_msg.id
+    ]
 
     # Execute multi-turn agent reasoning and sandbox tools
     runtime = get_agent_runtime()
@@ -471,10 +490,11 @@ async def post_message(
 @router.get("/{session_id}/stream")
 async def stream_session(
     session_id: str,
+    last_event_id: str | None = Header(None, alias="Last-Event-ID"),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
-    """Server-Sent Events (SSE) stream for interactive session progress."""
+    """Server-Sent Events (SSE) stream for interactive session progress with reconnection support."""
     sess_res = await db.execute(select(Session).where(Session.id == session_id))
     session = sess_res.scalar_one_or_none()
     if not session:
@@ -483,14 +503,27 @@ async def stream_session(
     await _verify_session_access(session, user, db, min_role=UserRole.VIEWER)
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        yield f"event: connected\ndata: {json.dumps({'session_id': session_id, 'status': 'connected'})}\n\n"
-        # Heartbeat ping
-        for _ in range(5):
+        conn_payload = json.dumps({"session_id": session_id, "status": "connected", "mode": session.mode})
+        yield f"id: 0\nevent: connected\ndata: {conn_payload}\n\n"
+
+        event_seq = 1
+        max_duration_seconds = 180  # Stream bounded to 3 minutes before graceful reconnect
+        start_time = time.time()
+        last_seen_msg_time = datetime.utcnow()
+
+        while (time.time() - start_time) < max_duration_seconds:
             await asyncio.sleep(2)
-            yield f"event: ping\ndata: {json.dumps({'time': datetime.utcnow().isoformat()})}\n\n"
+            # Send periodic heartbeat
+            ping_data = json.dumps({"session_id": session_id, "time": datetime.utcnow().isoformat()})
+            yield f"id: {event_seq}\nevent: ping\ndata: {ping_data}\n\n"
+            event_seq += 1
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )

@@ -51,8 +51,8 @@ async def _resolve_sandbox_id(
     res = await db.execute(select(Session).where(Session.id == workspace_id))
     session = res.scalar_one_or_none()
     if session:
-        if session.user_id != user.id:
-            await verify_workspace_access(session.workspace_id, user, db, min_role=min_role)
+        # Creator does NOT bypass current workspace membership or role checks
+        await verify_workspace_access(session.workspace_id, user, db, min_role=min_role)
         if session.sandbox_id:
             return session.sandbox_id
         sandbox_service = get_sandbox_service()

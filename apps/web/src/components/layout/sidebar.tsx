@@ -22,6 +22,7 @@ import {
   Plus,
   Circle,
   Terminal,
+  Globe,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
@@ -39,6 +40,10 @@ export function Sidebar() {
   const [isSearching, setIsSearching] = useState(false);
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+  if (pathname === "/landing") {
+    return null;
+  }
 
   useEffect(() => {
     const saved = localStorage.getItem("orion_sidebar_collapsed");
@@ -98,6 +103,7 @@ export function Sidebar() {
     { label: "Pull Requests", href: "/pull-requests", icon: GitPullRequest },
     { label: "Security", href: "/security", icon: ShieldCheck },
     { label: "Integrations", href: "/integrations", icon: Plug },
+    { label: "Landing Page", href: "/landing", icon: Globe },
   ];
 
   const filteredSessions = sessions.filter((s) =>

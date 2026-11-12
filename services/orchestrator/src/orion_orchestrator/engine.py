@@ -277,14 +277,18 @@ class OrchestrationEngine:
                             changed_files=changed_files,
                         )
                     except Exception as exc:
-                        logger.warning("Commit and push via Git API failed or skipped: %s", exc)
+                        logger.error("Commit and push via Git API failed: %s", exc)
+                        raise RuntimeError(f"Commit and push failed: {exc}") from exc
 
-                return await self.github.create_draft_pr(
+                pr_res = await self.github.create_draft_pr(
                     repo_full_name=repo_full_name,
                     title=pr_title,
                     body=f"Autonomous fix generated with verified checks:\n\n```diff\n{diff_output}\n```",
                     head_branch=target_branch,
                 )
+                if not pr_res:
+                    raise RuntimeError("create_draft_pr returned empty response")
+                return pr_res
 
             pr_decision, pr_result = await self.broker.execute_action(
                 proposal=pr_proposal,
@@ -302,6 +306,12 @@ class OrchestrationEngine:
             if pr_decision.status == ToolActionStatus.DENIED:
                 state.status = RunStatus.BLOCKED
                 state.error = f"Policy denied draft PR delivery: {pr_decision.reason}"
+                await self._finalize_run(state, db)
+                return state
+
+            if not pr_result:
+                state.status = RunStatus.FAILED
+                state.error = "Draft PR delivery failed or was aborted."
                 await self._finalize_run(state, db)
                 return state
 

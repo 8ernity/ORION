@@ -6,9 +6,9 @@ services:
     environment:
       POSTGRES_DB: orion
       POSTGRES_USER: orion
-      POSTGRES_PASSWORD: LOCAL_ONLY_PASSWORD
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-LOCAL_ONLY_PASSWORD}
+    expose:
+      - "5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -21,8 +21,8 @@ services:
     image: redis:7-alpine
     container_name: orion-redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
+    expose:
+      - "6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -41,9 +41,11 @@ services:
       redis:
         condition: service_healthy
     environment:
-      - APP_ENV=development
-      - DATABASE_URL=postgresql+asyncpg://orion:LOCAL_ONLY_PASSWORD@postgres:5432/orion
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=postgresql+asyncpg://orion:${POSTGRES_PASSWORD:-LOCAL_ONLY_PASSWORD}@postgres:5432/orion
       - REDIS_URL=redis://redis:6379/0
+      - ENABLE_GITHUB_WRITE_ACTIONS=${ENABLE_GITHUB_WRITE_ACTIONS:-false}
+      - ENABLE_SANDBOX_EXECUTION=${ENABLE_SANDBOX_EXECUTION:-false}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
@@ -77,9 +79,11 @@ services:
       redis:
         condition: service_healthy
     environment:
-      - APP_ENV=development
-      - DATABASE_URL=postgresql+asyncpg://orion:LOCAL_ONLY_PASSWORD@postgres:5432/orion
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=postgresql+asyncpg://orion:${POSTGRES_PASSWORD:-LOCAL_ONLY_PASSWORD}@postgres:5432/orion
       - REDIS_URL=redis://redis:6379/0
+      - ENABLE_GITHUB_WRITE_ACTIONS=${ENABLE_GITHUB_WRITE_ACTIONS:-false}
+      - ENABLE_SANDBOX_EXECUTION=${ENABLE_SANDBOX_EXECUTION:-false}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}

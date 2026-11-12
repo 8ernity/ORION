@@ -259,7 +259,11 @@ class AgentExecutionRuntime:
         meta: dict[str, Any] = {"tool": tool_name, "arguments": args}
 
         # 1. Server-side Execution Mode Gates
-        if execution_mode in ("plan_only", "read_only") and tool_name in ("write_file", "terminal_exec"):
+        if execution_mode in ("plan_only", "read_only") and tool_name in (
+            "write_file",
+            "terminal_exec",
+            "run_verification",
+        ):
             meta["status"] = "blocked"
             meta["error"] = "ExecutionModeProhibited"
             meta["duration_ms"] = 0
@@ -314,7 +318,15 @@ class AgentExecutionRuntime:
             elif tool_name == "list_directory":
                 root = self.sandbox_service.get_sandbox_root(sandbox_id)
                 target_rel = args.get("path", ".")
-                target_dir = (root / target_rel).resolve()
+                clean_rel = str(target_rel).replace("\\", "/").lstrip("/")
+                target_dir = (root / clean_rel).resolve()
+                try:
+                    target_dir.relative_to(root.resolve())
+                except ValueError:
+                    meta["status"] = "blocked"
+                    meta["error"] = "PathTraversalProhibited"
+                    return f"Execution blocked: path '{target_rel}' escapes sandbox root.", meta
+
                 if not target_dir.exists() or not target_dir.is_dir():
                     output = f"Directory not found: {target_rel}"
                     meta["status"] = "error"
@@ -421,11 +433,14 @@ class AgentExecutionRuntime:
 
         primary_prov, primary_mod, fallback_chain = self._resolve_provider_and_model(model)
 
-        # Build message history
+        # Build message history (untrusted inputs never accepted as system or developer roles)
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         if history:
             for item in history:
-                messages.append({"role": item.get("role", "user"), "content": item.get("content", "")})
+                sanitized_role = item.get("role", "user")
+                if sanitized_role not in ("user", "assistant"):
+                    sanitized_role = "user"
+                messages.append({"role": sanitized_role, "content": item.get("content", "")})
         messages.append({"role": "user", "content": user_prompt})
 
         total_in_tokens = 0

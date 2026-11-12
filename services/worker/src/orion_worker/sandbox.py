@@ -4,9 +4,13 @@ import asyncio
 import contextlib
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Protocol
+
+from orion_api.config import get_settings
 
 def _redact_output(value: str) -> str:
     """Safely redacts secrets from sandbox output logs."""
@@ -43,6 +47,8 @@ class LocalIsolatedSandboxAdapter:
         self.base_dir = base_dir or Path(tempfile.gettempdir()) / "orion_sandboxes"
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.active_sandboxes: dict[str, Path] = {}
+        self.sandbox_limits: dict[str, dict[str, Any]] = {}
+        self.sandbox_digests: dict[str, str] = {}
 
     def _resolve_safe_path(self, sandbox_id: str, rel_path: str) -> Path:
         """Ensures that resolved path never escapes the sandbox directory."""
@@ -66,6 +72,8 @@ class LocalIsolatedSandboxAdapter:
             shutil.rmtree(sandbox_path, ignore_errors=True)
         sandbox_path.mkdir(parents=True, exist_ok=True)
         self.active_sandboxes[sandbox_id] = sandbox_path
+        self.sandbox_limits[sandbox_id] = limits or {}
+        self.sandbox_digests[sandbox_id] = image_digest or "sha256:default"
         return sandbox_id
 
     async def checkout(self, sandbox_id: str, repo_snapshot_ref: str, sha: str) -> None:
@@ -122,12 +130,35 @@ class LocalIsolatedSandboxAdapter:
         self, sandbox_id: str, argv: list[str], cwd: str = "", timeout_s: int = 120
     ) -> dict[str, Any]:
         """Executes a command in the sandbox with sanitized environment and timeout."""
+        settings = get_settings()
+        if not settings.enable_sandbox_execution and settings.app_env == "production":
+            raise PermissionError(
+                "SANDBOX_EXECUTION_DISABLED: Execution in host sandbox is disabled in production without container runtime."
+            )
+
+        if not argv or not argv[0]:
+            raise ValueError("Empty argv provided to sandbox.exec")
+
         if sandbox_id not in self.active_sandboxes:
             raise KeyError(f"Sandbox {sandbox_id} does not exist")
 
         work_dir = self.active_sandboxes[sandbox_id]
         if cwd:
             work_dir = self._resolve_safe_path(sandbox_id, cwd)
+
+        # Network egress check
+        cmd_base = Path(argv[0]).name.lower()
+        if settings.sandbox_egress_mode == "deny_by_default":
+            network_tools = {"curl", "wget", "nc", "ncat", "telnet", "ssh", "scp", "ftp", "sftp"}
+            if cmd_base in network_tools:
+                raise PermissionError(
+                    f"Egress denied: network tool '{cmd_base}' is blocked by sandbox policy."
+                )
+
+        # Apply limits
+        limits = self.sandbox_limits.get(sandbox_id, {})
+        max_timeout = limits.get("timeout_s", 120)
+        effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
 
         # Sanitize environment: strip any cloud or GitHub keys
         sanitized_env = {
@@ -141,6 +172,7 @@ class LocalIsolatedSandboxAdapter:
         cmd_exe = shutil.which(argv[0]) or argv[0]
         exec_argv = [cmd_exe] + list(argv[1:])
 
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *exec_argv,
@@ -149,7 +181,7 @@ class LocalIsolatedSandboxAdapter:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_s))
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
             exit_code = proc.returncode or 0
             stdout_str = _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000])
             stderr_str = _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000])
@@ -161,12 +193,16 @@ class LocalIsolatedSandboxAdapter:
                 "timed_out": False,
             }
         except TimeoutError:
-            with contextlib.suppress(Exception):
-                proc.kill()
+            if proc:
+                with contextlib.suppress(Exception):
+                    if sys.platform == "win32":
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                    else:
+                        proc.kill()
             return {
                 "exit_code": -1,
                 "stdout": "",
-                "stderr": f"Command timed out after {timeout_s}s",
+                "stderr": f"Command timed out after {int(effective_timeout) if effective_timeout == int(effective_timeout) else effective_timeout}s",
                 "timed_out": True,
             }
 

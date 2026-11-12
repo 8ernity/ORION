@@ -102,7 +102,7 @@ async def create_task(
     if not repo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
-    # Verify user has membership in workspace
+    # Verify user has membership in workspace with at least EDITOR rights
     mem_stmt = select(WorkspaceMember).where(
         WorkspaceMember.workspace_id == repo.workspace_id,
         WorkspaceMember.user_id == current_user.id,
@@ -113,6 +113,11 @@ async def create_task(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not authorized to create tasks in this repository's workspace",
+        )
+    if member.role.lower() not in ("editor", "maintainer", "admin", "owner"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Creating engineering tasks requires editor or maintainer role; user has '{member.role}'.",
         )
 
     task_id = str(uuid4())

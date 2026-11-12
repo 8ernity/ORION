@@ -5,8 +5,10 @@ import time
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Depends, Response, status
+from orion_api.auth.dependencies import get_current_user
 from orion_api.config import get_settings
+from orion_api.db.models import User
 from orion_api.db.session import get_engine
 from orion_contracts.health import DependencyStatus, HealthResponse, ReadinessResponse
 from sqlalchemy import text
@@ -21,8 +23,10 @@ async def liveness_probe() -> HealthResponse:
 
 
 @router.get("/api/v1/github/health")
-async def github_app_health() -> dict[str, Any]:
-    """Inspects genuine GitHub App or token credentials, returning verified connection status without leaking secrets."""
+async def github_app_health(
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Inspects genuine GitHub App or token credentials, returning verified connection status without leaking secrets. Requires authenticated user."""
     app_id = os.getenv("GITHUB_APP_ID")
     token = os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN")
     private_key = os.getenv("GITHUB_APP_PRIVATE_KEY")

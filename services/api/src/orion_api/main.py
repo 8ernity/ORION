@@ -6,8 +6,10 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from orion_api.auth.session import verify_csrf_token
 from orion_api.config import get_settings
 from orion_api.db.session import init_db
 from orion_api.logging import configure_logging, request_id_ctx, trace_id_ctx
@@ -41,6 +43,48 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class CSRFMiddleware(BaseHTTPMiddleware):
+    """Enforces CSRF token check on state-mutating requests when using cookie authentication."""
+
+    async def dispatch(
+        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        # Safe methods bypass CSRF
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return await call_next(request)
+
+        # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login
+        path = request.url.path
+        if path.startswith("/webhooks/") or path in ("/auth/login/dev", "/auth/login"):
+            return await call_next(request)
+
+        session_token = request.cookies.get("orion_session")
+        if session_token:
+            settings = get_settings()
+            csrf_token = request.headers.get("X-CSRF-Token")
+
+            if not verify_csrf_token(csrf_token, session_token, settings.csrf_secret):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF token validation failed"},
+                )
+
+            # Origin check in production
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and settings.app_env == "production":
+                from urllib.parse import urlparse
+
+                parsed_origin = urlparse(origin)
+                origin_base = f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+                if origin_base not in settings.allowed_origins:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Forbidden origin for state-mutating request"},
+                    )
+
+        return await call_next(request)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown lifecycle."""
@@ -55,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 def create_app() -> FastAPI:
     """Builds and configures the FastAPI application instance."""
+    settings = get_settings()
     app = FastAPI(
         title="ORION API",
         version="0.2.0",
@@ -64,12 +109,13 @@ def create_app() -> FastAPI:
 
     # Middleware
     app.add_middleware(CorrelationIdMiddleware)
+    app.add_middleware(CSRFMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=settings.allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-Trace-ID", "X-CSRF-Token"],
     )
 
     # Mount routers

@@ -137,6 +137,18 @@ async def github_webhook_endpoint(
     """Intakes GitHub webhooks, verifies HMAC signature, deduplicates, and enqueues tasks."""
     settings = get_settings()
 
+    # Early Content-Length check before reading into memory (Finding OR-18)
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > 25 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Webhook payload exceeds 25MB limit",
+                )
+        except ValueError:
+            pass
+
     # 1. Read bounded raw request body
     raw_body = await request.body()
     if len(raw_body) > 25 * 1024 * 1024:
@@ -265,19 +277,29 @@ async def github_webhook_endpoint(
             duplicate=False,
         )
 
-    # 9. Repository Enrollment and Enablement Verification
-    repo_stmt = select(Repository).where(Repository.github_repo_id == github_repo_id)
-    repo_res = await db.execute(repo_stmt)
-    repo = repo_res.scalar_one_or_none()
+    # 9. Repository Enrollment and Active Installation Linkage Verification (Finding OR-18)
+    stmt = (
+        select(Repository, Installation)
+        .join(Installation, Repository.installation_id == Installation.id)
+        .where(
+            Repository.github_repo_id == github_repo_id,
+            Installation.github_installation_id == installation_id,
+            Installation.active == True,
+        )
+    )
+    res = await db.execute(stmt)
+    row = res.first()
 
-    if not repo:
+    if not row:
         return WebhookIntakeResult(
             accepted=True,
             status_code=202,
-            reason=f"Repository {repo_full_name} is not enrolled in ORION",
+            reason=f"Repository {repo_full_name} is not enrolled under active installation {installation_id}",
             delivery_id=x_github_delivery,
             duplicate=False,
         )
+
+    repo, installation = row
 
     if not repo.enabled:
         return WebhookIntakeResult(

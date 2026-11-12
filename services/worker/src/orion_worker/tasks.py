@@ -7,7 +7,7 @@ from uuid import UUID
 
 from celery import Celery
 from orion_api.config import get_settings
-from orion_api.db.models import RepoPolicy, Run, Task
+from orion_api.db.models import RepoPolicy, Repository, Run, Task
 from orion_api.db.session import get_db_context
 from orion_contracts.models import RunStatus, WorkflowType
 from orion_contracts.policy import RepoPolicySpec
@@ -57,15 +57,36 @@ async def run_task_async(task_id_str: str, run_id_str: str) -> dict[str, Any]:
             logger.error("Run not found for worker execution", extra={"run_id": run_id_str})
             return {"status": "error", "reason": "Run not found"}
 
-        # Load repository policy
-        p_stmt = select(RepoPolicy).where(RepoPolicy.repo_id == task.repo_id)
-        p_res = await db.execute(p_stmt)
-        policy_row = p_res.scalar_one_or_none()
-        policy = (
-            RepoPolicySpec.model_validate(policy_row.policy_json)
-            if policy_row
-            else RepoPolicySpec(enabled=True)
+        # Verify repository is enabled and active (Finding OR-12)
+        repo_stmt = select(Repository).where(Repository.id == task.repo_id)
+        repo_res = await db.execute(repo_stmt)
+        repo = repo_res.scalar_one_or_none()
+        if not repo or not repo.enabled:
+            logger.warning("Repository is disabled or missing; failing closed", extra={"repo_id": task.repo_id})
+            run.status = RunStatus.FAILED.value
+            await db.commit()
+            return {"status": "failed", "reason": "Repository is disabled or missing"}
+
+        # Load repository policy with version sort DESC and fail closed if missing (Finding OR-12)
+        p_stmt = (
+            select(RepoPolicy)
+            .where(RepoPolicy.repo_id == task.repo_id)
+            .order_by(RepoPolicy.version.desc())
         )
+        p_res = await db.execute(p_stmt)
+        policy_row = p_res.scalars().first()
+        if not policy_row:
+            logger.warning("No security policy found for repository; failing closed", extra={"repo_id": task.repo_id})
+            run.status = RunStatus.FAILED.value
+            await db.commit()
+            return {"status": "failed", "reason": "No policy configured for repository"}
+
+        policy = RepoPolicySpec.model_validate(policy_row.policy_json)
+        if not policy.enabled:
+            logger.warning("Repository policy is disabled; failing closed", extra={"repo_id": task.repo_id})
+            run.status = RunStatus.FAILED.value
+            await db.commit()
+            return {"status": "failed", "reason": "Repository policy is disabled"}
 
         state = GraphState(
             task_id=UUID(task.id),

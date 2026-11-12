@@ -36,7 +36,15 @@ class BranchLockManager:
             acquired = await self.redis.set(lock_key, f"{task_id}:{run_id}", ex=ttl_seconds, nx=True)
             return bool(acquired)
 
-        # Local in-memory lock
+        # In production, require distributed Redis locking (Finding OR-19)
+        from orion_api.config import get_settings
+        if get_settings().app_env == "production":
+            raise RuntimeError(
+                "Distributed locking requires Redis in production environment. "
+                "Process-local locking is prohibited in multi-worker deployments."
+            )
+
+        # Local in-memory lock for testing/local mode
         key = (repo_id, branch_name)
         if key in self._local_locks:
             existing_task, existing_run, expires_at = self._local_locks[key]
