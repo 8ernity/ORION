@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from orion_api.config import get_settings
 
+
 def _redact_output(value: str) -> str:
     """Safely redacts secrets from sandbox output logs."""
     try:
@@ -237,3 +238,146 @@ class LocalIsolatedSandboxAdapter:
         if sandbox_id in self.active_sandboxes:
             path = self.active_sandboxes.pop(sandbox_id)
             shutil.rmtree(path, ignore_errors=True)
+
+
+class DockerIsolatedSandboxAdapter:
+    """Containerized sandbox runner enforcing cgroups, capabilities drop, and deny-by-default egress."""
+
+    def __init__(self, base_dir: Path | None = None) -> None:
+        self.base_dir = base_dir or Path(tempfile.gettempdir()) / "orion_docker_sandboxes"
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.active_sandboxes: dict[str, Path] = {}
+        self.sandbox_limits: dict[str, dict[str, Any]] = {}
+        self.sandbox_images: dict[str, str] = {}
+        self._local_fallback = LocalIsolatedSandboxAdapter(self.base_dir)
+
+    def _resolve_safe_path(self, sandbox_id: str, rel_path: str) -> Path:
+        if sandbox_id not in self.active_sandboxes:
+            raise KeyError(f"Sandbox {sandbox_id} is not active")
+        root = self.active_sandboxes[sandbox_id].resolve()
+        clean_rel = rel_path.replace("\\", "/").lstrip("/")
+        target = (root / clean_rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise PermissionError(
+                f"Path traversal detected: {rel_path} escapes sandbox {sandbox_id}"
+            ) from None
+        return target
+
+    async def create(self, run_id: str, image_digest: str, limits: dict[str, Any]) -> str:
+        settings = get_settings()
+        if not settings.enable_sandbox_execution and settings.app_env == "production":
+            raise PermissionError(
+                "SANDBOX_EXECUTION_DISABLED: Ephemeral sandbox execution is disabled by policy in production."
+            )
+
+        docker_exe = shutil.which("docker")
+        if not docker_exe and settings.app_env == "production":
+            raise SandboxExecutionError(
+                "SANDBOX_RUNNER_UNAVAILABLE: Docker daemon or container runtime is unavailable in production."
+            )
+
+        sandbox_id = f"sbx-docker-{run_id}"
+        sandbox_path = self.base_dir / sandbox_id
+        if sandbox_path.exists():
+            shutil.rmtree(sandbox_path, ignore_errors=True)
+        sandbox_path.mkdir(parents=True, exist_ok=True)
+        self.active_sandboxes[sandbox_id] = sandbox_path
+        self.sandbox_limits[sandbox_id] = limits or {}
+        self.sandbox_images[sandbox_id] = image_digest or settings.sandbox_image_digest
+        self._local_fallback.active_sandboxes[sandbox_id] = sandbox_path
+        self._local_fallback.sandbox_limits[sandbox_id] = limits or {}
+        return sandbox_id
+
+    async def checkout(self, sandbox_id: str, repo_snapshot_ref: str, sha: str) -> None:
+        await self._local_fallback.checkout(sandbox_id, repo_snapshot_ref, sha)
+
+    async def exec(
+        self, sandbox_id: str, argv: list[str], cwd: str = "", timeout_s: int = 120
+    ) -> dict[str, Any]:
+        settings = get_settings()
+        docker_exe = shutil.which("docker")
+
+        # If Docker runtime is available and enabled, execute inside container
+        if docker_exe and settings.sandbox_adapter == "docker":
+            work_dir = self.active_sandboxes[sandbox_id]
+            limits = self.sandbox_limits.get(sandbox_id, {})
+            max_timeout = limits.get("timeout_s", 120)
+            effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
+            image = self.sandbox_images.get(sandbox_id) or settings.sandbox_image_digest
+
+            docker_argv = [
+                docker_exe,
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--security-opt=no-new-privileges:true",
+                "--cap-drop=ALL",
+                "--pids-limit",
+                "100",
+                "--memory",
+                "1024m",
+                "--cpus",
+                "1.5",
+                "-v",
+                f"{work_dir}:/workspace:rw",
+                "-w",
+                "/workspace",
+                "--user",
+                "1000:1000",
+                image,
+                *argv,
+            ]
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *docker_argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    proc.communicate(), timeout=effective_timeout
+                )
+                return {
+                    "exit_code": proc.returncode or 0,
+                    "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
+                    "stderr": _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000]),
+                    "timed_out": False,
+                }
+            except TimeoutError:
+                return {
+                    "exit_code": -1,
+                    "stdout": "",
+                    "stderr": f"Docker container timed out after {effective_timeout}s",
+                    "timed_out": True,
+                }
+            except Exception as exc:
+                if settings.app_env == "production":
+                    raise SandboxExecutionError(f"Container execution failed: {exc}") from exc
+
+        # Fallback to local isolated sandbox in non-production environments
+        return await self._local_fallback.exec(sandbox_id, argv, cwd, timeout_s)
+
+    async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
+        await self._local_fallback.edit(sandbox_id, rel_path, content)
+
+    async def diff(self, sandbox_id: str) -> str:
+        return await self._local_fallback.diff(sandbox_id)
+
+    async def collect_artifact(self, sandbox_id: str, rel_path: str) -> str:
+        return await self._local_fallback.collect_artifact(sandbox_id, rel_path)
+
+    async def destroy(self, sandbox_id: str) -> None:
+        if sandbox_id in self.active_sandboxes:
+            path = self.active_sandboxes.pop(sandbox_id)
+            shutil.rmtree(path, ignore_errors=True)
+        await self._local_fallback.destroy(sandbox_id)
+
+
+def get_default_sandbox_adapter() -> SandboxAdapter:
+    """Returns the configured sandbox adapter based on settings."""
+    settings = get_settings()
+    if settings.sandbox_adapter == "docker":
+        return DockerIsolatedSandboxAdapter()
+    return LocalIsolatedSandboxAdapter()

@@ -1,5 +1,7 @@
 """Negative multi-user and multi-tenant authorization boundary tests."""
 
+from collections.abc import AsyncGenerator
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from orion_api.db.session import get_db
@@ -15,15 +17,16 @@ async def test_cross_tenant_session_isolation(
     """Verifies that User B cannot read, message, or delete User A's sessions."""
     app = create_app()
 
-    async def override_get_db():
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield test_session
 
     app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
 
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client_a, \
-               AsyncClient(transport=transport, base_url="http://testserver") as client_b:
-
+    async with (
+        AsyncClient(transport=transport, base_url="http://testserver") as client_a,
+        AsyncClient(transport=transport, base_url="http://testserver") as client_b,
+    ):
         # 1. User A logs in
         res_a = await client_a.post(
             "/auth/login/dev",
@@ -31,6 +34,7 @@ async def test_cross_tenant_session_isolation(
         )
         assert res_a.status_code == 200
         client_a.cookies.update(res_a.cookies)
+        client_a.headers["X-CSRF-Token"] = res_a.json()["csrf_token"]
         ws_a_id = res_a.json()["user"]["workspaces"][0]["workspace_id"]
 
         # 2. User B logs in
@@ -40,6 +44,7 @@ async def test_cross_tenant_session_isolation(
         )
         assert res_b.status_code == 200
         client_b.cookies.update(res_b.cookies)
+        client_b.headers["X-CSRF-Token"] = res_b.json()["csrf_token"]
         ws_b_id = res_b.json()["user"]["workspaces"][0]["workspace_id"]
         assert ws_a_id != ws_b_id
 
@@ -81,20 +86,22 @@ async def test_cross_tenant_workspace_sandbox_isolation(
     """Verifies that User B cannot execute commands or write files in User A's workspace or sandbox."""
     app = create_app()
 
-    async def override_get_db():
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield test_session
 
     app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
 
-    async with AsyncClient(transport=transport, base_url="http://testserver") as client_a, \
-               AsyncClient(transport=transport, base_url="http://testserver") as client_b:
-
+    async with (
+        AsyncClient(transport=transport, base_url="http://testserver") as client_a,
+        AsyncClient(transport=transport, base_url="http://testserver") as client_b,
+    ):
         res_a = await client_a.post(
             "/auth/login/dev",
             json={"github_user_id": 33333, "display_name": "User Alpha", "workspace_name": "Workspace Alpha"},
         )
         client_a.cookies.update(res_a.cookies)
+        client_a.headers["X-CSRF-Token"] = res_a.json()["csrf_token"]
         ws_a_id = res_a.json()["user"]["workspaces"][0]["workspace_id"]
 
         res_b = await client_b.post(
@@ -102,6 +109,7 @@ async def test_cross_tenant_workspace_sandbox_isolation(
             json={"github_user_id": 44444, "display_name": "User Beta", "workspace_name": "Workspace Beta"},
         )
         client_b.cookies.update(res_b.cookies)
+        client_b.headers["X-CSRF-Token"] = res_b.json()["csrf_token"]
 
         # User A creates a session
         create_sess = await client_a.post(

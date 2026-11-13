@@ -43,6 +43,7 @@ async def setup_enrolled_repo(test_session: AsyncSession) -> dict[str, Any]:
         github_repo_id=666666,
         full_name="test-org/test-repo",
         enabled=True,
+        enable_monitoring=True,
     )
     test_session.add(repo)
     await test_session.commit()

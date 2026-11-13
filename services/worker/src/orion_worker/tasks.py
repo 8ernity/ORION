@@ -62,21 +62,23 @@ async def run_task_async(task_id_str: str, run_id_str: str) -> dict[str, Any]:
         repo_res = await db.execute(repo_stmt)
         repo = repo_res.scalar_one_or_none()
         if not repo or not repo.enabled:
-            logger.warning("Repository is disabled or missing; failing closed", extra={"repo_id": task.repo_id})
+            logger.warning(
+                "Repository is disabled or missing; failing closed", extra={"repo_id": task.repo_id}
+            )
             run.status = RunStatus.FAILED.value
             await db.commit()
             return {"status": "failed", "reason": "Repository is disabled or missing"}
 
         # Load repository policy with version sort DESC and fail closed if missing (Finding OR-12)
         p_stmt = (
-            select(RepoPolicy)
-            .where(RepoPolicy.repo_id == task.repo_id)
-            .order_by(RepoPolicy.version.desc())
+            select(RepoPolicy).where(RepoPolicy.repo_id == task.repo_id).order_by(RepoPolicy.version.desc())
         )
         p_res = await db.execute(p_stmt)
         policy_row = p_res.scalars().first()
         if not policy_row:
-            logger.warning("No security policy found for repository; failing closed", extra={"repo_id": task.repo_id})
+            logger.warning(
+                "No security policy found for repository; failing closed", extra={"repo_id": task.repo_id}
+            )
             run.status = RunStatus.FAILED.value
             await db.commit()
             return {"status": "failed", "reason": "No policy configured for repository"}

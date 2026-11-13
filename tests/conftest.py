@@ -88,13 +88,27 @@ async def client(
         yield ac
 
 
+@pytest.fixture
+def enable_github_writes(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Explicitly enables GitHub write actions for the duration of the test."""
+    monkeypatch.setenv("ENABLE_GITHUB_WRITE_ACTIONS", "true")
+    from orion_api.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest_asyncio.fixture
 async def auth_client(client: AsyncClient) -> AsyncClient:
-    """Logs in as dev user and returns authenticated client with session cookie."""
+    """Logs in as dev user and returns authenticated client with session cookie and CSRF header."""
     login_res = await client.post(
         "/auth/login/dev",
         json={"github_user_id": 12345678, "display_name": "Test Engineer", "role": "admin"},
     )
     assert login_res.status_code == 200
     client.cookies.update(login_res.cookies)
+    data = login_res.json()
+    if "csrf_token" in data:
+        client.headers["X-CSRF-Token"] = data["csrf_token"]
     return client

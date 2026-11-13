@@ -257,7 +257,7 @@ class MockModelGateway:
             patch_prop = PatchProposal(
                 path="calculator.py",
                 content='"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n',
-                explanation="Fixed calculator implementation",
+                rationale="Fixed calculator implementation",
             )
             return patch_prop, telemetry  # type: ignore[return-value]
 

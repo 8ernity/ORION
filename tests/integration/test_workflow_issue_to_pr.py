@@ -143,6 +143,7 @@ async def test_issue_to_pr_prohibited_request_is_blocked(
 async def test_issue_to_pr_valid_issue_produces_verified_draft_pr(
     setup_issue_env: dict[str, Any],
     test_session: AsyncSession,
+    enable_github_writes: None,
 ) -> None:
     """Valid issue with concrete reproduction delivers verified Draft PR."""
     github = MockGitHubBroker()

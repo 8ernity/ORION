@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from orion_api.config import get_settings
 from orion_api.db.models import (
     Installation,
+    OutboxEvent,
     Repository,
     Run,
     Task,
@@ -278,17 +279,17 @@ async def github_webhook_endpoint(
         )
 
     # 9. Repository Enrollment and Active Installation Linkage Verification (Finding OR-18)
-    stmt = (
+    repo_stmt = (
         select(Repository, Installation)
         .join(Installation, Repository.installation_id == Installation.id)
         .where(
             Repository.github_repo_id == github_repo_id,
             Installation.github_installation_id == installation_id,
-            Installation.active == True,
+            Installation.active.is_(True),
         )
     )
-    res = await db.execute(stmt)
-    row = res.first()
+    repo_res = await db.execute(repo_stmt)
+    row = repo_res.first()
 
     if not row:
         return WebhookIntakeResult(
@@ -299,13 +300,40 @@ async def github_webhook_endpoint(
             duplicate=False,
         )
 
-    repo, installation = row
+    repo: Repository = row[0]
+    _installation: Installation = row[1]
+
+    # Suppress recursive repair from bot's own repair branches (Finding OR-18)
+    branch_name = (
+        payload.get("workflow_run", {}).get("head_branch")
+        or payload.get("ref")
+        or payload.get("pull_request", {}).get("head", {}).get("ref")
+        or ""
+    )
+    if branch_name.startswith("orion/") or branch_name.startswith("refs/heads/orion/"):
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Recursive repair suppressed: triggered by ORION branch {branch_name}",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
 
     if not repo.enabled:
         return WebhookIntakeResult(
             accepted=True,
             status_code=202,
             reason=f"Automation is disabled on repository {repo_full_name}",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    # Opt-in CI monitoring check
+    if workflow_type == WorkflowType.CI_REPAIR and not repo.enable_monitoring:
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"CI monitoring is disabled on repository {repo_full_name}",
             delivery_id=x_github_delivery,
             duplicate=False,
         )
@@ -336,7 +364,7 @@ async def github_webhook_endpoint(
             duplicate=True,
         )
 
-    # 11. Transactionally Create Task and Initial Run
+    # 11. Transactionally Create Task, Initial Run, and OutboxEvent (Finding OR-18)
     task_id = str(uuid4())
     run_id = str(uuid4())
 
@@ -362,6 +390,26 @@ async def github_webhook_endpoint(
         started_at=datetime.utcnow(),
     )
     db.add(new_run)
+
+    outbox_event = OutboxEvent(
+        id=str(uuid4()),
+        event_type="task.dispatched",
+        aggregate_type="task",
+        aggregate_id=task_id,
+        payload_json={
+            "task_id": task_id,
+            "run_id": run_id,
+            "repo_id": repo.id,
+            "workspace_id": repo.workspace_id,
+            "workflow_type": workflow_type.value,
+            "base_commit_sha": head_sha,
+            "source_kind": source_kind,
+            "source_id": source_id,
+            "objective": objective,
+        },
+        status="PENDING",
+    )
+    db.add(outbox_event)
 
     new_delivery.task_id = task_id
     await db.commit()

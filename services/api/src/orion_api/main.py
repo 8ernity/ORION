@@ -15,6 +15,8 @@ from orion_api.db.session import init_db
 from orion_api.logging import configure_logging, request_id_ctx, trace_id_ctx
 from orion_api.routes.approvals import router as approvals_router
 from orion_api.routes.auth import router as auth_router
+from orion_api.routes.ci_runs import router as ci_runs_router
+from orion_api.routes.github_auth import router as github_auth_router
 from orion_api.routes.health import router as health_router
 from orion_api.routes.models import router as models_router
 from orion_api.routes.policies import router as policies_router
@@ -121,6 +123,8 @@ def create_app() -> FastAPI:
     # Mount routers
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(github_auth_router)
+    app.include_router(ci_runs_router)
     app.include_router(repos_router)
     app.include_router(webhooks_router)  # Mounted at /webhooks/github
     app.include_router(tasks_router)

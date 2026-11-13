@@ -9,9 +9,6 @@ from typing import Any, AsyncGenerator
 
 from dotenv import find_dotenv, load_dotenv
 
-# Ensure .env is loaded into os.environ
-load_dotenv(find_dotenv(usecwd=True))
-
 from orion_orchestrator.providers.anthropic import AnthropicAdapter
 from orion_orchestrator.providers.base import (
     ModelProviderError,
@@ -23,6 +20,9 @@ from orion_orchestrator.providers.base import (
 from orion_orchestrator.providers.cloudflare import CloudflareWorkersAIAdapter
 from orion_orchestrator.providers.gemini import GeminiAdapter
 from orion_orchestrator.providers.openai_compatible import OpenAICompatibleAdapter
+
+# Ensure .env is loaded into os.environ
+load_dotenv(find_dotenv(usecwd=True))
 
 logger = logging.getLogger("orion.providers")
 

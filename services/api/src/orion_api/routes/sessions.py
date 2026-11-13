@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncGenerator
 from datetime import datetime
 from typing import Any
@@ -15,7 +16,7 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     verify_workspace_access,
 )
-from orion_api.db.models import Message, Session, User
+from orion_api.db.models import Installation, Message, Repository, Session, User
 from orion_api.db.session import get_db
 from orion_api.services.sandbox_service import get_sandbox_service
 from orion_contracts.models import UserRole
@@ -81,7 +82,7 @@ async def _verify_session_access(
     min_role: UserRole = UserRole.VIEWER,
 ) -> None:
     """Ensures caller has active membership and required role in the session's workspace.
-    
+
     Session ownership does NOT bypass workspace membership or role checks.
     """
     await verify_workspace_access(session.workspace_id, user, db, min_role=min_role)
@@ -100,9 +101,12 @@ async def list_sessions(
     if not user_ws_ids:
         return []
 
-    query = select(Session).where(
-        Session.workspace_id.in_(user_ws_ids)
-    ).order_by(desc(Session.updated_at)).limit(limit)
+    query = (
+        select(Session)
+        .where(Session.workspace_id.in_(user_ws_ids))
+        .order_by(desc(Session.updated_at))
+        .limit(limit)
+    )
 
     if repo_id:
         query = query.where(Session.repo_id == repo_id)
@@ -168,6 +172,24 @@ async def create_session(
     # Verify workspace membership with at least MAINTAINER rights to create session / sandbox
     await verify_workspace_access(ws_id, user, db, min_role=UserRole.MAINTAINER)
 
+    # Validate that repo_id belongs to the active workspace and has an active installation (Finding OR-08)
+    if body.repo_id:
+        repo_stmt = (
+            select(Repository)
+            .join(Installation, Repository.installation_id == Installation.id)
+            .where(
+                Repository.id == body.repo_id,
+                Repository.workspace_id == ws_id,
+                Installation.active.is_(True),
+            )
+        )
+        repo_res = await db.execute(repo_stmt)
+        if not repo_res.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Repository '{body.repo_id}' does not belong to authorized workspace '{ws_id}' or its installation is inactive.",
+            )
+
     session_id = str(uuid4())
 
     # Initialize sandbox
@@ -219,9 +241,7 @@ async def create_session(
         if turn_res.tool_calls:
             first_call = turn_res.tool_calls[0]
             tool_name = (
-                first_call.get("tool")
-                if isinstance(first_call, dict)
-                else getattr(first_call, "tool", "")
+                first_call.get("tool") if isinstance(first_call, dict) else getattr(first_call, "tool", "")
             )
             tool_args = (
                 first_call.get("arguments")
@@ -313,8 +333,18 @@ async def update_session(
     if body.title is not None:
         session.title = body.title
     if body.mode is not None:
+        if body.mode not in VALID_MODES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid execution mode: '{body.mode}'. Allowed modes: {sorted(VALID_MODES)}",
+            )
         session.mode = body.mode
     if body.status is not None:
+        if body.status not in ("active", "archived", "closed"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid session status: '{body.status}'.",
+            )
         session.status = body.status
     session.updated_at = datetime.utcnow()
 
@@ -446,9 +476,7 @@ async def post_message(
     if turn_res.tool_calls:
         first_call = turn_res.tool_calls[0]
         tool_name = (
-            first_call.get("tool")
-            if isinstance(first_call, dict)
-            else getattr(first_call, "tool", "")
+            first_call.get("tool") if isinstance(first_call, dict) else getattr(first_call, "tool", "")
         )
         tool_args = (
             first_call.get("arguments")
@@ -509,7 +537,6 @@ async def stream_session(
         event_seq = 1
         max_duration_seconds = 180  # Stream bounded to 3 minutes before graceful reconnect
         start_time = time.time()
-        last_seen_msg_time = datetime.utcnow()
 
         while (time.time() - start_time) < max_duration_seconds:
             await asyncio.sleep(2)

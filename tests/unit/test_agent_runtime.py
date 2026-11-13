@@ -94,7 +94,13 @@ async def test_agent_multi_turn_reasoning_loop() -> None:
 
     # Override provider resolution for offline test
     runtime._has_active_provider_keys = lambda: True  # type: ignore[method-assign]
-    runtime._resolve_provider_and_model = lambda model_spec: ("mock_model", "mock-v1", [])  # type: ignore[method-assign]
+
+    def mock_resolve(
+        model_spec: str, explicit_provider: str | None = None
+    ) -> tuple[str, str, list[tuple[str, str]]]:
+        return ("mock_model", "mock-v1", [])
+
+    runtime._resolve_provider_and_model = mock_resolve  # type: ignore[method-assign]
 
     result = await runtime.run_turn(
         session_id="multi-turn-test",

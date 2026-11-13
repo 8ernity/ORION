@@ -114,6 +114,7 @@ class TestConnectionRequest(BaseModel):
 class ConfigureProviderRequest(BaseModel):
     provider: str
     api_key: str = Field(..., min_length=1)
+    workspace_id: str | None = None
     base_url: str | None = None
     account_id: str | None = None
 
@@ -141,8 +142,12 @@ async def list_providers(
 
     settings = get_settings()
 
-    # Query active credentials from database
-    db_stmt = select(ProviderCredential.provider).where(ProviderCredential.is_active.is_(True))
+    # Query active credentials from database scoped to user's authorized workspaces
+    user_ws_ids = await get_user_workspace_ids(user.id, db)
+    db_stmt = select(ProviderCredential.provider).where(
+        ProviderCredential.is_active.is_(True),
+        (ProviderCredential.workspace_id.in_(user_ws_ids) | ProviderCredential.workspace_id.is_(None)),
+    )
     db_res = await db.execute(db_stmt)
     db_providers = set(db_res.scalars().all())
 
@@ -284,15 +289,17 @@ async def configure_provider(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin role in workspace required to configure provider credentials",
         )
+    target_ws_id = body.workspace_id or sorted(user_ws_ids)[0]
     mem_stmt = select(WorkspaceMember).where(
         WorkspaceMember.user_id == user.id,
+        WorkspaceMember.workspace_id == target_ws_id,
         WorkspaceMember.role.in_(["admin", "owner", "maintainer"]),
     )
     mem_res = await db.execute(mem_stmt)
     if not mem_res.first():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin role required to configure provider credentials",
+            detail=f"Admin role required in workspace '{target_ws_id}' to configure provider credentials",
         )
 
     prov = body.provider.lower()
@@ -307,8 +314,11 @@ async def configure_provider(
                 detail=f"SSRF_PROHIBITED: {reason}",
             )
 
-    # Persist encrypted credential to database (Finding OR-11: no os.environ mutation)
-    stmt = select(ProviderCredential).where(ProviderCredential.provider == prov)
+    # Persist encrypted credential to database scoped by workspace (Finding OR-10, OR-11)
+    stmt = select(ProviderCredential).where(
+        ProviderCredential.workspace_id == target_ws_id,
+        ProviderCredential.provider == prov,
+    )
     res = await db.execute(stmt)
     cred = res.scalar_one_or_none()
     enc_key = encrypt_secret(body.api_key)
@@ -320,6 +330,7 @@ async def configure_provider(
         cred.updated_at = datetime.utcnow()
     else:
         cred = ProviderCredential(
+            workspace_id=target_ws_id,
             provider=prov,
             encrypted_key=enc_key,
             base_url=body.base_url,

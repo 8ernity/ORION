@@ -204,3 +204,74 @@ Following a comprehensive audit of ORION's execution plane, the following mandat
    - Backup HMAC signing secrets are strictly separated from authentication keys.
    - Logging redaction rules expanded to scrub fine-grained GitHub PATs, Groq keys, Google AI keys, and bearer tokens.
 
+## 16. GitHub App Registration & Permissions Specification
+
+### Authentication Architecture
+1. **User Sign-In:** GitHub OAuth 2.0 with PKCE (RFC 7636).
+   - S256 code challenge with secure HttpOnly `orion_oauth_state` cookie.
+   - Scopes: `read:user user:email`.
+   - Server-side exchange verifies authentic GitHub identity (`GET https://api.github.com/user`).
+   - User tokens encrypted at rest via Fernet cipher derived from `CREDENTIAL_ENCRYPTION_KEY`.
+2. **Repository Automation:** GitHub App Server-to-Server Private Key Authentication.
+   - Short-lived installation tokens (1 hour TTL) requested dynamically per enrolled repository.
+   - Private key never exposed to sandboxes or frontends.
+
+### Permissions Matrix
+| Permission Scope | Access Level | Architectural Justification |
+|---|---|---|
+| `Contents` | Read & Write | Creating task-isolated branches (`orion/*`) and committing verified code fixes |
+| `Pull requests` | Read & Write | Creating Draft Pull Requests with reproduction evidence and reviewing PRs |
+| `Issues` | Read & Write | Reading reported issues, adding progress comments, labeling |
+| `Actions / Checks` | Read-only | Ingesting CI failure run outputs and check annotations |
+| `Metadata` | Read-only | Mandatory GitHub App core directory access |
+
+### Webhook Event Subscriptions
+- `workflow_run` (action: `completed`) — Ingests failing CI checks with recursive repair suppression for `orion/*` branches.
+- `check_run` (action: `completed`) — Ingests individual failing check suites.
+- `issues` (actions: `opened`, `labeled`) — Triggers autonomous issue resolution workflows.
+- `pull_request` (actions: `opened`, `synchronize`) — Triggers autonomous code review workflows.
+- `installation` / `installation_repositories` — Handles app suspension, uninstallation, and repo permissions sync.
+
+### Local Development vs Secure Production Setup
+- **Local Development:**
+  - `APP_ENV=development`
+  - `ENABLE_GITHUB_WRITE_ACTIONS=false` (mock broker active; real credentials optional)
+  - `ENABLE_SANDBOX_EXECUTION=true` with `LocalIsolatedSandboxAdapter`
+  - `dev-session-secret-change-in-prod` permitted with warnings
+- **Secure Production:**
+  - `APP_ENV=production`
+  - `ENABLE_GITHUB_WRITE_ACTIONS=false` by default (requires explicit admin opt-in per repository)
+  - `RealGitHubBroker` strictly required; missing credentials raise `RuntimeError("GITHUB_NOT_CONFIGURED")` (no mock fallback in production)
+  - Containerized `DockerIsolatedSandboxAdapter` (`--network none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--memory 1024m`, `--pids-limit 100`, `--user 1000:1000`)
+  - Mandatory cryptographic secrets for `SESSION_SECRET`, `CSRF_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, and `GITHUB_WEBHOOK_SECRET`
+
+## 17. Master Security & Autonomy Traceability Matrix
+
+| Finding / Control | Threat Addressed | Code Implementation | Verifying Test Suite |
+|---|---|---|---|
+| **OR-01** Host Execution Sandbox Gating | Unauthorized host code execution | `services/worker/src/orion_worker/sandbox.py` | `test_sandbox_execution_gated_by_flag` |
+| **OR-02** Network Egress Deny-by-Default | Sandbox exfiltration and SSRF | `services/worker/src/orion_worker/sandbox.py` | `test_sandbox_network_egress_denied` |
+| **OR-03** Subprocess Tree Kill & Timeouts | Runaway background processes | `services/worker/src/orion_worker/sandbox.py` | `test_subprocess_timeout_cleanup` |
+| **OR-04** Path Traversal Jail | Sandbox filesystem escape | `services/worker/src/orion_worker/sandbox.py` | `test_path_traversal_detection` |
+| **OR-05** Dev Login Gated to Test Env | Unauthenticated admin account creation | `services/api/src/orion_api/routes/auth.py` | `test_dev_login_blocked_in_non_test_env` |
+| **OR-06** Dual-Token CSRF Protection | Cross-site request forgery | `services/api/src/orion_api/middleware/csrf.py` | `test_csrf_middleware_blocks_missing_token`, `test_csrf_middleware_allows_matching_token` |
+| **OR-07** Multi-Tenant Workspace Scoping | Cross-tenant data access | `services/api/src/orion_api/auth/dependencies.py` | `test_cross_tenant_session_isolation` |
+| **OR-08** Role Injection Block | Prompt injection elevating to system/dev | `services/api/src/orion_api/routes/sessions.py` | `test_user_cannot_inject_system_role` |
+| **OR-09** Secret Scrubbing in Logs | API keys leaking in telemetry | `services/api/src/orion_api/logging.py` | `test_secret_redaction_patterns` |
+| **OR-10** SSRF Guardrails on Providers | Cloud metadata or LAN scanning | `services/api/src/orion_api/routes/models.py` | `test_is_safe_provider_url` |
+| **OR-11** Separate Credential Encryption Key | Single point of crypto failure | `services/api/src/orion_api/auth/crypto.py` | `test_provider_credential_workspace_scoping` |
+| **OR-12** Ollama Localhost Gated to Dev | Arbitrary host service exploitation | `services/api/src/orion_api/routes/models.py` | `test_is_safe_provider_url` |
+| **OR-13** GitHub Write Action Gate | Unintended automated pushes | `services/worker/src/orion_worker/github_broker.py` | `test_github_broker_blocks_writes_when_disabled` |
+| **OR-14** Protected Branch Lockdown | Direct writes to `main`/`prod` | `services/worker/src/orion_worker/github_broker.py` | `test_github_broker_blocks_writes_to_protected_branches` |
+| **OR-15** Repo Policy Fail-Closed | Tasks executing without safety caps | `services/orchestrator/src/orion_orchestrator/engine.py` | `test_orchestration_kernel_rejection` |
+| **OR-16** Read-Only / Plan-Only Modes | Mutations during planning | `services/orchestrator/src/orion_orchestrator/agent_runtime.py` | `test_agent_runtime_blocks_sensitive_files` |
+| **OR-17** Webhook HMAC Signature Verification | Webhook spoofing | `services/api/src/orion_api/routes/webhooks.py` | `test_webhook_hmac_validation` |
+| **OR-18** Webhook 25MB Limit & App Lifecycle | Memory exhaustion and orphaned tasks | `services/api/src/orion_api/routes/webhooks.py` | `test_installation_deleted_disables_repos` |
+| **OR-19** Transactional Outbox Pattern | Lost webhook tasks on crash | `services/api/src/orion_api/outbox.py`, `webhooks.py` | `test_webhook_outbox_transaction_and_dispatch` |
+| **OR-20** Recursive Repair Suppression | Infinite bot repair loops on bot branches | `services/api/src/orion_api/routes/webhooks.py` | `test_webhook_suppresses_recursive_repair` |
+| **OR-21** Sensitive File Access Denied | Agent reading `.env`, `id_rsa`, `orion.db` | `services/orchestrator/src/orion_orchestrator/agent_runtime.py` | `test_agent_runtime_blocks_sensitive_files` |
+| **OR-22** Fine-Grained Per-Repo Consent | Monitoring without Draft PR permission | `services/api/src/orion_api/routes/github_auth.py` | `test_repo_enrollment_and_automation_consent` |
+| **OR-23** PKCE OAuth Account Linking | Code interception in user OAuth | `services/api/src/orion_api/routes/github_auth.py` | `test_github_oauth_start_and_pkce`, `test_github_oauth_callback_validation` |
+| **OR-24** Secret Scrubbing in Diff Commits | Accidental secret commits in Draft PR | `services/orchestrator/src/orion_orchestrator/engine.py` | `test_secret_redaction_patterns` |
+| **OR-25** Real Diff Commit & No Synthetic Fallbacks | Synthetic `calculator.py` pushed to user repos | `services/orchestrator/src/orion_orchestrator/engine.py`, `ci_repair.py` | `test_workflow_ci_repair.py`, `test_workflow_issue_to_pr.py` |
+

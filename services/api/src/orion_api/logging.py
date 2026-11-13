@@ -36,7 +36,10 @@ SECRET_PATTERNS = [
     # Seeded Test Canaries
     re.compile(r"(ORION_TEST_CANARY_[A-Za-z0-9_]+)"),
     # Standard password/secret key-value patterns
-    re.compile(r'((?:password|secret|token|api_key|private_key|auth_token)\s*[:=]\s*["\']?)([^"\'\s,]+)', re.IGNORECASE),
+    re.compile(
+        r'((?:password|secret|token|api_key|private_key|auth_token)\s*[:=]\s*["\']?)([^"\'\s,]+)',
+        re.IGNORECASE,
+    ),
 ]
 
 

@@ -146,6 +146,7 @@ async def test_dependency_update_blocks_when_candidate_fails_regression_test(
 async def test_dependency_update_safe_bump_produces_verified_draft_pr(
     setup_dep_env: dict[str, Any],
     test_session: AsyncSession,
+    enable_github_writes: None,
 ) -> None:
     """Safe patch bump that passes regression checks produces a verified Draft PR."""
     github = MockGitHubBroker()

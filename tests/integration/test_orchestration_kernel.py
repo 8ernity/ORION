@@ -74,6 +74,7 @@ async def setup_kernel_env(test_session: AsyncSession) -> dict[str, Any]:
 async def test_orchestration_engine_full_run_succeeds(
     setup_kernel_env: dict[str, Any],
     test_session: AsyncSession,
+    enable_github_writes: None,
 ) -> None:
     """Full execution kernel: Plan -> Execute -> Verify -> Diff -> Deliver Draft PR -> SUCCEEDED."""
     gateway = MockModelGateway(cost_per_call=0.10)

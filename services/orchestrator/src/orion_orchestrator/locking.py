@@ -38,6 +38,7 @@ class BranchLockManager:
 
         # In production, require distributed Redis locking (Finding OR-19)
         from orion_api.config import get_settings
+
         if get_settings().app_env == "production":
             raise RuntimeError(
                 "Distributed locking requires Redis in production environment. "

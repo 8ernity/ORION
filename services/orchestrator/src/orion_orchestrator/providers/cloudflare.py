@@ -251,7 +251,9 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
             except Exception as exc:
                 if isinstance(exc, ModelProviderError):
                     raise
-                raise ModelProviderError(f"Cloudflare stream error: {exc}", category=ErrorCategory.SERVER_ERROR) from exc
+                raise ModelProviderError(
+                    f"Cloudflare stream error: {exc}", category=ErrorCategory.SERVER_ERROR
+                ) from exc
 
         return _generator()
 

@@ -11,6 +11,10 @@ import {
   ShieldCheck,
   FolderGit2,
   RefreshCw,
+  Link as LinkIcon,
+  ExternalLink,
+  ShieldAlert,
+  PowerOff,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { ProviderInfo, RepositorySummary } from "../../types/contracts";
@@ -34,11 +38,14 @@ export default function IntegrationsPage() {
     login?: string;
     message: string;
   } | null>(null);
+  const [connections, setConnections] = useState<any[]>([]);
+  const [installations, setInstallations] = useState<any[]>([]);
+  const [isConnectingGitHub, setIsConnectingGitHub] = useState(false);
 
   const loadData = async () => {
     try {
       setLoading(true);
-      const [provs, repoList, ghHealth] = await Promise.all([
+      const [provs, repoList, ghHealth, conns, installs] = await Promise.all([
         api.listProviders().catch(() => []),
         api.listRepos().catch(() => []),
         api.getGithubHealth().catch((e) => ({
@@ -46,14 +53,62 @@ export default function IntegrationsPage() {
           auth_type: "none",
           message: e?.message || "Failed to inspect GitHub health",
         })),
+        api.listGitHubConnections().catch(() => []),
+        api.listGitHubInstallations().catch(() => []),
       ]);
       setProviders(provs);
       setRepos(repoList);
       setGithubHealth(ghHealth);
+      setConnections(conns);
+      setInstallations(installs);
     } catch (err) {
       console.error("Failed to load integrations", err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleConnectGitHub = async () => {
+    try {
+      setIsConnectingGitHub(true);
+      const res = await api.startGitHubOAuth();
+      if (res?.authorization_url) {
+        window.location.href = res.authorization_url;
+      }
+    } catch (err: any) {
+      setConfigMessage(`OAuth start failed: ${err?.message || "Unable to reach GitHub"}`);
+      setIsConnectingGitHub(false);
+    }
+  };
+
+  const handleDisconnectGitHub = async (connId: string) => {
+    try {
+      await api.disconnectGitHubConnection(connId);
+      await loadData();
+    } catch (err: any) {
+      setConfigMessage(`Disconnect failed: ${err?.message}`);
+    }
+  };
+
+  const handleToggleAutomation = async (
+    repoId: string,
+    monitoring?: boolean,
+    draftPr?: boolean
+  ) => {
+    try {
+      await api.updateRepositoryAutomation(repoId, monitoring, draftPr);
+      await loadData();
+    } catch (err: any) {
+      setConfigMessage(`Update failed: ${err?.message}`);
+    }
+  };
+
+  const handleEmergencyDisable = async (repoId: string) => {
+    try {
+      await api.emergencyDisableRepo(repoId);
+      await loadData();
+    } catch (err: any) {
+      setConfigMessage(`Emergency disable failed: ${err?.message}`);
     }
   };
 
@@ -333,39 +388,49 @@ export default function IntegrationsPage() {
             </span>
           </div>
 
-          <div className="p-5 rounded-xl border border-[#303030] bg-[#202020]">
-            <div className="flex items-center justify-between mb-4">
+          <div className="p-5 rounded-xl border border-[#303030] bg-[#202020] space-y-6">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="h-10 w-10 rounded-lg bg-[#262626] border border-[#383838] flex items-center justify-center">
                   <ShieldCheck className="h-5 w-5 text-[#4CAF74]" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-medium text-[#F5F5F5]">ORION Autonomous GitHub App</h3>
+                  <h3 className="text-sm font-medium text-[#F5F5F5]">ORION GitHub App & Account Linking</h3>
                   <p className="text-xs text-[#949494]">
-                    RS256 JWT & Installation-token authentication for branches, commits, & Draft PRs
+                    PKCE identity linking & scoped installation tokens for safe background CI repair
                   </p>
                 </div>
               </div>
 
-              {githubHealth?.status === "connected" ? (
-                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A] flex items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> App Connected ({githubHealth.app_name || githubHealth.login})
-                </span>
-              ) : githubHealth?.status === "error" ? (
-                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#2D1B1B] text-[#D96B6B] border border-[#5E2B2B] flex items-center gap-1.5">
-                  <XCircle className="h-3.5 w-3.5" /> Connection Failed
-                </span>
-              ) : (
-                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#282828] text-[#949494] border border-[#383838] flex items-center gap-1.5">
-                  <AlertTriangle className="h-3.5 w-3.5 text-[#D4A557]" /> Not Configured
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {connections.length > 0 ? (
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A] flex items-center gap-1.5">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> @{connections[0].github_username}
+                    </span>
+                    <button
+                      onClick={() => handleDisconnectGitHub(connections[0].id)}
+                      className="px-2.5 py-1 rounded text-xs bg-[#2D1B1B] hover:bg-[#3E2424] text-[#D96B6B] border border-[#5E2B2B] transition"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={handleConnectGitHub}
+                    disabled={isConnectingGitHub}
+                    className="px-3 py-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm"
+                  >
+                    <LinkIcon className="h-3.5 w-3.5" /> Connect GitHub
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Genuine Health / Diagnostics Banner */}
+            {/* Health / Diagnostics Banner */}
             {githubHealth && (
               <div
-                className={`mb-4 p-2.5 rounded-lg text-xs flex items-center justify-between ${
+                className={`p-2.5 rounded-lg text-xs flex items-center justify-between ${
                   githubHealth.status === "connected"
                     ? "bg-[#1A2E20] border border-[#2F5E3A] text-[#4CAF74]"
                     : githubHealth.status === "error"
@@ -383,29 +448,104 @@ export default function IntegrationsPage() {
               </div>
             )}
 
-            {/* Enrolled Repositories */}
+            {/* Installations Overview */}
+            {installations.length > 0 && (
+              <div>
+                <div className="text-[11px] font-mono text-[#949494] mb-2 uppercase">
+                  Authorized GitHub App Installations ({installations.length}):
+                </div>
+                <div className="space-y-2">
+                  {installations.map((inst) => (
+                    <div
+                      key={inst.id}
+                      className="p-3 rounded-lg border border-[#2C2C2C] bg-[#191919] flex items-center justify-between"
+                    >
+                      <div>
+                        <div className="text-xs font-medium text-[#F5F5F5]">
+                          {inst.installation_owner || `Installation #${inst.github_installation_id}`} ({inst.account_type})
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Metadata (read)</span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Contents (read/write)</span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Actions (read)</span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Pull Requests (read/write)</span>
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A]">
+                        Active Grant
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Enrolled Repositories with Automation Toggles */}
             <div>
               <div className="text-[11px] font-mono text-[#949494] mb-2 uppercase">
-                Enrolled Repositories ({repos.length}):
+                Enrolled Repositories & Automation Consent ({repos.length}):
               </div>
               {repos.length === 0 ? (
                 <div className="p-4 rounded-lg border border-[#2C2C2C] bg-[#1C1C1C] text-center text-xs text-[#949494]">
-                  No repositories enrolled yet. Install the GitHub App on your organization or user account.
+                  No repositories enrolled yet. Install the ORION GitHub App on your account or organization to begin.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {repos.map((r) => (
+                <div className="space-y-3">
+                  {repos.map((r: any) => (
                     <div
                       key={r.id}
-                      className="p-3 rounded-lg border border-[#303030] bg-[#1C1C1C] flex items-center justify-between"
+                      className="p-3 rounded-lg border border-[#303030] bg-[#1C1C1C] flex flex-col md:flex-row md:items-center justify-between gap-3"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2.5">
                         <FolderGit2 className="h-4 w-4 text-[#949494]" />
-                        <span className="text-xs font-medium text-[#F5F5F5]">{r.full_name}</span>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-medium text-[#F5F5F5]">{r.full_name}</span>
+                            {r.is_private && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[#332519] text-[#D4A557] border border-[#523B28]">
+                                Private
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono text-[#737373]">
+                            Branch: {r.default_branch} • Status: {r.enabled ? "Active" : "Disabled"}
+                          </div>
+                        </div>
                       </div>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#262626] text-[#949494]">
-                        {r.default_branch}
-                      </span>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleToggleAutomation(r.id, !r.enable_monitoring, r.enable_draft_pr)}
+                          className={`px-2.5 py-1 rounded text-xs font-mono transition border ${
+                            r.enable_monitoring
+                              ? "bg-[#1E3524] text-[#4CAF74] border-[#2F5E3A]"
+                              : "bg-[#262626] text-[#737373] border-[#383838]"
+                          }`}
+                        >
+                          CI Monitoring: {r.enable_monitoring ? "ON" : "OFF"}
+                        </button>
+
+                        <button
+                          onClick={() => handleToggleAutomation(r.id, r.enable_monitoring, !r.enable_draft_pr)}
+                          className={`px-2.5 py-1 rounded text-xs font-mono transition border ${
+                            r.enable_draft_pr
+                              ? "bg-[#1E2E3D] text-[#58A6FF] border-[#264D73]"
+                              : "bg-[#262626] text-[#737373] border-[#383838]"
+                          }`}
+                        >
+                          Draft PRs: {r.enable_draft_pr ? "ON" : "OFF"}
+                        </button>
+
+                        {r.enabled && (
+                          <button
+                            onClick={() => handleEmergencyDisable(r.id)}
+                            title="Emergency disable automation and cancel active tasks"
+                            className="p-1 rounded bg-[#2D1B1B] hover:bg-[#3E2424] text-[#D96B6B] border border-[#5E2B2B] transition"
+                          >
+                            <PowerOff className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

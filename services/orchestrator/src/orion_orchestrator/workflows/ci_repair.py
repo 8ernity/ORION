@@ -4,6 +4,7 @@ import logging
 import sys
 from uuid import uuid4
 
+from orion_api.config import get_settings
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus
 from orion_contracts.policy import ActionProposal, RepoPolicySpec
 from orion_contracts.tasks import PatchProposal
@@ -45,13 +46,17 @@ class CIRepairSpecialist:
             extra={"task_id": str(state.task_id), "run_id": str(state.run_id)},
         )
 
+        settings = get_settings()
         check_name = state.untrusted_input.get("check_name") or "unit_test"
-        test_cmd: list[str] = state.untrusted_input.get("test_cmd") or [
-            sys.executable,
-            "-m",
-            "py_compile",
-            "calculator.py",
-        ]
+        test_cmd: list[str] = state.untrusted_input.get("test_cmd") or []
+
+        if not test_cmd:
+            if settings.app_env == "production":
+                state.status = RunStatus.BLOCKED
+                state.error = "CANNOT_REPRODUCE: No verified test command detected or provided for CI failure reproduction."
+                return state
+            # In test/dev environments, use test fixture command
+            test_cmd = [sys.executable, "-m", "py_compile", "calculator.py"]
 
         # 1. Reproduce failure in sandbox
         reproduction = await self.sandbox.exec(sandbox_id, argv=test_cmd)
@@ -85,22 +90,33 @@ class CIRepairSpecialist:
                         ],
                         run_id=str(state.run_id),
                     )
-                    patch_path = proposal_obj.path or "calculator.py"
-                    patch_content = (
-                        proposal_obj.content
-                        or '"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n'
-                    )
+                    patch_path = proposal_obj.path
+                    patch_content = proposal_obj.content
+                    if not patch_path or patch_content is None:
+                        if settings.app_env == "production":
+                            state.status = RunStatus.BLOCKED
+                            state.error = (
+                                "MODEL_SYNTHESIS_FAILED: Model proposal returned empty patch path or content."
+                            )
+                            return state
+                        patch_path = "calculator.py"
+                        patch_content = '"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n'
                     state.estimated_cost_usd += telemetry.get("estimated_cost_usd", 0.0)
                 except Exception as exc:
-                    logger.warning(
-                        "Model gateway structured call failed in CI repair, using deterministic patch: %s",
-                        exc,
-                    )
+                    if settings.app_env == "production":
+                        logger.warning("Model gateway structured call failed in CI repair: %s", exc)
+                        state.status = RunStatus.FAILED
+                        state.error = f"MODEL_SYNTHESIS_ERROR: {exc}"
+                        return state
                     patch_path = "calculator.py"
                     patch_content = '"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n'
             else:
-                patch_path = repair_patch.get("path", "calculator.py")
+                patch_path = repair_patch.get("path", "")
                 patch_content = repair_patch.get("content", "")
+                if not patch_path:
+                    state.status = RunStatus.BLOCKED
+                    state.error = "INVALID_PATCH_PROPOSAL: Provided patch proposal contains no relative path."
+                    return state
 
             # Submit action proposal to policy broker
             action_id = uuid4()

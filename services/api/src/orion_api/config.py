@@ -116,7 +116,6 @@ class Settings(BaseSettings):
     enable_whole_repo_audit: bool = Field(default=False, alias="ENABLE_WHOLE_REPO_AUDIT")
     enable_outbound_notifications: bool = Field(default=False, alias="ENABLE_OUTBOUND_NOTIFICATIONS")
     enable_backups: bool = Field(default=False, alias="ENABLE_BACKUPS")
-    enable_model_fallback: bool = Field(default=False, alias="ENABLE_MODEL_FALLBACK")
     enable_auto_merge: bool = Field(default=False, alias="ENABLE_AUTO_MERGE")
 
     @model_validator(mode="after")

@@ -182,7 +182,9 @@ class RealGitHubBroker:
         """Creates a new ref on GitHub. Idempotent if branch already exists."""
         settings = get_settings()
         if not settings.enable_github_write_actions:
-            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+            raise PermissionError(
+                "GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy."
+            )
         if branch_name.lower() in ("main", "master", "release", "prod", "production"):
             raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
 
@@ -214,7 +216,9 @@ class RealGitHubBroker:
         """Creates Git blobs, tree, commit, and updates branch ref via GitHub Git Data API."""
         settings = get_settings()
         if not settings.enable_github_write_actions:
-            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+            raise PermissionError(
+                "GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy."
+            )
         if branch_name.lower() in ("main", "master", "release", "prod", "production"):
             raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
 
@@ -243,12 +247,14 @@ class RealGitHubBroker:
                     headers=headers,
                 )
                 blob_res.raise_for_status()
-                tree_items.append({
-                    "path": file_path,
-                    "mode": "100644",
-                    "type": "blob",
-                    "sha": blob_res.json()["sha"],
-                })
+                tree_items.append(
+                    {
+                        "path": file_path,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": blob_res.json()["sha"],
+                    }
+                )
 
             # 4. Create new tree
             tree_url = f"{self.base_url}/repos/{repo_full_name}/git/trees"
@@ -272,7 +278,7 @@ class RealGitHubBroker:
                 headers=headers,
             )
             new_commit_res.raise_for_status()
-            new_commit_sha = new_commit_res.json()["sha"]
+            new_commit_sha = str(new_commit_res.json()["sha"])
 
             # 6. Update branch ref
             update_ref_url = f"{self.base_url}/repos/{repo_full_name}/git/refs/heads/{branch_name}"
@@ -326,7 +332,9 @@ class RealGitHubBroker:
         """Creates a Draft Pull Request on GitHub with verification evidence."""
         settings = get_settings()
         if not settings.enable_github_write_actions:
-            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+            raise PermissionError(
+                "GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy."
+            )
 
         # 1. Idempotency reconciliation check first
         existing = await self.reconcile_existing_pr(repo_full_name, head_branch)
@@ -522,7 +530,9 @@ class MockGitHubBroker:
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str:
         settings = get_settings()
         if not settings.enable_github_write_actions:
-            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+            raise PermissionError(
+                "GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy."
+            )
         if branch_name.lower() in ("main", "master", "release", "prod", "production"):
             raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
 
@@ -545,7 +555,9 @@ class MockGitHubBroker:
         """Simulates committing and pushing changes in mock environment."""
         settings = get_settings()
         if not settings.enable_github_write_actions:
-            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+            raise PermissionError(
+                "GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy."
+            )
         if branch_name.lower() in ("main", "master", "release", "prod", "production"):
             raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
 
@@ -584,7 +596,9 @@ class MockGitHubBroker:
         """Creates a Draft PR, checking existing PRs first for idempotency reconciliation."""
         settings = get_settings()
         if not settings.enable_github_write_actions:
-            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy.")
+            raise PermissionError(
+                "GITHUB_WRITE_ACTIONS_DISABLED: External GitHub writes are disabled by policy."
+            )
         # 1. Reconcile check first
         existing = await self.reconcile_existing_pr(repo_full_name, head_branch)
         if existing:
@@ -679,11 +693,17 @@ class MockGitHubBroker:
 
 
 def get_default_github_broker() -> GitHubBroker:
-    """Returns RealGitHubBroker if token or GitHub App credentials exist, else MockGitHubBroker."""
+    """Returns RealGitHubBroker if token or GitHub App credentials exist, else MockGitHubBroker in dev/test."""
+    settings = get_settings()
     has_app = bool(
-        os.getenv("GITHUB_APP_ID")
-        and (os.getenv("GITHUB_APP_PRIVATE_KEY") or os.getenv("GITHUB_PRIVATE_KEY_PATH"))
+        settings.github_app_id and (settings.github_app_private_key or settings.github_private_key_path)
     )
-    if os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN") or has_app:
+    if settings.github_token or has_app:
         return RealGitHubBroker()
+
+    if settings.app_env == "production":
+        raise RuntimeError(
+            "GITHUB_NOT_CONFIGURED: Production environment requires valid GitHub App credentials "
+            "(GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY) or GITHUB_TOKEN. Mock broker is prohibited in production."
+        )
     return MockGitHubBroker()

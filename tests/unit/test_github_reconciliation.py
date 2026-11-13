@@ -5,8 +5,26 @@ from orion_worker.github_broker import MockGitHubBroker
 
 
 @pytest.mark.asyncio
-async def test_github_broker_creates_branch_and_pr() -> None:
-    """Verifies standard task branch and Draft PR creation."""
+async def test_github_broker_write_actions_disabled_by_default() -> None:
+    """Negative test: Verifies that external GitHub writes fail closed when ENABLE_GITHUB_WRITE_ACTIONS is False."""
+    broker = MockGitHubBroker()
+    repo = "test-org/repo-one"
+
+    with pytest.raises(PermissionError, match="GITHUB_WRITE_ACTIONS_DISABLED"):
+        await broker.create_task_branch(repo, "orion/fix-1", "0" * 40)
+
+    with pytest.raises(PermissionError, match="GITHUB_WRITE_ACTIONS_DISABLED"):
+        await broker.create_draft_pr(
+            repo_full_name=repo,
+            title="Fix build failure",
+            body="Details",
+            head_branch="orion/fix-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_github_broker_creates_branch_and_pr(enable_github_writes: None) -> None:
+    """Verifies standard task branch and Draft PR creation when write actions are permitted."""
     broker = MockGitHubBroker()
     repo = "test-org/repo-one"
 
@@ -26,7 +44,7 @@ async def test_github_broker_creates_branch_and_pr() -> None:
 
 
 @pytest.mark.asyncio
-async def test_lost_response_reconciles_without_duplicate_pr() -> None:
+async def test_lost_response_reconciles_without_duplicate_pr(enable_github_writes: None) -> None:
     """Verifies that an unconfirmed external PR creation reconciles on retry without duplicate PRs."""
     broker = MockGitHubBroker()
     broker.simulate_network_failure_once = True

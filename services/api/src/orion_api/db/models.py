@@ -66,7 +66,12 @@ class Installation(Base):
         String(36), ForeignKey("workspaces.id"), nullable=False, index=True
     )
     github_installation_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    installation_owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    account_type: Mapped[str] = mapped_column(String(50), default="User", nullable=False)
+    permissions_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    target_type: Mapped[str] = mapped_column(String(50), default="User", nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     installed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -83,9 +88,28 @@ class Repository(Base):
     github_repo_id: Mapped[int] = mapped_column(BigInteger, index=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     default_branch: Mapped[str] = mapped_column(String(100), default="main", nullable=False)
+    is_private: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enable_monitoring: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enable_draft_pr: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("installation_id", "github_repo_id", name="uq_installation_repo"),)
+
+
+class GitHubAccountConnection(Base):
+    __tablename__ = "github_account_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False, index=True)
+    github_user_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    github_username: Mapped[str] = mapped_column(String(255), nullable=False)
+    access_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(String(255), default="read:user,user:email", nullable=False)
+    state_nonce: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    code_verifier: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    connected_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class RepoPolicy(Base):
@@ -297,11 +321,31 @@ class TerminalCommand(Base):
     )
 
 
+class OutboxEvent(Base):
+    __tablename__ = "outbox_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    aggregate_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    aggregate_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(50), default="PENDING", nullable=False, index=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False, index=True
+    )
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class ProviderCredential(Base):
     __tablename__ = "provider_credentials"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    provider: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("workspaces.id"), nullable=True, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     encrypted_key: Mapped[str] = mapped_column(Text, nullable=False)
     base_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -311,3 +355,4 @@ class ProviderCredential(Base):
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
     )
 
+    __table_args__ = (UniqueConstraint("workspace_id", "provider", name="uq_workspace_provider"),)

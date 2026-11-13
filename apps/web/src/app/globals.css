@@ -1,4 +1,7 @@
 @import "tailwindcss";
+@source "./landing";
+@source "../components/landing";
+@source "../**/*.{js,ts,jsx,tsx,mdx}";
 
 :root {
   --bg-primary: #171717;

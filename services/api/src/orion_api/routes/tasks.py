@@ -75,34 +75,13 @@ async def create_task(
     db: AsyncSession = Depends(get_db),
 ) -> TaskSummary:
     """Creates a new engineering task with idempotency handling."""
-    semantic_key = idempotency_key or str(uuid4())
-
-    # Check for existing task with same repo_id and semantic_key
-    stmt = select(Task).where(
-        Task.repo_id == str(request.repo_id),
-        Task.semantic_key == semantic_key,
-    )
-    result = await db.execute(stmt)
-    existing_task = result.scalar_one_or_none()
-
-    if existing_task:
-        return TaskSummary(
-            task_id=UUID(existing_task.id),
-            repo_id=UUID(existing_task.repo_id),
-            workflow_type=WorkflowType(existing_task.workflow_type),
-            status=RunStatus(existing_task.status),
-            objective=existing_task.objective,
-            created_at=existing_task.created_at,
-        )
-
-    # Verify repository exists
+    # 1. Verify repository exists and caller has editor/maintainer access BEFORE idempotency lookup
     repo_stmt = select(Repository).where(Repository.id == str(request.repo_id))
     repo_res = await db.execute(repo_stmt)
     repo = repo_res.scalar_one_or_none()
     if not repo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
-    # Verify user has membership in workspace with at least EDITOR rights
     mem_stmt = select(WorkspaceMember).where(
         WorkspaceMember.workspace_id == repo.workspace_id,
         WorkspaceMember.user_id == current_user.id,
@@ -118,6 +97,25 @@ async def create_task(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Creating engineering tasks requires editor or maintainer role; user has '{member.role}'.",
+        )
+
+    # 2. Check for existing task with same repo_id and semantic_key (Idempotency)
+    semantic_key = idempotency_key or str(uuid4())
+    stmt = select(Task).where(
+        Task.repo_id == str(request.repo_id),
+        Task.semantic_key == semantic_key,
+    )
+    result = await db.execute(stmt)
+    existing_task = result.scalar_one_or_none()
+
+    if existing_task:
+        return TaskSummary(
+            task_id=UUID(existing_task.id),
+            repo_id=UUID(existing_task.repo_id),
+            workflow_type=WorkflowType(existing_task.workflow_type),
+            status=RunStatus(existing_task.status),
+            objective=existing_task.objective,
+            created_at=existing_task.created_at,
         )
 
     task_id = str(uuid4())

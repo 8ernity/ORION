@@ -75,6 +75,7 @@ async def setup_ci_env(test_session: AsyncSession) -> dict[str, Any]:
 async def test_ci_repair_full_vertical_slice_succeeds(
     setup_ci_env: dict[str, Any],
     test_session: AsyncSession,
+    enable_github_writes: None,
 ) -> None:
     """Verifies that CI failure on fixture is reproduced, repaired, verified green, and delivered as Draft PR."""
     fixture_dir = Path(__file__).parent.parent / "fixtures" / "py-broken-test"

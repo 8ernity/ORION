@@ -40,6 +40,9 @@ function MissionControlContent() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [repos, setRepos] = useState<any[]>([]);
+  const [ciRuns, setCiRuns] = useState<any[]>([]);
+  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [liveEvents, setLiveEvents] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -77,14 +80,39 @@ function MissionControlContent() {
   const loadHealthAndData = async () => {
     try {
       setLoading(true);
-      const h = await api.getHealth().catch(() => null);
+      const [h, t, a, rList] = await Promise.all([
+        api.getHealth().catch(() => null),
+        api.listTasks().catch(() => []),
+        api.listApprovals().catch(() => []),
+        api.listRepos().catch(() => []),
+      ]);
       setHealth(h);
-      const t = await api.listTasks().catch(() => []);
       setTasks(t);
-      const a = await api.listApprovals().catch(() => []);
       setApprovals(a);
+      setRepos(rList);
+
+      const activeRepoId = selectedRepoId || (rList.length > 0 ? rList[0].id : null);
+      if (activeRepoId) {
+        setSelectedRepoId(activeRepoId);
+        const runs = await api.listRepoCIRuns(activeRepoId).catch(() => []);
+        setCiRuns(runs);
+      }
     } catch (err: unknown) {
       console.error("Mission Control initial load failed", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTriggerRepair = async (runId: string, headSha: string) => {
+    if (!selectedRepoId) return;
+    try {
+      setLoading(true);
+      const newTask = await api.triggerCIRunRepair(selectedRepoId, runId, headSha);
+      setMessage(`Enqueued autonomous CI repair task #${newTask.task_id.slice(0, 8)}`);
+      await loadHealthAndData();
+    } catch (err: any) {
+      setMessage(`Failed to start CI repair: ${err?.message || "Error"}`);
     } finally {
       setLoading(false);
     }
@@ -220,7 +248,72 @@ function MissionControlContent() {
       <div className="flex-1 overflow-y-auto p-6">
         {/* TASKS TAB */}
         {activeTab === "tasks" && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="space-y-4">
+            {/* CI Runs / Pipeline Intake Bar */}
+            {ciRuns.length > 0 && (
+              <div className="p-4 rounded-xl border border-[#303030] bg-[#202020]">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="h-4 w-4 text-[#4CAF74]" />
+                    <h3 className="text-xs font-semibold text-[#F5F5F5] uppercase tracking-wider">
+                      CI Pipeline Runs & Autonomous Repair
+                    </h3>
+                  </div>
+                  {repos.length > 1 && (
+                    <select
+                      value={selectedRepoId || ""}
+                      onChange={(e) => {
+                        setSelectedRepoId(e.target.value);
+                        api.listRepoCIRuns(e.target.value).then(setCiRuns).catch(() => {});
+                      }}
+                      className="bg-[#262626] border border-[#383838] text-xs text-[#F5F5F5] px-2 py-1 rounded"
+                    >
+                      {repos.map((r: any) => (
+                        <option key={r.id} value={r.id}>
+                          {r.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {ciRuns.slice(0, 6).map((run: any) => (
+                    <div
+                      key={run.id}
+                      className="p-3 rounded-lg border border-[#2A2A2A] bg-[#191919] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[#F5F5F5] truncate">{run.name}</div>
+                        <div className="text-[10px] font-mono text-[#808080] flex items-center gap-1.5 mt-0.5">
+                          <span
+                            className={`px-1.5 py-0.2 rounded ${
+                              run.conclusion === "success"
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : "bg-red-500/20 text-red-400"
+                            }`}
+                          >
+                            {run.conclusion || run.status}
+                          </span>
+                          <span>SHA: {run.head_sha.slice(0, 7)}</span>
+                        </div>
+                      </div>
+
+                      {run.can_repair && (
+                        <button
+                          onClick={() => handleTriggerRepair(run.id, run.head_sha)}
+                          className="px-2.5 py-1 rounded text-xs font-medium bg-[#238636] hover:bg-[#2EA043] text-white flex items-center gap-1 transition shrink-0"
+                        >
+                          <Play className="h-3 w-3" /> Repair
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-1 border border-[#303030] rounded-xl bg-[#202020] p-4 flex flex-col h-[75vh]">
               <h2 className="text-xs font-semibold text-[#949494] uppercase tracking-wider mb-3">
                 Autonomous Tasks
@@ -345,7 +438,8 @@ function MissionControlContent() {
               )}
             </div>
           </div>
-        )}
+        </div>
+      )}
 
         {/* APPROVALS TAB */}
         {activeTab === "approvals" && (

@@ -195,16 +195,34 @@ class AgentExecutionRuntime:
 
         spec = target_model.lower()
         if "gemini" in spec:
-            return "gemini", target_model, [("groq", "qwen/qwen3.8-27b"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")]
+            return (
+                "gemini",
+                target_model,
+                [("groq", "qwen/qwen3.8-27b"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")],
+            )
         if "groq" in spec or "llama-3.3" in spec or "mixtral" in spec or "qwen" in spec:
-            actual_groq = target_model if "qwen" in target_model or "oss" in target_model else "qwen/qwen3.8-27b"
-            return "groq", actual_groq, [("gemini", "gemini-3.1-flash-lite"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")]
+            actual_groq = (
+                target_model if "qwen" in target_model or "oss" in target_model else "qwen/qwen3.8-27b"
+            )
+            return (
+                "groq",
+                actual_groq,
+                [("gemini", "gemini-3.1-flash-lite"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")],
+            )
         if "/" in target_model and not target_model.startswith("@"):
-            return "openrouter", target_model, [("gemini", "gemini-3.1-flash-lite"), ("groq", "qwen/qwen3.8-27b")]
+            return (
+                "openrouter",
+                target_model,
+                [("gemini", "gemini-3.1-flash-lite"), ("groq", "qwen/qwen3.8-27b")],
+            )
         if "claude" in spec:
             if os.getenv("OPENROUTER_API_KEY") and not os.getenv("ANTHROPIC_API_KEY"):
                 return "openrouter", "anthropic/claude-3.5-sonnet", [("gemini", "gemini-3.1-flash-lite")]
-            return "anthropic", target_model, [("gemini", "gemini-3.1-flash-lite"), ("groq", "qwen/qwen3.8-27b")]
+            return (
+                "anthropic",
+                target_model,
+                [("gemini", "gemini-3.1-flash-lite"), ("groq", "qwen/qwen3.8-27b")],
+            )
         if "gpt" in spec or "o1" in spec or "o3" in spec:
             if os.getenv("GROQ_API_KEY") and "oss" in spec:
                 return "groq", target_model, [("gemini", "gemini-3.1-flash-lite")]
@@ -282,8 +300,8 @@ class AgentExecutionRuntime:
             )
 
         # 2. Repository Policy Prohibited Path Gate
-        if tool_name == "write_file":
-            path = args.get("path", "")
+        path = args.get("path", "")
+        if tool_name in ("write_file", "read_file") and path:
             from orion_policy.evaluator import matches_any_pattern
 
             prohibited = (
@@ -291,12 +309,15 @@ class AgentExecutionRuntime:
                 if policy and getattr(policy, "prohibited_paths", None)
                 else [".github/workflows/**", ".env*", "secrets/**"]
             )
-            if matches_any_pattern(path, prohibited):
+            sensitive_patterns = [".env*", "*id_rsa*", "*private_key*", "*orion.db*"]
+            if matches_any_pattern(path, sensitive_patterns) or (
+                tool_name == "write_file" and matches_any_pattern(path, prohibited)
+            ):
                 meta["status"] = "blocked"
                 meta["error"] = "ProhibitedPath"
                 meta["duration_ms"] = 0
                 return (
-                    f"Execution blocked: modifying path '{path}' is prohibited by repository security policy.",
+                    f"Execution blocked: accessing path '{path}' is prohibited by security policy.",
                     meta,
                 )
 
