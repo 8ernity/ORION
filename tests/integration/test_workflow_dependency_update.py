@@ -23,7 +23,13 @@ async def setup_dep_env(test_session: AsyncSession) -> dict[str, Any]:
     ws = Workspace(id=str(uuid4()), name="Dependency Test Workspace")
     test_session.add(ws)
 
-    inst = Installation(id=str(uuid4()), workspace_id=ws.id, github_installation_id=88822, active=True)
+    inst = Installation(
+        id=str(uuid4()),
+        workspace_id=ws.id,
+        github_installation_id=88822,
+        active=True,
+        permissions_json={"contents": "write", "pull_requests": "write"},
+    )
     test_session.add(inst)
     await test_session.flush()
 
@@ -34,6 +40,8 @@ async def setup_dep_env(test_session: AsyncSession) -> dict[str, Any]:
         github_repo_id=99922,
         full_name="test-org/dep-repo",
         enabled=True,
+        enable_repair=True,
+        enable_draft_pr=True,
     )
     test_session.add(repo)
     await test_session.flush()
@@ -177,7 +185,7 @@ async def test_dependency_update_safe_bump_produces_verified_draft_pr(
     )
 
     final_state = await engine.run_workflow(state, policy, test_session)
-    assert final_state.status == RunStatus.SUCCEEDED
+    assert final_state.status == RunStatus.SUCCEEDED, final_state.error
     assert final_state.error is None
 
     prs = github.pull_requests.get("test-org/dep-repo", [])

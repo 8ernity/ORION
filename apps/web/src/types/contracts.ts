@@ -45,6 +45,70 @@ export interface CheckEvidence {
   reason?: string | null;
 }
 
+export interface ArtifactEvidence {
+  id: string;
+  kind: string;
+  storage_key: string;
+  sha256: string;
+  redaction_level: string;
+  created_at: string;
+}
+
+export interface RepositoryAutomation {
+  id: string;
+  installation_id: string;
+  workspace_id: string;
+  github_repo_id: number;
+  full_name: string;
+  default_branch: string;
+  is_private: boolean;
+  enabled: boolean;
+  enable_monitoring: boolean;
+  enable_diagnosis: boolean;
+  enable_repair: boolean;
+  enable_draft_pr: boolean;
+  require_approval: boolean;
+  model_name?: string | null;
+  max_runtime_minutes: number;
+  max_cost_usd: number;
+  max_repair_attempts: number;
+  allowed_workflows: string[];
+  allowed_branches: string[];
+  last_synced_at?: string | null;
+}
+
+export interface GitHubConnection {
+  id: string;
+  github_user_id: number;
+  github_username: string;
+  scope: string;
+  connected_at: string;
+  active: boolean;
+}
+
+export interface GitHubInstallation {
+  id: string;
+  workspace_id: string;
+  github_installation_id: number;
+  installation_owner?: string | null;
+  account_type: string;
+  permissions: Record<string, string>;
+  active: boolean;
+}
+
+export interface CIRun {
+  id: string;
+  repo_id: string;
+  github_run_id?: number | null;
+  name: string;
+  head_sha: string;
+  status: string;
+  conclusion?: string | null;
+  html_url?: string | null;
+  created_at: string;
+  can_repair: boolean;
+}
+
 export interface TaskSummary {
   task_id: string;
   run_id?: string | null;
@@ -75,6 +139,8 @@ export interface TaskDetail {
   objective: string;
   run?: RunDetail | null;
   checks: CheckEvidence[];
+  artifacts: ArtifactEvidence[];
+  result?: Record<string, any> | null;
   created_at: string;
   updated_at: string;
 }

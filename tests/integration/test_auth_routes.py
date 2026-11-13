@@ -26,7 +26,7 @@ async def test_dev_login_and_get_me_flow(client: AsyncClient) -> None:
     assert login_res.status_code == 200
     login_data = login_res.json()
 
-    assert "token" in login_data
+    assert "token" not in login_data
     assert "csrf_token" in login_data
     assert login_data["user"]["display_name"] == "Test Engineer"
     assert len(login_data["user"]["workspaces"]) == 1
@@ -49,7 +49,8 @@ async def test_bearer_token_authentication(client: AsyncClient) -> None:
         "/auth/login/dev",
         json={"github_user_id": 554433, "display_name": "API User", "role": "maintainer"},
     )
-    token = login_res.json()["token"]
+    token = login_res.cookies.get("orion_session")
+    assert token
 
     response = await client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200

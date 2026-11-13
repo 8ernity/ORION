@@ -84,6 +84,23 @@
 | `GET` | `/health/ready` | Authenticated | Readiness probe: checks DB, Redis, and Sandbox reachability |
 | `POST` | `/webhooks/github` | Webhook | Verified GitHub HMAC webhook receiver |
 
+### 2.7 GitHub App, Installations & Repository Automation
+| Method | Path | Role | Description |
+|---|---|---|---|
+| `GET` | `/auth/github/start` | Public | Begin OAuth with server-side state + PKCE; sets no session |
+| `GET` | `/auth/github/callback` | Public | One-time state consumption; sets HttpOnly session cookie only |
+| `GET` | `/github/connections` | Viewer+ | Connected GitHub accounts (never exposes tokens) |
+| `POST` | `/github/connections/{id}/disconnect` | Admin+ | Revoke a connection and its server-side sessions |
+| `GET` | `/github/installations` | Viewer+ | GitHub App installations visible to the caller |
+| `POST` | `/github/installations/{id}/bind` | Admin+ | Bind an installation to a workspace |
+| `GET` | `/github/installations/{id}/repositories` | Viewer+ | Repositories covered by an installation |
+| `POST` | `/github/installations/{id}/sync` | Admin+ | Reconcile tracked repos via a short-lived installation token |
+| `POST` | `/repos/{repo_id}/enroll` | Maintainer+ | Enroll a repo with explicit automation consent |
+| `PATCH` | `/repos/{repo_id}/automation` | Maintainer+ | Update repair/draft-PR consent, allowed workflows and branches |
+| `GET` | `/automation/repositories` | Viewer+ | Read model for the Repository Automation screen |
+
+`GET /tasks/{id}` returns persisted `checks`, `artifacts`, and `result` (including the verified diff and PR URL when delivery succeeded). `GET /tasks/{id}/events?follow=true` keeps the SSE stream open with bounded DB polling; the default historical stream terminates after replay.
+
 ---
 
 ## 3. Detailed Request/Response Schemas

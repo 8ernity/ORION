@@ -1,15 +1,16 @@
 """Orchestration engine coordinating specialist nodes and task state machine (Deliverables P2-01, P2-06, P3-01..P3-05)."""
 
+import fnmatch
 import logging
+import re
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from orion_api.config import get_settings
-from orion_api.db.models import AuditEvent, Repository, Run, Task
+from orion_api.db.models import AuditEvent, Installation, Repository, Run, Task, TaskEvent
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus, WorkflowType
 from orion_contracts.policy import ActionProposal, RepoPolicySpec
-from orion_contracts.tasks import CheckEvidence, ExecutionPlan
+from orion_contracts.tasks import ExecutionPlan
 from orion_policy.broker import ToolBroker
 from orion_worker.github_broker import GitHubBroker
 from orion_worker.sandbox import SandboxAdapter
@@ -26,6 +27,31 @@ from orion_orchestrator.workflows.issue_to_pr import IssueToPRSpecialist
 from orion_orchestrator.workflows.pr_review import PRReviewSpecialist
 
 logger = logging.getLogger(__name__)
+
+_DIFF_HEADER_RE = re.compile(r"^diff --git a/(.*?) b/(.*?)$", re.MULTILINE)
+_REQUIRED_GITHUB_PERMISSIONS = ("contents", "pull_requests")
+
+
+def _path_is_prohibited(path: str, policy: RepoPolicySpec) -> bool:
+    """Returns True when a delivery path escapes the repository or is policy-prohibited."""
+    normalized = path.replace("\\", "/").lstrip("/")
+    if not normalized or normalized.startswith("..") or "/../" in normalized:
+        return True
+    return any(
+        fnmatch.fnmatch(normalized, pattern) for pattern in policy.prohibited_paths
+    )
+
+
+def extract_changed_paths(diff_output: str) -> list[str]:
+    """Extracts unique repository-relative paths from a staged git diff."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for match in _DIFF_HEADER_RE.finditer(diff_output or ""):
+        path = match.group(2).strip()
+        if path and path not in seen:
+            seen.add(path)
+            ordered.append(path)
+    return ordered
 
 
 class OrchestrationEngine:
@@ -77,13 +103,14 @@ class OrchestrationEngine:
         target_branch: str | None = None
 
         try:
-            # Checkout repository in sandbox
-            if repo_snapshot_path:
-                await self.sandbox.checkout(
-                    sandbox_id=sandbox_id,
-                    repo_snapshot_ref=repo_snapshot_path,
-                    sha=state.base_commit_sha,
-                )
+            # Checkout repository in sandbox. An empty snapshot still initializes a
+            # git baseline so the staged diff is authoritative and no-op runs are
+            # detectable.
+            await self.sandbox.checkout(
+                sandbox_id=sandbox_id,
+                repo_snapshot_ref=repo_snapshot_path,
+                sha=state.base_commit_sha,
+            )
 
             # Special path for PR Review: Read-only, no draft PR delivery
             if state.workflow_type == WorkflowType.PR_REVIEW:
@@ -146,7 +173,7 @@ class OrchestrationEngine:
                 sandbox=self.sandbox,
                 sandbox_id=sandbox_id,
                 db=db,
-                workspace_id=str(state.repo_id),
+                workspace_id=repo_row.workspace_id if repo_row else str(state.repo_id),
                 repo_id=str(state.repo_id),
                 run_id=str(state.run_id),
             )
@@ -177,62 +204,30 @@ class OrchestrationEngine:
                 state = await deps_specialist.execute(state, policy, db, sandbox_id, verifier)
 
             else:
-                # Default execution fallback
-                for cycle in range(plan.max_repair_cycles):
-                    state.repair_cycles = cycle + 1
-                    state.status = RunStatus.EXECUTING
-                    await self._update_run_status(state, db)
-
-                    action_id = uuid4()
-                    edit_proposal = ActionProposal(
-                        run_id=state.run_id,
-                        action_id=action_id,
-                        tool="sandbox.edit",
-                        arguments={"path": "src/patch.py", "content": "# verified fix\n"},
-                        target_repo_id=state.repo_id,
-                        target_paths=["src/patch.py"],
-                    )
-
-                    async def perform_default_edit() -> None:
-                        await self.sandbox.edit(sandbox_id, "src/patch.py", "# verified fix\n")
-
-                    decision, _ = await self.broker.execute_action(
-                        proposal=edit_proposal,
-                        policy=policy,
-                        db=db,
-                        executor_func=perform_default_edit,
-                    )
-                    state.tool_calls_count += 1
-                    if decision.status == ToolActionStatus.DENIED:
-                        state.status = RunStatus.BLOCKED
-                        state.error = f"Policy denied edit action: {decision.reason}"
-                        break
-
-                    state.status = RunStatus.VERIFYING
-                    await self._update_run_status(state, db)
-                    check_results: list[CheckEvidence] = []
-                    for check_name in plan.required_checks:
-                        # Resolve real verification command
-                        if state.untrusted_input.get("test_cmd"):
-                            cmd = state.untrusted_input["test_cmd"]
-                        elif check_name in ("pytest", "unit_test", "test"):
-                            cmd = ["pytest", "-v"]
-                        elif check_name in ("typecheck", "tsc", "mypy"):
-                            cmd = ["mypy", "."]
-                        elif check_name in ("lint", "ruff", "flake8"):
-                            cmd = ["ruff", "check", "."]
-                        elif check_name in ("build", "npm_build"):
-                            cmd = ["npm", "run", "build"]
-                        else:
-                            cmd = [check_name]
-                        evidence = await verifier.run_check(check_name=check_name, argv=cmd)
-                        check_results.append(evidence)
-                    state.executed_checks = check_results
-                    if check_results and all(c.status == CheckStatus.PASSED for c in check_results):
-                        break
+                # No synthetic patch fallback: an unsupported workflow must fail closed
+                # rather than committing a placeholder file to a customer repository.
+                state.status = RunStatus.BLOCKED
+                state.error = (
+                    f"UNSUPPORTED_WORKFLOW: No verified specialist is implemented for "
+                    f"{state.workflow_type.value}."
+                )
+                await self._finalize_run(state, db)
+                return state
 
             # Check if specialist terminated with blocked, failed, or cancelled
             if state.status in (RunStatus.BLOCKED, RunStatus.FAILED, RunStatus.CANCELLED):
+                await self._finalize_run(state, db)
+                return state
+
+            # 4b. Evidence gate: delivery is only permitted when genuine checks passed.
+            if not state.executed_checks or any(
+                check.status != CheckStatus.PASSED for check in state.executed_checks
+            ):
+                state.status = RunStatus.BLOCKED
+                state.error = (
+                    "UNVERIFIED_DELIVERY: Refusing to create a pull request without at "
+                    "least one genuine passing verification check."
+                )
                 await self._finalize_run(state, db)
                 return state
 
@@ -240,6 +235,41 @@ class OrchestrationEngine:
             state.status = RunStatus.REVIEWING
             await self._update_run_status(state, db)
             diff_output = await self.sandbox.diff(sandbox_id)
+
+            if not diff_output.strip():
+                state.status = RunStatus.BLOCKED
+                state.error = (
+                    "NO_GENUINE_CHANGES: The sandbox produced no staged changes to deliver."
+                )
+                await self._finalize_run(state, db)
+                return state
+
+            try:
+                changed_files, deleted_files = await self._collect_staged_changes(
+                    sandbox_id=sandbox_id,
+                    diff_output=diff_output,
+                    policy=policy,
+                )
+            except PermissionError as exc:
+                state.status = RunStatus.BLOCKED
+                state.error = str(exc)
+                await self._finalize_run(state, db)
+                return state
+            if not changed_files and not deleted_files:
+                state.status = RunStatus.BLOCKED
+                state.error = (
+                    "NO_GENUINE_CHANGES: No collectable files were modified or deleted in the sandbox."
+                )
+                await self._finalize_run(state, db)
+                return state
+            if len(changed_files) + len(deleted_files) > policy.max_changed_files:
+                state.status = RunStatus.BLOCKED
+                state.error = (
+                    f"CHANGE_BUDGET_EXCEEDED: {len(changed_files) + len(deleted_files)} files "
+                    f"exceed policy.max_changed_files={policy.max_changed_files}."
+                )
+                await self._finalize_run(state, db)
+                return state
 
             # 6. Deliverer Node
             state.status = RunStatus.DELIVERING
@@ -261,7 +291,9 @@ class OrchestrationEngine:
             )
 
             async def perform_pr_delivery() -> dict[str, Any]:
-                # 1. Immediately verify repo is still enabled in DB (Finding OR-07, OR-14)
+                # 1. Revalidate consent, installation status and permissions immediately
+                #    before any external GitHub write. Values cached earlier in the run
+                #    are never trusted (Finding OR-07, OR-14).
                 repo_check_stmt = select(Repository).where(Repository.id == str(state.repo_id))
                 repo_res = await db.execute(repo_check_stmt)
                 repo_entity = repo_res.scalar_one_or_none()
@@ -269,46 +301,50 @@ class OrchestrationEngine:
                     raise PermissionError(
                         f"EMERGENCY_DISABLED: Repository {state.repo_id} was disabled prior to external GitHub delivery."
                     )
+                if not repo_entity.enable_repair:
+                    raise PermissionError(
+                        "REPAIR_NOT_CONSENTED: Repository automation has repair disabled."
+                    )
+                if not repo_entity.enable_draft_pr:
+                    raise PermissionError(
+                        "DRAFT_PR_NOT_CONSENTED: Repository has not opted in to draft pull requests."
+                    )
+                if not policy.enabled:
+                    raise PermissionError("POLICY_DISABLED: Repository policy is disabled.")
 
-                await self.github.create_task_branch(repo_full_name, target_branch, state.base_commit_sha)
+                inst_stmt = select(Installation).where(
+                    Installation.id == repo_entity.installation_id
+                )
+                inst_res = await db.execute(inst_stmt)
+                installation = inst_res.scalar_one_or_none()
+                if not installation or not installation.active or installation.suspended_at:
+                    raise PermissionError(
+                        "INSTALLATION_INACTIVE: GitHub App installation is missing, suspended, or deleted."
+                    )
+                missing_permissions = [
+                    permission
+                    for permission in _REQUIRED_GITHUB_PERMISSIONS
+                    if str((installation.permissions_json or {}).get(permission, "")).lower()
+                    != "write"
+                ]
+                if missing_permissions:
+                    raise PermissionError(
+                        "INSUFFICIENT_GITHUB_PERMISSIONS: Delivery requires write access to "
+                        f"{', '.join(missing_permissions)}."
+                    )
 
-                # 2. Extract genuine changed source files from sandbox rather than ORION_PATCH.diff placeholder
-                changed_files = dict(state.untrusted_input.get("changed_files") or {})
-                if not changed_files and diff_output:
-                    import re
+                protected = {branch.lower() for branch in policy.protected_branches}
+                if (
+                    target_branch.lower() == repo_entity.default_branch.lower()
+                    or target_branch.lower() in protected
+                ):
+                    raise PermissionError(
+                        f"PROTECTED_BRANCH: Refusing to write to protected branch '{target_branch}'."
+                    )
 
-                    diff_paths = re.findall(r"^diff --git a/(.*?) b/", diff_output, re.MULTILINE)
-                    for path in diff_paths:
-                        try:
-                            content = await self.sandbox.collect_artifact(sandbox_id, path)
-                            changed_files[path] = content
-                        except Exception as exc:
-                            logger.warning("Could not collect modified artifact %s: %s", path, exc)
-
-                # Fallback to explicit patch_proposal in untrusted_input if any
-                if not changed_files and "patch_proposal" in state.untrusted_input:
-                    prop = state.untrusted_input["patch_proposal"]
-                    if prop.get("path") and prop.get("content"):
-                        changed_files[prop["path"]] = prop["content"]
-
-                # Fallback to dependency update advisory manifest in untrusted_input if any
-                if not changed_files and state.workflow_type == WorkflowType.DEPENDENCY_UPDATE:
-                    advisory = state.untrusted_input.get("advisory", {})
-                    pkg = advisory.get("package")
-                    ver = advisory.get("fixed_version")
-                    m_path = advisory.get("manifest_path", "requirements.txt")
-                    if pkg and ver:
-                        changed_files[m_path] = f"{pkg}=={ver}\n"
-
-                # In test/dev environment, fallback to test artifact
-                if not changed_files:
-                    settings = get_settings()
-                    if settings.app_env in ("test", "development"):
-                        changed_files["src/fix.py"] = "# test verified patch\n"
-                    else:
-                        raise RuntimeError(
-                            "NO_CHANGED_FILES: No genuine source files were modified to commit to GitHub."
-                        )
+                await self.github.create_task_branch(
+                    repo_full_name, target_branch, state.base_commit_sha
+                )
 
                 try:
                     await self.github.commit_and_push_changes(
@@ -316,6 +352,7 @@ class OrchestrationEngine:
                         branch_name=target_branch,
                         commit_message=f"[ORION] {plan.objective}",
                         changed_files=changed_files,
+                        deleted_files=deleted_files,
                     )
                 except Exception as exc:
                     logger.error("Commit and push via Git API failed: %s", exc)
@@ -324,19 +361,36 @@ class OrchestrationEngine:
                 pr_res = await self.github.create_draft_pr(
                     repo_full_name=repo_full_name,
                     title=pr_title,
-                    body=f"Autonomous fix generated with verified checks:\n\n```diff\n{diff_output}\n```",
+                    body=(
+                        "Autonomous fix generated with verified checks:\n\n"
+                        f"Checks: {', '.join(f'{c.name}={c.status.value}' for c in state.executed_checks)}\n\n"
+                        f"```diff\n{diff_output}\n```"
+                    ),
                     head_branch=target_branch,
+                    base_branch=repo_entity.default_branch,
                 )
                 if not pr_res:
                     raise RuntimeError("create_draft_pr returned empty response")
+                # Idempotency reconciliation: never create a duplicate PR.
+                if pr_res.get("draft") is not True:
+                    raise RuntimeError(
+                        "NON_DRAFT_PR_REJECTED: GitHub broker did not confirm a draft pull request."
+                    )
                 return pr_res
 
-            pr_decision, pr_result = await self.broker.execute_action(
-                proposal=pr_proposal,
-                policy=policy,
-                db=db,
-                executor_func=perform_pr_delivery,
-            )
+            try:
+                pr_decision, pr_result = await self.broker.execute_action(
+                    proposal=pr_proposal,
+                    policy=policy,
+                    db=db,
+                    executor_func=perform_pr_delivery,
+                )
+            except Exception as exc:  # noqa: BLE001 - delivery failures are run state
+                logger.error("Draft PR delivery failed: %s", exc)
+                state.status = RunStatus.FAILED
+                state.error = f"DELIVERY_FAILED: {type(exc).__name__}: {exc}"
+                await self._finalize_run(state, db)
+                return state
             state.tool_calls_count += 1
 
             if pr_decision.status == ToolActionStatus.NEEDS_APPROVAL:
@@ -356,6 +410,8 @@ class OrchestrationEngine:
                 await self._finalize_run(state, db)
                 return state
 
+            state.result = pr_result
+
             # 7. Finalizer Node
             state.status = RunStatus.SUCCEEDED
             await self._finalize_run(state, db)
@@ -370,19 +426,65 @@ class OrchestrationEngine:
                 )
             await self.sandbox.destroy(sandbox_id)
 
+    async def _collect_staged_changes(
+        self,
+        *,
+        sandbox_id: str,
+        diff_output: str,
+        policy: RepoPolicySpec,
+    ) -> tuple[dict[str, str], list[str]]:
+        """Collects modified/added file contents and deletions from a staged diff.
+
+        Only the sandbox's own staged diff is authoritative. Caller-supplied
+        ``changed_files`` and injected patches are deliberately ignored so a model
+        or webhook payload cannot smuggle content into an external commit.
+        """
+        changed_files: dict[str, str] = {}
+        deleted_files: list[str] = []
+        for path in extract_changed_paths(diff_output):
+            if _path_is_prohibited(path, policy):
+                raise PermissionError(
+                    f"PROHIBITED_DELIVERY_PATH: Refusing to deliver changes to '{path}'."
+                )
+            try:
+                changed_files[path] = await self.sandbox.collect_artifact(sandbox_id, path)
+            except FileNotFoundError:
+                # The file no longer exists in the sandbox: this is a genuine deletion.
+                deleted_files.append(path)
+        return changed_files, deleted_files
+
     async def _is_cancel_requested(self, task_id: UUID, db: AsyncSession) -> bool:
         stmt = select(Task.status).where(Task.id == str(task_id))
         res = await db.execute(stmt)
         current_status = res.scalar_one_or_none()
         return current_status == RunStatus.CANCELLED.value
 
+    async def _record_event(
+        self,
+        state: GraphState,
+        db: AsyncSession,
+        event_type: str,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        """Persists an immutable task event for the SSE timeline (no commit)."""
+        db.add(
+            TaskEvent(
+                task_id=str(state.task_id),
+                run_id=str(state.run_id),
+                event_type=event_type,
+                redacted_data_json=data or {},
+            )
+        )
+
     async def _update_run_status(self, state: GraphState, db: AsyncSession) -> None:
+        checks = [check.model_dump(mode="json") for check in state.executed_checks]
         run_stmt = select(Run).where(Run.id == str(state.run_id))
         res = await db.execute(run_stmt)
         run = res.scalar_one_or_none()
         if run:
             run.status = state.status.value
             run.cost_usd = state.estimated_cost_usd
+            run.checks_json = checks
             run.budget_json = {**(run.budget_json or {}), "tool_calls_used": state.tool_calls_count}
 
         task_stmt = select(Task).where(Task.id == str(state.task_id))
@@ -392,10 +494,17 @@ class OrchestrationEngine:
             task.status = state.status.value
             task.updated_at = datetime.utcnow()
 
+        await self._record_event(
+            state,
+            db,
+            "run.status",
+            {"status": state.status.value, "tool_calls": state.tool_calls_count},
+        )
         await db.commit()
 
     async def _finalize_run(self, state: GraphState, db: AsyncSession) -> None:
         now = datetime.utcnow()
+        checks = [check.model_dump(mode="json") for check in state.executed_checks]
         run_stmt = select(Run).where(Run.id == str(state.run_id))
         res = await db.execute(run_stmt)
         run = res.scalar_one_or_none()
@@ -403,6 +512,8 @@ class OrchestrationEngine:
             run.status = state.status.value
             run.finished_at = now
             run.cost_usd = state.estimated_cost_usd
+            run.checks_json = checks
+            run.result_json = state.result or {}
             run.budget_json = {**(run.budget_json or {}), "tool_calls_used": state.tool_calls_count}
 
         task_stmt = select(Task).where(Task.id == str(state.task_id))
@@ -436,4 +547,15 @@ class OrchestrationEngine:
             occurred_at=now,
         )
         db.add(audit)
+        await self._record_event(
+            state,
+            db,
+            "run.finalized",
+            {
+                "status": state.status.value,
+                "error": state.error,
+                "checks": checks,
+                "result": state.result or {},
+            },
+        )
         await db.commit()

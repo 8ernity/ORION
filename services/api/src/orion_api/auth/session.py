@@ -65,6 +65,18 @@ def generate_csrf_token(session_id: str, csrf_secret: str) -> str:
     return hmac.new(csrf_secret.encode("utf-8"), session_id.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def token_session_id(token: str | None, secret: str) -> str | None:
+    """Best-effort extraction of the server-side session ID from a signed token."""
+    if not token:
+        return None
+    try:
+        payload = verify_token(token, secret)
+    except HTTPException:
+        return None
+    sid = payload.get("sid")
+    return str(sid) if sid else None
+
+
 def verify_csrf_token(csrf_token: str | None, session_id: str, csrf_secret: str) -> bool:
     """Validates the CSRF token matches the expected hash for the session."""
     if not csrf_token:

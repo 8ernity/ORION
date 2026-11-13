@@ -1,10 +1,21 @@
 """Integration tests for autonomous orchestration engine, verification runner, and approval pauses (Deliverables P2-01, P2-05, P2-06)."""
 
+import sys
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from orion_api.db.models import Approval, AuditEvent, Installation, Repository, Run, Task, Workspace
+from orion_api.db.models import (
+    Approval,
+    AuditEvent,
+    Installation,
+    Repository,
+    Run,
+    Task,
+    TaskEvent,
+    Workspace,
+)
 from orion_contracts.models import ApprovalStatus, CheckStatus, RunStatus, WorkflowType
 from orion_contracts.policy import RepoPolicySpec
 from orion_orchestrator.engine import OrchestrationEngine
@@ -23,7 +34,13 @@ async def setup_kernel_env(test_session: AsyncSession) -> dict[str, Any]:
     ws = Workspace(id=str(uuid4()), name="Kernel Test Workspace")
     test_session.add(ws)
 
-    inst = Installation(id=str(uuid4()), workspace_id=ws.id, github_installation_id=121212, active=True)
+    inst = Installation(
+        id=str(uuid4()),
+        workspace_id=ws.id,
+        github_installation_id=121212,
+        active=True,
+        permissions_json={"contents": "write", "pull_requests": "write"},
+    )
     test_session.add(inst)
     await test_session.flush()
 
@@ -34,6 +51,8 @@ async def setup_kernel_env(test_session: AsyncSession) -> dict[str, Any]:
         github_repo_id=343434,
         full_name="kernel-org/kernel-repo",
         enabled=True,
+        enable_repair=True,
+        enable_draft_pr=True,
     )
     test_session.add(repo)
     await test_session.flush()
@@ -96,6 +115,10 @@ async def test_orchestration_engine_full_run_succeeds(
         workflow_type=WorkflowType.CI_REPAIR,
         status=RunStatus.QUEUED,
         base_commit_sha="0" * 40,
+        untrusted_input={
+            "test_cmd": [sys.executable, "-m", "pytest", "tests/test_calculator.py"],
+            "check_name": "pytest_calculator",
+        },
     )
     # Bind to seeded DB rows
     state.task_id = uuid4().__class__(setup_kernel_env["task_id"])
@@ -108,6 +131,7 @@ async def test_orchestration_engine_full_run_succeeds(
         state=state,
         policy=policy,
         db=test_session,
+        repo_snapshot_path=str(Path(__file__).parent.parent / "fixtures" / "py-broken-test"),
     )
 
     # 1. Final state is SUCCEEDED
@@ -126,6 +150,20 @@ async def test_orchestration_engine_full_run_succeeds(
     run = (await test_session.execute(run_stmt)).scalar_one()
     assert run.status == RunStatus.SUCCEEDED.value
     assert run.finished_at is not None
+    # Genuine verification evidence is persisted with the run, not fabricated by the UI.
+    assert run.checks_json
+    assert all(c["status"] == "passed" for c in run.checks_json)
+    assert run.result_json.get("draft") is True
+
+    event_stmt = (
+        select(TaskEvent)
+        .where(TaskEvent.run_id == setup_kernel_env["run_id"])
+        .order_by(TaskEvent.id)
+    )
+    events = (await test_session.execute(event_stmt)).scalars().all()
+    assert any(ev.event_type == "run.status" for ev in events)
+    assert events[-1].event_type == "run.finalized"
+    assert events[-1].redacted_data_json["status"] == RunStatus.SUCCEEDED.value
 
     # 3. Draft PR created in GitHub Broker
     prs = github.pull_requests.get("kernel-org/kernel-repo", [])
@@ -165,6 +203,10 @@ async def test_orchestration_engine_awaits_approval_when_required(
         workflow_type=WorkflowType.CI_REPAIR,
         status=RunStatus.QUEUED,
         base_commit_sha="0" * 40,
+        untrusted_input={
+            "test_cmd": [sys.executable, "-m", "pytest", "tests/test_calculator.py"],
+            "check_name": "pytest_calculator",
+        },
     )
 
     # Enable human approval gate for draft PR
@@ -174,6 +216,7 @@ async def test_orchestration_engine_awaits_approval_when_required(
         state=state,
         policy=policy,
         db=test_session,
+        repo_snapshot_path=str(Path(__file__).parent.parent / "fixtures" / "py-broken-test"),
     )
 
     assert final_state.status == RunStatus.AWAITING_APPROVAL

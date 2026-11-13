@@ -12,6 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from orion_orchestrator.gateway import ModelGateway
 from orion_orchestrator.state import GraphState
+from orion_orchestrator.workflows.common import (
+    discover_test_command,
+    replace_requirement,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +57,28 @@ class DependencyUpdateSpecialist:
             )
             return state
 
-        # 2. Propose manifest update via Policy Broker
+        # 2. Propose manifest update via Policy Broker. The existing manifest is
+        #    edited in place (only the targeted package line changes) rather than
+        #    overwritten with a single fabricated line.
         manifest_path = advisory.get("manifest_path", "requirements.txt")
-        new_manifest_content = f"{package_name}=={target_version}\n"
+        try:
+            existing_manifest = await self.sandbox.collect_artifact(sandbox_id, manifest_path)
+        except FileNotFoundError:
+            existing_manifest = ""
+        new_manifest_content = replace_requirement(
+            existing_manifest, package_name, target_version
+        )
+
+        test_cmd = await discover_test_command(
+            self.sandbox, sandbox_id, state.untrusted_input.get("test_cmd")
+        )
+        if not test_cmd:
+            state.status = RunStatus.BLOCKED
+            state.error = (
+                "CANNOT_VERIFY: No genuine regression test command could be discovered for "
+                "this repository. Refusing to deliver an unverified dependency bump."
+            )
+            return state
 
         action_id = uuid4()
         edit_proposal = ActionProposal(
@@ -85,11 +108,6 @@ class DependencyUpdateSpecialist:
 
         # 3. Verification: Ensure candidate dependency version passes regression test
         state.status = RunStatus.VERIFYING
-        test_cmd = state.untrusted_input.get("test_cmd") or [
-            "python",
-            "-c",
-            "print('deps verified'); exit(0)",
-        ]
         check_evidence = await verifier.run_check(check_name="dependency_compatibility", argv=test_cmd)
         state.executed_checks = [check_evidence]
 

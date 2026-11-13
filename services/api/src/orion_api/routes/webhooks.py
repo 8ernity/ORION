@@ -240,6 +240,7 @@ async def github_webhook_endpoint(
     source_id: str = ""
     head_sha: str = "0" * 40
     objective: str = ""
+    wf_run: dict[str, Any] = {}
 
     if x_github_event in ("workflow_run", "check_run") and action == "completed":
         wf_run = payload.get("workflow_run") or payload.get("check_run", {})
@@ -368,6 +369,21 @@ async def github_webhook_endpoint(
     task_id = str(uuid4())
     run_id = str(uuid4())
 
+    failure_context: dict[str, Any] = {}
+    if workflow_type == WorkflowType.CI_REPAIR:
+        failure_context = {
+            "workflow_run_id": wf_run.get("id"),
+            "workflow_name": wf_run.get("name"),
+            "head_sha": head_sha,
+            "head_branch": wf_run.get("head_branch"),
+            "html_url": wf_run.get("html_url"),
+            "conclusion": wf_run.get("conclusion"),
+            "event": wf_run.get("event"),
+            "run_attempt": wf_run.get("run_attempt"),
+            "repository_full_name": repo_full_name,
+            "github_delivery_id": x_github_delivery,
+        }
+
     new_task = Task(
         id=task_id,
         workspace_id=repo.workspace_id,
@@ -388,6 +404,10 @@ async def github_webhook_endpoint(
         status=RunStatus.PLANNING.value,
         base_commit_sha=head_sha,
         started_at=datetime.utcnow(),
+        github_run_id=failure_context.get("workflow_run_id"),
+        head_branch=failure_context.get("head_branch"),
+        workflow_name=failure_context.get("workflow_name"),
+        failure_context_json=failure_context,
     )
     db.add(new_run)
 
@@ -406,6 +426,7 @@ async def github_webhook_endpoint(
             "source_kind": source_kind,
             "source_id": source_id,
             "objective": objective,
+            "failure_context": failure_context,
         },
         status="PENDING",
     )

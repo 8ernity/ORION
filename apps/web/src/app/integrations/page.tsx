@@ -17,11 +17,16 @@ import {
   PowerOff,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
-import { ProviderInfo, RepositorySummary } from "../../types/contracts";
+import {
+  GitHubConnection,
+  GitHubInstallation,
+  ProviderInfo,
+  RepositoryAutomation,
+} from "../../types/contracts";
 
 export default function IntegrationsPage() {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [repos, setRepos] = useState<RepositorySummary[]>([]);
+  const [repos, setRepos] = useState<RepositoryAutomation[]>([]);
   const [loading, setLoading] = useState(true);
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
@@ -38,16 +43,17 @@ export default function IntegrationsPage() {
     login?: string;
     message: string;
   } | null>(null);
-  const [connections, setConnections] = useState<any[]>([]);
-  const [installations, setInstallations] = useState<any[]>([]);
+  const [connections, setConnections] = useState<GitHubConnection[]>([]);
+  const [installations, setInstallations] = useState<GitHubInstallation[]>([]);
   const [isConnectingGitHub, setIsConnectingGitHub] = useState(false);
+  const [syncingInstallation, setSyncingInstallation] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
       setLoading(true);
       const [provs, repoList, ghHealth, conns, installs] = await Promise.all([
         api.listProviders().catch(() => []),
-        api.listRepos().catch(() => []),
+        api.listAutomationRepositories().catch(() => []),
         api.getGithubHealth().catch((e) => ({
           status: "not_configured" as const,
           auth_type: "none",
@@ -92,14 +98,31 @@ export default function IntegrationsPage() {
 
   const handleToggleAutomation = async (
     repoId: string,
-    monitoring?: boolean,
-    draftPr?: boolean
+    updates: Partial<
+      Pick<
+        RepositoryAutomation,
+        "enable_monitoring" | "enable_diagnosis" | "enable_repair" | "enable_draft_pr"
+      >
+    >
   ) => {
     try {
-      await api.updateRepositoryAutomation(repoId, monitoring, draftPr);
+      await api.updateRepositoryAutomation(repoId, updates);
       await loadData();
     } catch (err: any) {
       setConfigMessage(`Update failed: ${err?.message}`);
+    }
+  };
+
+  const handleSyncInstallation = async (installationId: string) => {
+    try {
+      setSyncingInstallation(installationId);
+      await api.syncInstallationRepositories(installationId);
+      setConfigMessage("Installation repositories synchronized from GitHub.");
+      await loadData();
+    } catch (err: any) {
+      setConfigMessage(`Sync failed: ${err?.message}`);
+    } finally {
+      setSyncingInstallation(null);
     }
   };
 
@@ -464,16 +487,41 @@ export default function IntegrationsPage() {
                         <div className="text-xs font-medium text-[#F5F5F5]">
                           {inst.installation_owner || `Installation #${inst.github_installation_id}`} ({inst.account_type})
                         </div>
-                        <div className="flex items-center gap-1.5 mt-1">
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Metadata (read)</span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Contents (read/write)</span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Actions (read)</span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#A0A0A0]">Pull Requests (read/write)</span>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {Object.keys(inst.permissions || {}).length === 0 ? (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#949494]">
+                              No permissions reported
+                            </span>
+                          ) : (
+                            Object.entries(inst.permissions).map(([permission, level]) => (
+                              <span
+                                key={permission}
+                                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                  String(level).toLowerCase() === "write"
+                                    ? "bg-[#1E3524] text-[#4CAF74] border-[#2F5E3A]"
+                                    : "bg-[#262626] text-[#A0A0A0] border-[#383838]"
+                                }`}
+                              >
+                                {permission}: {String(level)}
+                              </span>
+                            ))
+                          )}
                         </div>
                       </div>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A]">
-                        Active Grant
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => handleSyncInstallation(inst.id)}
+                          disabled={syncingInstallation === inst.id}
+                          className="px-2 py-1 rounded text-[10px] font-mono bg-[#262626] text-[#C7C7C7] border border-[#383838] hover:bg-[#2D2D2D] transition disabled:opacity-50 flex items-center gap-1"
+                          title="Reconcile tracked repositories with this GitHub installation"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${syncingInstallation === inst.id ? "animate-spin" : ""}`} />
+                          Sync repos
+                        </button>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A]">
+                          Active Grant
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -513,9 +561,11 @@ export default function IntegrationsPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
-                          onClick={() => handleToggleAutomation(r.id, !r.enable_monitoring, r.enable_draft_pr)}
+                          onClick={() =>
+                            handleToggleAutomation(r.id, { enable_monitoring: !r.enable_monitoring })
+                          }
                           className={`px-2.5 py-1 rounded text-xs font-mono transition border ${
                             r.enable_monitoring
                               ? "bg-[#1E3524] text-[#4CAF74] border-[#2F5E3A]"
@@ -526,7 +576,35 @@ export default function IntegrationsPage() {
                         </button>
 
                         <button
-                          onClick={() => handleToggleAutomation(r.id, r.enable_monitoring, !r.enable_draft_pr)}
+                          onClick={() =>
+                            handleToggleAutomation(r.id, { enable_diagnosis: !r.enable_diagnosis })
+                          }
+                          className={`px-2.5 py-1 rounded text-xs font-mono transition border ${
+                            r.enable_diagnosis
+                              ? "bg-[#1E3524] text-[#4CAF74] border-[#2F5E3A]"
+                              : "bg-[#262626] text-[#737373] border-[#383838]"
+                          }`}
+                        >
+                          Diagnosis: {r.enable_diagnosis ? "ON" : "OFF"}
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            handleToggleAutomation(r.id, { enable_repair: !r.enable_repair })
+                          }
+                          className={`px-2.5 py-1 rounded text-xs font-mono transition border ${
+                            r.enable_repair
+                              ? "bg-[#1E3524] text-[#4CAF74] border-[#2F5E3A]"
+                              : "bg-[#262626] text-[#737373] border-[#383838]"
+                          }`}
+                        >
+                          Repair: {r.enable_repair ? "ON" : "OFF"}
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            handleToggleAutomation(r.id, { enable_draft_pr: !r.enable_draft_pr })
+                          }
                           className={`px-2.5 py-1 rounded text-xs font-mono transition border ${
                             r.enable_draft_pr
                               ? "bg-[#1E2E3D] text-[#58A6FF] border-[#264D73]"
@@ -535,6 +613,13 @@ export default function IntegrationsPage() {
                         >
                           Draft PRs: {r.enable_draft_pr ? "ON" : "OFF"}
                         </button>
+
+                        <a
+                          href={`/repositories?repo=${r.id}`}
+                          className="px-2.5 py-1 rounded text-xs font-mono bg-[#262626] text-[#C7C7C7] border border-[#383838] hover:bg-[#2D2D2D] transition"
+                        >
+                          Manage
+                        </a>
 
                         {r.enabled && (
                           <button

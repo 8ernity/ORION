@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from orion_api.auth.session import verify_csrf_token
+from orion_api.auth.session import token_session_id, verify_csrf_token
 from orion_api.config import get_settings
 from orion_api.db.session import init_db
 from orion_api.logging import configure_logging, request_id_ctx, trace_id_ctx
@@ -64,8 +64,9 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if session_token:
             settings = get_settings()
             csrf_token = request.headers.get("X-CSRF-Token")
+            csrf_session_id = token_session_id(session_token, settings.session_secret) or session_token
 
-            if not verify_csrf_token(csrf_token, session_token, settings.csrf_secret):
+            if not verify_csrf_token(csrf_token, csrf_session_id, settings.csrf_secret):
                 return JSONResponse(
                     status_code=403,
                     content={"detail": "CSRF token validation failed"},

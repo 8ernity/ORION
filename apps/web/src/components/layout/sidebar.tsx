@@ -23,6 +23,7 @@ import {
   Circle,
   Terminal,
   Globe,
+  Workflow,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
@@ -99,6 +100,8 @@ export function Sidebar() {
   const railItems = [
     { label: "Home", href: "/", icon: House },
     { label: "Workspaces", href: "/workspace", icon: FolderCode },
+    { label: "Repositories", href: "/repositories", icon: FolderGit2 },
+    { label: "CI Monitor", href: "/ci-monitor", icon: Workflow },
     { label: "Mission Control", href: "/mission-control", icon: Activity },
     { label: "Pull Requests", href: "/pull-requests", icon: GitPullRequest },
     { label: "Security", href: "/security", icon: ShieldCheck },

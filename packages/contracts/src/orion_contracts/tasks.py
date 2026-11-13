@@ -21,6 +21,17 @@ class CheckEvidence(BaseModel):
     reason: str | None = None
 
 
+class ArtifactEvidence(BaseModel):
+    """Immutable, hashed evidence artifact persisted for a run."""
+
+    id: str
+    kind: str
+    storage_key: str
+    sha256: str
+    redaction_level: str
+    created_at: datetime
+
+
 class PatchProposal(BaseModel):
     """Structured code patch proposed by a specialist agent."""
 
@@ -101,6 +112,7 @@ class TaskDetail(BaseModel):
     objective: str
     run: RunDetail | None = None
     checks: list[CheckEvidence] = Field(default_factory=list)
+    artifacts: list[ArtifactEvidence] = Field(default_factory=list)
     plan: ExecutionPlan | None = None
     result: dict[str, Any] | None = None
     created_at: datetime

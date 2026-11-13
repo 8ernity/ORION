@@ -91,7 +91,16 @@ class Repository(Base):
     is_private: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     enable_monitoring: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enable_diagnosis: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    enable_repair: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     enable_draft_pr: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    require_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    max_runtime_minutes: Mapped[int] = mapped_column(Integer, default=45, nullable=False)
+    max_cost_usd: Mapped[float] = mapped_column(Float, default=5.0, nullable=False)
+    max_repair_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    allowed_workflows_json: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    allowed_branches_json: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("installation_id", "github_repo_id", name="uq_installation_repo"),)
@@ -110,6 +119,38 @@ class GitHubAccountConnection(Base):
     code_verifier: Mapped[str | None] = mapped_column(String(255), nullable=True)
     connected_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AuthSession(Base):
+    """Server-side auth session enabling immediate revocation of signed tokens."""
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=False, index=True
+    )
+    method: Mapped[str] = mapped_column(String(50), default="oauth", nullable=False)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class OAuthState(Base):
+    """Single-use server-side OAuth state record binding state to PKCE verifier."""
+
+    __tablename__ = "oauth_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    state: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    code_verifier: Mapped[str] = mapped_column(String(255), nullable=False)
+    redirect_uri: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class RepoPolicy(Base):
@@ -178,6 +219,13 @@ class Run(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     budget_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    github_run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    head_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    workflow_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    failure_context_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    # Genuine verification evidence recorded from executed checks and delivery result.
+    checks_json: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
+    result_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
     __table_args__ = (UniqueConstraint("task_id", "attempt", name="uq_task_attempt"),)
 
@@ -334,6 +382,11 @@ class OutboxEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=False, index=True
     )
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False, index=True
+    )
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    locked_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 

@@ -3,6 +3,7 @@
 import logging
 from uuid import uuid4
 
+from orion_api.config import get_settings
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus
 from orion_contracts.policy import ActionProposal, RepoPolicySpec
 from orion_contracts.tasks import PatchProposal
@@ -13,6 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from orion_orchestrator.gateway import ModelGateway
 from orion_orchestrator.state import GraphState
+from orion_orchestrator.workflows.common import (
+    discover_test_command,
+    is_prohibited_patch_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,31 +73,58 @@ class IssueToPRSpecialist:
             return state
 
         # 2. Apply Acceptance Test & Minimal Fix
+        settings = get_settings()
         patch_info = state.untrusted_input.get("patch_proposal")
+        if patch_info is not None and settings.app_env != "test":
+            logger.warning("Ignoring injected patch_proposal outside test environment")
+            patch_info = None
+
         if not patch_info:
             try:
                 proposal_obj, telemetry = await self.gateway.complete_structured(
                     purpose=f"Implement fix for GitHub issue #{issue_number}: {issue_body[:200]}",
                     schema_cls=PatchProposal,
-                    trusted_instructions="You are an autonomous engineering agent. Generate the minimal code patch to resolve the issue.",
+                    trusted_instructions=(
+                        "You are an autonomous engineering agent. Generate the minimal code "
+                        "patch to resolve the issue. Never invent unrelated files, secrets, or "
+                        "CI workflow changes."
+                    ),
                     untrusted_context=[{"issue_body": issue_body, "issue_number": issue_number}],
                     run_id=str(state.run_id),
                 )
-                patch_path = proposal_obj.path or "src/feature.py"
-                patch_content = (
-                    proposal_obj.content
-                    or f'"""Implemented feature for issue #{issue_number}."""\n\ndef run() -> str:\n    return "verified"\n'
-                )
-                state.estimated_cost_usd += telemetry.get("estimated_cost_usd", 0.0)
             except Exception as exc:
-                logger.warning(
-                    "Model gateway structured call failed, falling back to deterministic template: %s", exc
-                )
-                patch_path = "src/feature.py"
-                patch_content = f'"""Implemented feature for issue #{issue_number}."""\n\ndef run() -> str:\n    return "verified"\n'
+                logger.warning("Model gateway structured call failed for issue-to-PR: %s", exc)
+                state.status = RunStatus.FAILED
+                state.error = f"MODEL_SYNTHESIS_ERROR: {exc}"
+                return state
+            patch_path = proposal_obj.path
+            patch_content = proposal_obj.content
+            state.estimated_cost_usd += telemetry.get("estimated_cost_usd", 0.0)
         else:
-            patch_path = patch_info.get("path", "src/feature.py")
-            patch_content = patch_info.get("content", "")
+            patch_path = str(patch_info.get("path", ""))
+            patch_content = str(patch_info.get("content", ""))
+
+        if not patch_path or not patch_content:
+            state.status = RunStatus.BLOCKED
+            state.error = "MODEL_SYNTHESIS_FAILED: No patch was produced for this issue."
+            return state
+        if is_prohibited_patch_path(patch_path):
+            state.status = RunStatus.BLOCKED
+            state.error = f"PROHIBITED_PATCH_PATH: Fix targeted '{patch_path}'."
+            return state
+
+        # A genuine check must exist before touching the repository: never commit a
+        # change that cannot be verified by a real command.
+        test_cmd = await discover_test_command(
+            self.sandbox, sandbox_id, state.untrusted_input.get("test_cmd")
+        )
+        if not test_cmd:
+            state.status = RunStatus.BLOCKED
+            state.error = (
+                "CANNOT_VERIFY: No genuine test command could be discovered for this "
+                "repository. Refusing to deliver an unverified issue fix."
+            )
+            return state
 
         action_id = uuid4()
         edit_proposal = ActionProposal(
@@ -120,16 +152,8 @@ class IssueToPRSpecialist:
             state.error = f"Policy denied edit action: {decision.reason}"
             return state
 
-        # 3. Verification: Run checks
+        # 3. Verification: Run the genuine repository check
         state.status = RunStatus.VERIFYING
-        test_cmd = state.untrusted_input.get("test_cmd")
-        if not test_cmd:
-            if patch_path.endswith(".py"):
-                test_cmd = ["python", "-m", "py_compile", patch_path]
-            elif patch_path.endswith((".ts", ".tsx", ".js")):
-                test_cmd = ["node", "--check", patch_path]
-            else:
-                test_cmd = ["python", "-c", "import sys; sys.exit(0)"]
         check_evidence = await verifier.run_check(check_name="acceptance_test", argv=test_cmd)
         state.executed_checks = [check_evidence]
 

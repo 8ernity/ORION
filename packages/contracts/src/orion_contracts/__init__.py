@@ -18,6 +18,7 @@ from orion_contracts.policy import (
     RepoPolicySpec,
 )
 from orion_contracts.tasks import (
+    ArtifactEvidence,
     CheckEvidence,
     ExecutionPlan,
     PatchProposal,
@@ -50,6 +51,7 @@ __all__ = [
     "RunDetail",
     "PatchProposal",
     "CheckEvidence",
+    "ArtifactEvidence",
     "ExecutionPlan",
     "TaskEvent",
     "WebhookDelivery",

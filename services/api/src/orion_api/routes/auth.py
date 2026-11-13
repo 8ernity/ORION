@@ -2,8 +2,9 @@
 
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from orion_api.auth.dependencies import get_current_user
+from orion_api.auth.server_sessions import create_auth_session, revoke_auth_session
 from orion_api.auth.session import generate_csrf_token, sign_token
 from orion_api.config import get_settings
 from orion_api.db.models import User, Workspace, WorkspaceMember
@@ -36,7 +37,6 @@ class DevLoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    token: str
     csrf_token: str
     user: CurrentUserResponse
 
@@ -117,8 +117,16 @@ async def dev_login(
         db.add(member)
         await db.commit()
 
-    token = sign_token({"user_id": user.id}, settings.session_secret)
-    csrf_token = generate_csrf_token(token, settings.csrf_secret)
+    auth_session = await create_auth_session(
+        db,
+        user_id=user.id,
+        method="dev",
+        user_agent=request.headers.get("user-agent"),
+        ip_address=request.client.host if request.client else None,
+    )
+    token = sign_token({"user_id": user.id, "sid": auth_session.id}, settings.session_secret)
+    csrf_token = generate_csrf_token(auth_session.id, settings.csrf_secret)
+    await db.commit()
 
     response.set_cookie(
         key="orion_session",
@@ -134,7 +142,6 @@ async def dev_login(
         secure=settings.session_cookie_secure,
         samesite="lax",
     )
-
     # Fetch memberships
     mem_stmt = (
         select(WorkspaceMember, Workspace)
@@ -152,7 +159,6 @@ async def dev_login(
     ]
 
     return LoginResponse(
-        token=token,
         csrf_token=csrf_token,
         user=CurrentUserResponse(
             id=user.id,
@@ -164,7 +170,18 @@ async def dev_login(
 
 
 @router.post("/logout", status_code=status.HTTP_200_OK)
-async def logout(response: Response) -> dict[str, str]:
-    """Clears the session cookie."""
+async def logout(
+    response: Response,
+    orion_session: str | None = Cookie(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Revokes the server-side session and clears cookies."""
+    settings = get_settings()
+    from orion_api.auth.session import token_session_id
+
+    session_id = token_session_id(orion_session, settings.session_secret)
+    if session_id:
+        await revoke_auth_session(db, session_id)
     response.delete_cookie(key="orion_session")
+    response.delete_cookie(key="orion_csrf")
     return {"status": "logged_out"}

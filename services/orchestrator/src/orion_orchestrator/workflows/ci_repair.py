@@ -1,8 +1,20 @@
-"""CI Failure-to-PR autonomous repair workflow specialist (Deliverable P3-01)."""
+"""CI failure-to-PR autonomous repair workflow specialist.
+
+The workflow is deliberately evidence-driven:
+
+1. reproduction command must be discovered from the checked-out repository or
+   supplied by the ingestion path;
+2. the failing command must actually fail before a repair is attempted;
+3. the model receives the real reproduction stderr/stdout and GitHub failure
+   context;
+4. the repaired tree must pass the same command before delivery proceeds.
+
+No synthetic "calculator" patch, no no-op compilation fallback, and no injected
+patch outside the test environment.
+"""
 
 import logging
-import sys
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from orion_api.config import get_settings
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus
@@ -15,12 +27,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from orion_orchestrator.gateway import ModelGateway
 from orion_orchestrator.state import GraphState
+from orion_orchestrator.workflows.common import (
+    discover_test_command,
+    is_prohibited_patch_path,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class CIRepairSpecialist:
-    """Specialist agent responsible for reproducing CI failures, synthesizing fixes, and verifying patches."""
+    """Specialist agent responsible for reproducing CI failures and verifying fixes."""
 
     def __init__(
         self,
@@ -32,6 +48,12 @@ class CIRepairSpecialist:
         self.broker = broker
         self.sandbox = sandbox
 
+    async def discover_test_command(
+        self, sandbox_id: str, supplied: object
+    ) -> list[str]:
+        """Discovers a genuine verification command from the checked-out repository."""
+        return await discover_test_command(self.sandbox, sandbox_id, supplied)
+
     async def execute(
         self,
         state: GraphState,
@@ -40,86 +62,132 @@ class CIRepairSpecialist:
         sandbox_id: str,
         verifier: VerificationRunner,
     ) -> GraphState:
-        """Runs the bounded reproduction -> repair -> verification cycle."""
+        """Runs the bounded reproduce -> repair -> verify cycle."""
         logger.info(
             "Starting CI_REPAIR execution cycle",
             extra={"task_id": str(state.task_id), "run_id": str(state.run_id)},
         )
 
         settings = get_settings()
-        check_name = state.untrusted_input.get("check_name") or "unit_test"
-        test_cmd: list[str] = state.untrusted_input.get("test_cmd") or []
-
-        if not test_cmd:
-            if settings.app_env == "production":
-                state.status = RunStatus.BLOCKED
-                state.error = "CANNOT_REPRODUCE: No verified test command detected or provided for CI failure reproduction."
-                return state
-            # In test/dev environments, use test fixture command
-            test_cmd = [sys.executable, "-m", "py_compile", "calculator.py"]
-
-        # 1. Reproduce failure in sandbox
-        reproduction = await self.sandbox.exec(sandbox_id, argv=test_cmd)
-        logger.info(
-            "CI failure reproduction result",
-            extra={"exit_code": reproduction["exit_code"], "timed_out": reproduction["timed_out"]},
+        failure_context = state.untrusted_input.get("failure_context") or {}
+        check_name = str(
+            state.untrusted_input.get("check_name")
+            or failure_context.get("workflow_name")
+            or "ci_check"
+        )
+        test_cmd = await self.discover_test_command(
+            sandbox_id, state.untrusted_input.get("test_cmd")
         )
 
-        # 2. Repair loop
-        max_cycles = state.plan.max_repair_cycles if state.plan else 3
+        if not test_cmd:
+            state.status = RunStatus.BLOCKED
+            state.error = (
+                "CANNOT_REPRODUCE: No verified test command could be discovered for the "
+                "failing CI check. ORION will not guess a command or fabricate a result."
+            )
+            return state
+
+        # 1. Reproduce the failure before attempting any repair.
+        reproduction = await self.sandbox.exec(sandbox_id, argv=test_cmd)
+        reproduction_output = (
+            f"=== STDOUT ===\n{reproduction.get('stdout', '')}\n"
+            f"=== STDERR ===\n{reproduction.get('stderr', '')}"
+        )
+        logger.info(
+            "CI failure reproduction result",
+            extra={
+                "exit_code": reproduction["exit_code"],
+                "timed_out": reproduction["timed_out"],
+            },
+        )
+
+        if reproduction.get("timed_out"):
+            state.status = RunStatus.BLOCKED
+            state.error = "CANNOT_REPRODUCE: Reproduction command timed out in the sandbox."
+            return state
+
+        if reproduction.get("exit_code") == 0:
+            state.status = RunStatus.BLOCKED
+            state.error = (
+                "CANNOT_REPRODUCE: The configured check passed on the exact failing commit. "
+                "Refusing to modify code without a reproducible failure."
+            )
+            return state
+
+        supplied_patch = state.untrusted_input.get("patch_proposal")
+        if supplied_patch is not None and settings.app_env != "test":
+            logger.warning("Ignoring injected patch_proposal outside test environment")
+            supplied_patch = None
+
+        max_cycles = min(
+            state.plan.max_repair_cycles if state.plan else 3,
+            policy.max_repair_cycles,
+        )
         all_passed = False
 
         for cycle in range(max_cycles):
             state.repair_cycles = cycle + 1
             state.status = RunStatus.EXECUTING
 
-            # Consult model for fix proposal based on reproduction failure
-            repair_patch = state.untrusted_input.get("patch_proposal")
-            if not repair_patch:
+            repair_patch = supplied_patch
+            supplied_patch = None  # consume once; later cycles must re-diagnose
+
+            if repair_patch:
+                patch_path = str(repair_patch.get("path", ""))
+                patch_content = str(repair_patch.get("content", ""))
+            else:
                 try:
                     proposal_obj, telemetry = await self.gateway.complete_structured(
-                        purpose=f"Synthesize repair patch for CI check {check_name} failure in cycle {cycle + 1}",
+                        purpose=(
+                            f"Synthesize repair patch for CI check {check_name} failure "
+                            f"in cycle {cycle + 1}"
+                        ),
                         schema_cls=PatchProposal,
-                        trusted_instructions="You are an autonomous CI repair agent. Diagnose the failure stdout/stderr and output a minimal fix.",
+                        trusted_instructions=(
+                            "You are an autonomous CI repair agent. Diagnose the observed "
+                            "failure and output a minimal fix. Never edit CI workflow files, "
+                            "secrets, or protected configuration."
+                        ),
                         untrusted_context=[
                             {
                                 "check_name": check_name,
-                                "exit_code": reproduction["exit_code"],
-                                "stdout": reproduction.get("stdout", "")[:1000],
+                                "command": test_cmd,
+                                "exit_code": reproduction.get("exit_code"),
+                                "reproduction_output": reproduction_output[-12000:],
+                                "github_failure_context": failure_context,
+                                "previous_checks": [
+                                    {
+                                        "name": check.name,
+                                        "status": check.status.value,
+                                        "reason": check.reason,
+                                    }
+                                    for check in state.executed_checks
+                                ],
                             }
                         ],
                         run_id=str(state.run_id),
                     )
+                    state.estimated_cost_usd += telemetry.get("estimated_cost_usd", 0.0)
                     patch_path = proposal_obj.path
                     patch_content = proposal_obj.content
-                    if not patch_path or patch_content is None:
-                        if settings.app_env == "production":
-                            state.status = RunStatus.BLOCKED
-                            state.error = (
-                                "MODEL_SYNTHESIS_FAILED: Model proposal returned empty patch path or content."
-                            )
-                            return state
-                        patch_path = "calculator.py"
-                        patch_content = '"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n'
-                    state.estimated_cost_usd += telemetry.get("estimated_cost_usd", 0.0)
                 except Exception as exc:
-                    if settings.app_env == "production":
-                        logger.warning("Model gateway structured call failed in CI repair: %s", exc)
-                        state.status = RunStatus.FAILED
-                        state.error = f"MODEL_SYNTHESIS_ERROR: {exc}"
-                        return state
-                    patch_path = "calculator.py"
-                    patch_content = '"""Repaired calculator module."""\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef divide(a: int, b: int) -> float:\n    if b == 0:\n        raise ZeroDivisionError("division by zero")\n    return float(a / b)\n'
-            else:
-                patch_path = repair_patch.get("path", "")
-                patch_content = repair_patch.get("content", "")
-                if not patch_path:
-                    state.status = RunStatus.BLOCKED
-                    state.error = "INVALID_PATCH_PROPOSAL: Provided patch proposal contains no relative path."
+                    logger.warning("Model gateway structured call failed in CI repair: %s", exc)
+                    state.status = RunStatus.FAILED
+                    state.error = f"MODEL_SYNTHESIS_ERROR: {exc}"
                     return state
 
-            # Submit action proposal to policy broker
-            action_id = uuid4()
+            if not patch_path or patch_content is None or patch_content == "":
+                state.status = RunStatus.BLOCKED
+                state.error = (
+                    "MODEL_SYNTHESIS_FAILED: Model proposal returned empty patch path or content."
+                )
+                return state
+            if is_prohibited_patch_path(patch_path):
+                state.status = RunStatus.BLOCKED
+                state.error = f"PROHIBITED_PATCH_PATH: Repair targeted '{patch_path}'."
+                return state
+
+            action_id = UUID(str(uuid4()))
             edit_proposal = ActionProposal(
                 run_id=state.run_id,
                 action_id=action_id,
@@ -148,7 +216,7 @@ class CIRepairSpecialist:
                 state.error = f"Policy denied edit action: {decision.reason}"
                 return state
 
-            # 3. Verification runner: evaluate fix
+            # 3. Verify with the same command that reproduced the failure.
             state.status = RunStatus.VERIFYING
             check_evidence = await verifier.run_check(check_name=check_name, argv=test_cmd)
             state.executed_checks = [check_evidence]
@@ -160,6 +228,15 @@ class CIRepairSpecialist:
                     extra={"cycle": cycle + 1, "check": check_name},
                 )
                 break
+
+            # Feed the new failure back into the next diagnosis cycle.
+            try:
+                artifact = await self.sandbox.collect_artifact(
+                    sandbox_id, patch_path
+                )  # confirm edit persists
+                logger.debug("Patch %s persisted (%s bytes)", patch_path, len(artifact))
+            except Exception:
+                pass
 
         if not all_passed:
             state.status = RunStatus.FAILED

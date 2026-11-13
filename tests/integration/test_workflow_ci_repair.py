@@ -25,7 +25,13 @@ async def setup_ci_env(test_session: AsyncSession) -> dict[str, Any]:
     ws = Workspace(id=str(uuid4()), name="CI Test Workspace")
     test_session.add(ws)
 
-    inst = Installation(id=str(uuid4()), workspace_id=ws.id, github_installation_id=55555, active=True)
+    inst = Installation(
+        id=str(uuid4()),
+        workspace_id=ws.id,
+        github_installation_id=55555,
+        active=True,
+        permissions_json={"contents": "write", "pull_requests": "write"},
+    )
     test_session.add(inst)
     await test_session.flush()
 
@@ -36,6 +42,8 @@ async def setup_ci_env(test_session: AsyncSession) -> dict[str, Any]:
         github_repo_id=99999,
         full_name="test-org/broken-calc",
         enabled=True,
+        enable_repair=True,
+        enable_draft_pr=True,
     )
     test_session.add(repo)
     await test_session.flush()
@@ -169,7 +177,7 @@ async def test_ci_repair_fails_when_patch_does_not_fix_check(
         github=github,
     )
 
-    policy = RepoPolicySpec(enabled=True, max_repair_cycles=2)
+    policy = RepoPolicySpec(enabled=True, max_repair_cycles=1)
 
     # Patch introduces another broken operation that fails divide test
     state = GraphState(

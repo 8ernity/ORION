@@ -76,6 +76,7 @@ class GitHubBroker(Protocol):
         branch_name: str,
         commit_message: str,
         changed_files: dict[str, str],
+        deleted_files: list[str] | None = None,
     ) -> str: ...
 
     async def create_draft_pr(
@@ -123,9 +124,15 @@ class GitHubBroker(Protocol):
 
     async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]: ...
 
+    async def get_workflow_run(self, repo_full_name: str, run_id: int) -> dict[str, Any] | None: ...
+
+    async def get_workflow_jobs(self, repo_full_name: str, run_id: int) -> list[dict[str, Any]]: ...
+
+    async def download_job_logs(self, repo_full_name: str, job_id: int) -> str: ...
+
 
 class RealGitHubBroker:
-    """Production GitHub REST API client using Personal Access Token (PAT) or GitHub App token."""
+    """Production GitHub REST API client using a short-lived installation token."""
 
     def __init__(
         self,
@@ -133,10 +140,12 @@ class RealGitHubBroker:
         app_id: str | int | None = None,
         private_key_pem: str | bytes | None = None,
         base_url: str = "https://api.github.com",
+        installation_id: int | None = None,
     ) -> None:
         self.auth_token = auth_token or os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN") or ""
         self.app_id = app_id or os.getenv("GITHUB_APP_ID")
         self.private_key_pem = private_key_pem or os.getenv("GITHUB_APP_PRIVATE_KEY")
+        self.installation_id = installation_id
         if not self.private_key_pem and os.getenv("GITHUB_PRIVATE_KEY_PATH"):
             key_path = os.getenv("GITHUB_PRIVATE_KEY_PATH")
             if key_path and os.path.exists(key_path):
@@ -147,6 +156,7 @@ class RealGitHubBroker:
                     logger.error("Failed to read GitHub App private key from %s: %s", key_path, exc)
         self.base_url = base_url.rstrip("/")
         self.posted_fingerprints: set[str] = set()
+        self._token_installation_id: int | None = None
 
     async def authenticate_as_installation(self, installation_id: int) -> str:
         """Exchanges App private key for an installation-scoped access token."""
@@ -159,14 +169,30 @@ class RealGitHubBroker:
             base_url=self.base_url,
         )
         self.auth_token = token
+        self._token_installation_id = int(installation_id)
         return token
 
     async def _ensure_token(self) -> None:
-        """Lazily obtains installation token if only App ID and private key are configured."""
-        if not self.auth_token and self.app_id and self.private_key_pem:
-            inst_id_env = os.getenv("GITHUB_INSTALLATION_ID")
-            if inst_id_env and inst_id_env.isdigit():
-                await self.authenticate_as_installation(int(inst_id_env))
+        """Lazily obtains an installation token; never silently uses a long-lived PAT in production."""
+        settings = get_settings()
+        if self.auth_token and settings.app_env == "production" and not self.installation_id:
+            raise PermissionError(
+                "INSTALLATION_TOKEN_REQUIRED: Production GitHub writes require a "
+                "short-lived installation token, not a long-lived PAT."
+            )
+        if not self.auth_token or self.installation_id:
+            installation_id = self.installation_id
+            if installation_id is None:
+                inst_id_env = os.getenv("GITHUB_INSTALLATION_ID")
+                if inst_id_env and str(inst_id_env).isdigit():
+                    installation_id = int(inst_id_env)
+            if installation_id is not None and self.app_id and self.private_key_pem:
+                if (
+                    self.auth_token
+                    and self._token_installation_id == int(installation_id)
+                ):
+                    return
+                await self.authenticate_as_installation(int(installation_id))
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -212,6 +238,7 @@ class RealGitHubBroker:
         branch_name: str,
         commit_message: str,
         changed_files: dict[str, str],
+        deleted_files: list[str] | None = None,
     ) -> str:
         """Creates Git blobs, tree, commit, and updates branch ref via GitHub Git Data API."""
         settings = get_settings()
@@ -221,6 +248,8 @@ class RealGitHubBroker:
             )
         if branch_name.lower() in ("main", "master", "release", "prod", "production"):
             raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
+        if not changed_files and not deleted_files:
+            raise ValueError("NO_CHANGED_FILES: Nothing to commit.")
 
         await self._ensure_token()
         headers = self._headers()
@@ -253,6 +282,17 @@ class RealGitHubBroker:
                         "mode": "100644",
                         "type": "blob",
                         "sha": blob_res.json()["sha"],
+                    }
+                )
+
+            # Deletions are represented by a null blob SHA in the Git Data API.
+            for file_path in deleted_files or []:
+                tree_items.append(
+                    {
+                        "path": file_path,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": None,
                     }
                 )
 
@@ -289,8 +329,9 @@ class RealGitHubBroker:
             )
             update_res.raise_for_status()
             logger.info(
-                "Committed and pushed %s files to %s on %s (sha: %s)",
+                "Committed and pushed %s changes (%s deleted) to %s on %s (sha: %s)",
                 len(changed_files),
+                len(deleted_files or []),
                 branch_name,
                 repo_full_name,
                 new_commit_sha,
@@ -488,6 +529,37 @@ class RealGitHubBroker:
                 return cast(list[dict[str, Any]], data.get("workflow_runs", []))
         return []
 
+    async def get_workflow_run(self, repo_full_name: str, run_id: int) -> dict[str, Any] | None:
+        """Fetches a single workflow run (status, conclusion, head SHA, attempt)."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/actions/runs/{run_id}"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code == 200:
+                return cast(dict[str, Any], res.json())
+        return None
+
+    async def get_workflow_jobs(self, repo_full_name: str, run_id: int) -> list[dict[str, Any]]:
+        """Lists jobs for a workflow run, including failed-step metadata."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/actions/runs/{run_id}/jobs"
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code == 200:
+                data = res.json()
+                return cast(list[dict[str, Any]], data.get("jobs", []))
+        return []
+
+    async def download_job_logs(self, repo_full_name: str, job_id: int) -> str:
+        """Downloads job logs (redirects to a short-lived signed URL)."""
+        await self._ensure_token()
+        url = f"{self.base_url}/repos/{repo_full_name}/actions/jobs/{job_id}/logs"
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            res = await client.get(url, headers=self._headers())
+            if res.status_code != 200:
+                return ""
+            return res.text[:300000]
+
 
 class MockGitHubBroker:
     """Mock GitHub Broker tracking branches and PRs for offline test verification."""
@@ -527,6 +599,15 @@ class MockGitHubBroker:
     async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
         return []
 
+    async def get_workflow_run(self, repo_full_name: str, run_id: int) -> dict[str, Any] | None:
+        return None
+
+    async def get_workflow_jobs(self, repo_full_name: str, run_id: int) -> list[dict[str, Any]]:
+        return []
+
+    async def download_job_logs(self, repo_full_name: str, job_id: int) -> str:
+        return ""
+
     async def create_task_branch(self, repo_full_name: str, branch_name: str, base_sha: str) -> str:
         settings = get_settings()
         if not settings.enable_github_write_actions:
@@ -551,6 +632,7 @@ class MockGitHubBroker:
         branch_name: str,
         commit_message: str,
         changed_files: dict[str, str],
+        deleted_files: list[str] | None = None,
     ) -> str:
         """Simulates committing and pushing changes in mock environment."""
         settings = get_settings()
@@ -560,6 +642,8 @@ class MockGitHubBroker:
             )
         if branch_name.lower() in ("main", "master", "release", "prod", "production"):
             raise PermissionError(f"Protected branch write prohibited: '{branch_name}'")
+        if not changed_files and not deleted_files:
+            raise ValueError("NO_CHANGED_FILES: Nothing to commit.")
 
         if repo_full_name not in self.branches:
             self.branches[repo_full_name] = set()
@@ -693,17 +777,30 @@ class MockGitHubBroker:
 
 
 def get_default_github_broker() -> GitHubBroker:
-    """Returns RealGitHubBroker if token or GitHub App credentials exist, else MockGitHubBroker in dev/test."""
+    """Returns a GitHub broker appropriate for the environment.
+
+    Production *requires* GitHub App credentials so every write can be scoped to a
+    short-lived installation token. The Mock broker is prohibited in production.
+    """
     settings = get_settings()
     has_app = bool(
         settings.github_app_id and (settings.github_app_private_key or settings.github_private_key_path)
     )
+    if settings.app_env == "production":
+        if not has_app:
+            raise RuntimeError(
+                "GITHUB_NOT_CONFIGURED: Production requires GitHub App credentials "
+                "(GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY). PAT-only and Mock brokers "
+                "are prohibited in production."
+            )
+        return RealGitHubBroker()
+
     if settings.github_token or has_app:
         return RealGitHubBroker()
 
-    if settings.app_env == "production":
-        raise RuntimeError(
-            "GITHUB_NOT_CONFIGURED: Production environment requires valid GitHub App credentials "
-            "(GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY) or GITHUB_TOKEN. Mock broker is prohibited in production."
-        )
     return MockGitHubBroker()
+
+
+def get_github_broker_for_installation(installation_id: int) -> RealGitHubBroker:
+    """Builds an installation-scoped broker for a specific GitHub App installation."""
+    return RealGitHubBroker(installation_id=int(installation_id))

@@ -19,6 +19,12 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     verify_workspace_access,
 )
+from orion_api.auth.server_sessions import (
+    consume_oauth_state,
+    create_auth_session,
+    create_oauth_state,
+    revoke_user_sessions,
+)
 from orion_api.auth.session import generate_csrf_token, sign_token
 from orion_api.config import get_settings
 from orion_api.db.models import (
@@ -75,19 +81,46 @@ class RepositoryConsentInfo(BaseModel):
     is_private: bool
     enabled: bool
     enable_monitoring: bool
+    enable_diagnosis: bool
+    enable_repair: bool
     enable_draft_pr: bool
+    require_approval: bool
+    model_name: str | None = None
+    max_runtime_minutes: int
+    max_cost_usd: float
+    max_repair_attempts: int
+    allowed_workflows: list[str] = Field(default_factory=list)
+    allowed_branches: list[str] = Field(default_factory=list)
     last_synced_at: datetime | None = None
 
 
 class EnrollRepositoryRequest(BaseModel):
     workspace_id: UUID
     enable_monitoring: bool = True
+    enable_diagnosis: bool = True
+    enable_repair: bool = True
     enable_draft_pr: bool = False
+    require_approval: bool = True
+    model_name: str | None = None
+    max_runtime_minutes: int = Field(default=45, ge=1, le=240)
+    max_cost_usd: float = Field(default=5.0, ge=0.0, le=100.0)
+    max_repair_attempts: int = Field(default=3, ge=1, le=10)
+    allowed_workflows: list[str] | None = None
+    allowed_branches: list[str] | None = None
 
 
 class UpdateAutomationRequest(BaseModel):
     enable_monitoring: bool | None = None
+    enable_diagnosis: bool | None = None
+    enable_repair: bool | None = None
     enable_draft_pr: bool | None = None
+    require_approval: bool | None = None
+    model_name: str | None = None
+    max_runtime_minutes: int | None = Field(default=None, ge=1, le=240)
+    max_cost_usd: float | None = Field(default=None, ge=0.0, le=100.0)
+    max_repair_attempts: int | None = Field(default=None, ge=1, le=10)
+    allowed_workflows: list[str] | None = None
+    allowed_branches: list[str] | None = None
 
 
 def _generate_code_challenge(verifier: str) -> str:
@@ -95,12 +128,59 @@ def _generate_code_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _allowed_redirect_uris() -> set[str]:
+    settings = get_settings()
+    return {
+        f"{settings.api_base_url.rstrip('/')}/api/v1/auth/github/callback",
+        f"{settings.api_base_url.rstrip('/')}/auth/github/callback",
+    }
+
+
+def _validate_redirect_uri(redirect_uri: str | None) -> str:
+    settings = get_settings()
+    default = f"{settings.api_base_url.rstrip('/')}/api/v1/auth/github/callback"
+    if not redirect_uri:
+        return default
+    if redirect_uri not in _allowed_redirect_uris():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OAUTH_REDIRECT_NOT_ALLOWED: redirect_uri is not on the configured allowlist.",
+        )
+    return redirect_uri
+
+
+def _repo_consent(r: Repository) -> RepositoryConsentInfo:
+    return RepositoryConsentInfo(
+        id=r.id,
+        installation_id=r.installation_id,
+        workspace_id=r.workspace_id,
+        github_repo_id=r.github_repo_id,
+        full_name=r.full_name,
+        default_branch=r.default_branch,
+        is_private=r.is_private,
+        enabled=r.enabled,
+        enable_monitoring=r.enable_monitoring,
+        enable_diagnosis=r.enable_diagnosis,
+        enable_repair=r.enable_repair,
+        enable_draft_pr=r.enable_draft_pr,
+        require_approval=r.require_approval,
+        model_name=r.model_name,
+        max_runtime_minutes=r.max_runtime_minutes,
+        max_cost_usd=r.max_cost_usd,
+        max_repair_attempts=r.max_repair_attempts,
+        allowed_workflows=r.allowed_workflows_json or [],
+        allowed_branches=r.allowed_branches_json or [],
+        last_synced_at=r.last_synced_at,
+    )
+
+
 @router.get("/api/v1/auth/github/start", response_model=GitHubOAuthStartResponse)
 async def github_oauth_start(
     response: Response,
     redirect_uri: str | None = None,
+    db: AsyncSession = Depends(get_db),
 ) -> GitHubOAuthStartResponse:
-    """Initiates GitHub OAuth flow with state parameter and PKCE code challenge."""
+    """Initiates GitHub OAuth flow with server-side state and PKCE code challenge."""
     settings = get_settings()
     client_id = settings.github_client_id or settings.github_oauth_client_id
 
@@ -108,7 +188,13 @@ async def github_oauth_start(
     code_verifier = secrets.token_urlsafe(64)
     code_challenge = _generate_code_challenge(code_verifier)
 
-    cb_url = redirect_uri or f"{settings.api_base_url.rstrip('/')}/api/v1/auth/github/callback"
+    cb_url = _validate_redirect_uri(redirect_uri)
+    await create_oauth_state(
+        db,
+        state=state,
+        code_verifier=code_verifier,
+        redirect_uri=cb_url,
+    )
 
     auth_url = (
         f"https://github.com/login/oauth/authorize"
@@ -169,6 +255,15 @@ async def github_oauth_callback(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="OAUTH_STATE_MISMATCH: Forged or expired OAuth state parameter.",
         )
+
+    # 2. Validate and consume server-side state (single use, expiring).
+    oauth_record = await consume_oauth_state(
+        db,
+        state=state,
+        cookie_verifier=code_verifier,
+        require_server_state=settings.app_env == "production",
+    )
+    code_verifier = oauth_record.code_verifier
 
     # Clear OAuth state cookie
     response.delete_cookie(key="orion_oauth_state")
@@ -286,9 +381,17 @@ async def github_oauth_callback(
 
     await db.commit()
 
-    # 5. Issue session cookie and CSRF token
-    token = sign_token({"user_id": user.id}, settings.session_secret)
-    csrf_token = generate_csrf_token(token, settings.csrf_secret)
+    # 5. Issue revocable server-side session cookie and CSRF token.
+    auth_session = await create_auth_session(
+        db,
+        user_id=user.id,
+        method="oauth",
+        user_agent=request.headers.get("user-agent") if request else None,
+        ip_address=request.client.host if request and request.client else None,
+    )
+    token = sign_token({"user_id": user.id, "sid": auth_session.id}, settings.session_secret)
+    csrf_token = generate_csrf_token(auth_session.id, settings.csrf_secret)
+    await db.commit()
 
     response.set_cookie(
         key="orion_session",
@@ -305,12 +408,13 @@ async def github_oauth_callback(
         samesite="lax",
     )
 
+    # Never return the session token in a JSON body: it is delivered only via
+    # the HttpOnly cookie to keep it out of browser history and logs.
     return {
         "status": "connected",
         "user_id": user.id,
         "github_user_id": github_user_id,
         "github_username": github_username,
-        "token": token,
         "csrf_token": csrf_token,
     }
 
@@ -344,10 +448,11 @@ async def list_github_connections(
 @router.post("/api/v1/github/connections/{connection_id}/disconnect", status_code=status.HTTP_200_OK)
 async def disconnect_github_connection(
     connection_id: UUID,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """Revokes and disconnects a linked GitHub account."""
+    """Revokes a linked GitHub account, purges its token, and revokes live sessions."""
     stmt = select(GitHubAccountConnection).where(
         GitHubAccountConnection.id == str(connection_id),
         GitHubAccountConnection.user_id == current_user.id,
@@ -360,6 +465,11 @@ async def disconnect_github_connection(
     conn.revoked_at = datetime.utcnow()
     conn.access_token_encrypted = ""  # Purge token
     await db.commit()
+
+    # A revoked provider identity must not leave usable ORION sessions behind.
+    await revoke_user_sessions(db, current_user.id)
+    response.delete_cookie(key="orion_session")
+    response.delete_cookie(key="orion_csrf")
 
     return {"status": "disconnected"}
 
@@ -396,6 +506,32 @@ async def list_github_installations(
 
 
 @router.get(
+    "/api/v1/automation/repositories",
+    response_model=list[RepositoryConsentInfo],
+)
+async def list_automation_repositories(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[RepositoryConsentInfo]:
+    """Lists repositories with their full automation consent configuration.
+
+    This is the read model for the Repository Automation operator screen; it never
+    exposes installation tokens or account credentials.
+    """
+    user_ws_ids = await get_user_workspace_ids(current_user.id, db)
+    if not user_ws_ids:
+        return []
+
+    stmt = (
+        select(Repository)
+        .where(Repository.workspace_id.in_(user_ws_ids))
+        .order_by(Repository.full_name)
+    )
+    result = await db.execute(stmt)
+    return [_repo_consent(r) for r in result.scalars().all()]
+
+
+@router.get(
     "/api/v1/github/installations/{installation_id}/repositories",
     response_model=list[RepositoryConsentInfo],
 )
@@ -418,22 +554,7 @@ async def list_installation_repositories(
     repos_res = await db.execute(repos_stmt)
     repos = repos_res.scalars().all()
 
-    return [
-        RepositoryConsentInfo(
-            id=r.id,
-            installation_id=r.installation_id,
-            workspace_id=r.workspace_id,
-            github_repo_id=r.github_repo_id,
-            full_name=r.full_name,
-            default_branch=r.default_branch,
-            is_private=r.is_private,
-            enabled=r.enabled,
-            enable_monitoring=r.enable_monitoring,
-            enable_draft_pr=r.enable_draft_pr,
-            last_synced_at=r.last_synced_at,
-        )
-        for r in repos
-    ]
+    return [_repo_consent(r) for r in repos]
 
 
 @router.post("/api/v1/repos/{repo_id}/enroll", response_model=RepositoryConsentInfo)
@@ -462,7 +583,18 @@ async def enroll_repository(
     # 2. Update consent settings
     repo.enabled = True
     repo.enable_monitoring = body.enable_monitoring
+    repo.enable_diagnosis = body.enable_diagnosis
+    repo.enable_repair = body.enable_repair
     repo.enable_draft_pr = body.enable_draft_pr
+    repo.require_approval = body.require_approval
+    repo.model_name = body.model_name
+    repo.max_runtime_minutes = body.max_runtime_minutes
+    repo.max_cost_usd = body.max_cost_usd
+    repo.max_repair_attempts = body.max_repair_attempts
+    if body.allowed_workflows is not None:
+        repo.allowed_workflows_json = body.allowed_workflows
+    if body.allowed_branches is not None:
+        repo.allowed_branches_json = body.allowed_branches
     repo.last_synced_at = datetime.utcnow()
 
     # 3. Record audit event
@@ -476,26 +608,19 @@ async def enroll_repository(
         metadata_json={
             "repo_full_name": repo.full_name,
             "enable_monitoring": body.enable_monitoring,
+            "enable_diagnosis": body.enable_diagnosis,
+            "enable_repair": body.enable_repair,
             "enable_draft_pr": body.enable_draft_pr,
+            "require_approval": body.require_approval,
+            "allowed_workflows": body.allowed_workflows,
+            "allowed_branches": body.allowed_branches,
         },
     )
     db.add(audit)
     await db.commit()
     await db.refresh(repo)
 
-    return RepositoryConsentInfo(
-        id=repo.id,
-        installation_id=repo.installation_id,
-        workspace_id=repo.workspace_id,
-        github_repo_id=repo.github_repo_id,
-        full_name=repo.full_name,
-        default_branch=repo.default_branch,
-        is_private=repo.is_private,
-        enabled=repo.enabled,
-        enable_monitoring=repo.enable_monitoring,
-        enable_draft_pr=repo.enable_draft_pr,
-        last_synced_at=repo.last_synced_at,
-    )
+    return _repo_consent(repo)
 
 
 @router.patch("/api/v1/repos/{repo_id}/automation", response_model=RepositoryConsentInfo)
@@ -516,8 +641,26 @@ async def update_repository_automation(
 
     if body.enable_monitoring is not None:
         repo.enable_monitoring = body.enable_monitoring
+    if body.enable_diagnosis is not None:
+        repo.enable_diagnosis = body.enable_diagnosis
+    if body.enable_repair is not None:
+        repo.enable_repair = body.enable_repair
     if body.enable_draft_pr is not None:
         repo.enable_draft_pr = body.enable_draft_pr
+    if body.require_approval is not None:
+        repo.require_approval = body.require_approval
+    if body.model_name is not None:
+        repo.model_name = body.model_name
+    if body.max_runtime_minutes is not None:
+        repo.max_runtime_minutes = body.max_runtime_minutes
+    if body.max_cost_usd is not None:
+        repo.max_cost_usd = body.max_cost_usd
+    if body.max_repair_attempts is not None:
+        repo.max_repair_attempts = body.max_repair_attempts
+    if body.allowed_workflows is not None:
+        repo.allowed_workflows_json = body.allowed_workflows
+    if body.allowed_branches is not None:
+        repo.allowed_branches_json = body.allowed_branches
 
     audit = AuditEvent(
         workspace_id=repo.workspace_id,
@@ -529,23 +672,177 @@ async def update_repository_automation(
         metadata_json={
             "repo_full_name": repo.full_name,
             "enable_monitoring": repo.enable_monitoring,
+            "enable_diagnosis": repo.enable_diagnosis,
+            "enable_repair": repo.enable_repair,
             "enable_draft_pr": repo.enable_draft_pr,
+            "require_approval": repo.require_approval,
+            "model_name": repo.model_name,
+            "max_runtime_minutes": repo.max_runtime_minutes,
+            "max_cost_usd": repo.max_cost_usd,
+            "max_repair_attempts": repo.max_repair_attempts,
+            "allowed_workflows": repo.allowed_workflows_json,
+            "allowed_branches": repo.allowed_branches_json,
         },
     )
     db.add(audit)
     await db.commit()
     await db.refresh(repo)
 
-    return RepositoryConsentInfo(
-        id=repo.id,
-        installation_id=repo.installation_id,
-        workspace_id=repo.workspace_id,
-        github_repo_id=repo.github_repo_id,
-        full_name=repo.full_name,
-        default_branch=repo.default_branch,
-        is_private=repo.is_private,
-        enabled=repo.enabled,
-        enable_monitoring=repo.enable_monitoring,
-        enable_draft_pr=repo.enable_draft_pr,
-        last_synced_at=repo.last_synced_at,
+    return _repo_consent(repo)
+
+
+class BindInstallationRequest(BaseModel):
+    workspace_id: UUID
+    installation_owner: str | None = None
+    account_type: str = "Organization"
+
+
+@router.post("/api/v1/github/installations/{github_installation_id}/bind")
+async def bind_installation(
+    github_installation_id: int,
+    body: BindInstallationRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Binds a GitHub App installation to a workspace after the App setup redirect."""
+    await verify_workspace_access(str(body.workspace_id), current_user, db, min_role=UserRole.ADMIN)
+
+    stmt = select(Installation).where(
+        Installation.github_installation_id == github_installation_id
     )
+    result = await db.execute(stmt)
+    inst = result.scalar_one_or_none()
+    if inst and inst.workspace_id != str(body.workspace_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Installation is already bound to another workspace",
+        )
+    if not inst:
+        inst = Installation(
+            id=str(uuid4()),
+            workspace_id=str(body.workspace_id),
+            github_installation_id=github_installation_id,
+            installation_owner=body.installation_owner,
+            account_type=body.account_type,
+            target_type=body.account_type,
+            active=True,
+        )
+        db.add(inst)
+    else:
+        inst.active = True
+        inst.suspended_at = None
+        if body.installation_owner:
+            inst.installation_owner = body.installation_owner
+
+    await db.commit()
+    return {"status": "bound", "installation_id": inst.id}
+
+
+@router.post(
+    "/api/v1/github/installations/{installation_id}/sync",
+    response_model=list[RepositoryConsentInfo],
+)
+async def sync_installation_repositories(
+    installation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[RepositoryConsentInfo]:
+    """Reconciles tracked repositories with GitHub's installation repository list.
+
+    Uses a short-lived installation token; no long-lived PAT is accepted for this
+    operation. Repositories that disappear from the installation are disabled,
+    never silently deleted.
+    """
+    stmt = select(Installation).where(Installation.id == str(installation_id))
+    result = await db.execute(stmt)
+    inst = result.scalar_one_or_none()
+    if not inst:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Installation not found")
+
+    await verify_workspace_access(inst.workspace_id, current_user, db, min_role=UserRole.ADMIN)
+
+    if not inst.active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Installation is suspended or deleted; repository sync is disabled",
+        )
+
+    settings = get_settings()
+    if settings.app_env == "production":
+        permissions = inst.permissions_json or {}
+        required = {"contents": "write", "pull_requests": "write"}
+        if not all(permissions.get(k) == v for k, v in required.items()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "INSTALLATION_PERMISSIONS_INSUFFICIENT: The GitHub App installation "
+                    "requires contents:write and pull_requests:write for autonomous repair."
+                ),
+            )
+
+    from orion_worker.github_broker import RealGitHubBroker
+
+    broker = RealGitHubBroker()
+    try:
+        await broker.authenticate_as_installation(inst.github_installation_id)
+        remote_repos = await broker.list_repositories()
+    except Exception as exc:  # pragma: no cover - network failure path
+        logger.warning("GitHub installation repository sync failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="GITHUB_SYNC_FAILED: Could not list repositories for this installation.",
+        ) from exc
+
+    existing_stmt = select(Repository).where(Repository.installation_id == inst.id)
+    existing_res = await db.execute(existing_stmt)
+    existing = {r.github_repo_id: r for r in existing_res.scalars().all()}
+
+    seen: set[int] = set()
+    for remote in remote_repos:
+        github_repo_id = remote.get("id")
+        full_name = remote.get("full_name")
+        if not github_repo_id or not full_name:
+            continue
+        seen.add(int(github_repo_id))
+        repo = existing.get(int(github_repo_id))
+        if repo is None:
+            repo = Repository(
+                id=str(uuid4()),
+                workspace_id=inst.workspace_id,
+                installation_id=inst.id,
+                github_repo_id=int(github_repo_id),
+                full_name=str(full_name),
+                default_branch=str(remote.get("default_branch") or "main"),
+                is_private=bool(remote.get("private", False)),
+                enabled=False,
+            )
+            db.add(repo)
+        else:
+            repo.full_name = str(full_name)
+            repo.default_branch = str(remote.get("default_branch") or repo.default_branch)
+            repo.is_private = bool(remote.get("private", repo.is_private))
+        repo.last_synced_at = datetime.utcnow()
+
+    for github_repo_id, repo in existing.items():
+        if github_repo_id not in seen:
+            repo.enabled = False
+
+    db.add(
+        AuditEvent(
+            workspace_id=inst.workspace_id,
+            repo_id="",
+            actor_type="user",
+            actor_id=current_user.id,
+            action="github.repositories_synced",
+            decision="allowed",
+            metadata_json={
+                "installation_id": inst.id,
+                "repository_count": len(seen),
+            },
+        )
+    )
+    await db.commit()
+
+    repos_stmt = select(Repository).where(Repository.installation_id == inst.id)
+    repos_res = await db.execute(repos_stmt)
+    return [_repo_consent(r) for r in repos_res.scalars().all()]

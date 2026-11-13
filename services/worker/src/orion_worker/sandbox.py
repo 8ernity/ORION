@@ -30,6 +30,11 @@ class SandboxExecutionError(Exception):
 class SandboxAdapter(Protocol):
     """Interface for isolated code execution sandboxes."""
 
+    base_dir: Path
+    active_sandboxes: dict[str, Path]
+
+    def _resolve_safe_path(self, sandbox_id: str, rel_path: str) -> Path: ...
+
     async def create(self, run_id: str, image_digest: str, limits: dict[str, Any]) -> str: ...
     async def checkout(self, sandbox_id: str, repo_snapshot_ref: str, sha: str) -> None: ...
     async def exec(
@@ -80,8 +85,10 @@ class LocalIsolatedSandboxAdapter:
     async def checkout(self, sandbox_id: str, repo_snapshot_ref: str, sha: str) -> None:
         """Sets up repository snapshot and pins commit SHA in sandbox."""
         root = self.active_sandboxes[sandbox_id]
-        source_path = Path(repo_snapshot_ref)
-        if source_path.exists() and source_path.is_dir():
+        # An empty reference means "start from an empty tree" (e.g. unit tests).
+        # Never interpret it as the process working directory.
+        source_path = Path(repo_snapshot_ref) if repo_snapshot_ref else None
+        if source_path is not None and source_path.exists() and source_path.is_dir():
             # Copy source snapshot into sandbox
             for item in source_path.iterdir():
                 if item.name == ".git":
@@ -135,6 +142,10 @@ class LocalIsolatedSandboxAdapter:
         if not settings.enable_sandbox_execution and settings.app_env == "production":
             raise PermissionError(
                 "SANDBOX_EXECUTION_DISABLED: Execution in host sandbox is disabled in production without container runtime."
+            )
+        if settings.app_env == "production":
+            raise PermissionError(
+                "HOST_SANDBOX_PROHIBITED: Untrusted repository code must never execute on the host in production."
             )
 
         if not argv or not argv[0]:
@@ -214,11 +225,23 @@ class LocalIsolatedSandboxAdapter:
         safe_path.write_text(content, encoding="utf-8")
 
     async def diff(self, sandbox_id: str) -> str:
-        """Calculates git diff of sandbox modifications."""
+        """Calculates git diff of sandbox modifications, including new files."""
         root = self.active_sandboxes[sandbox_id]
+        # Stage everything so newly created files are represented in the diff.
+        add_proc = await asyncio.create_subprocess_exec(
+            "git",
+            "add",
+            "-A",
+            cwd=str(root),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await add_proc.communicate()
         proc = await asyncio.create_subprocess_exec(
             "git",
             "diff",
+            "--cached",
+            "--no-color",
             cwd=str(root),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -267,15 +290,16 @@ class DockerIsolatedSandboxAdapter:
 
     async def create(self, run_id: str, image_digest: str, limits: dict[str, Any]) -> str:
         settings = get_settings()
-        if not settings.enable_sandbox_execution and settings.app_env == "production":
+        if not settings.enable_sandbox_execution:
             raise PermissionError(
-                "SANDBOX_EXECUTION_DISABLED: Ephemeral sandbox execution is disabled by policy in production."
+                "SANDBOX_EXECUTION_DISABLED: Ephemeral sandbox execution is disabled by policy."
             )
 
         docker_exe = shutil.which("docker")
-        if not docker_exe and settings.app_env == "production":
+        if not docker_exe:
             raise SandboxExecutionError(
-                "SANDBOX_RUNNER_UNAVAILABLE: Docker daemon or container runtime is unavailable in production."
+                "SANDBOX_RUNNER_UNAVAILABLE: Docker daemon or container runtime is unavailable; "
+                "refusing to fall back to host execution."
             )
 
         sandbox_id = f"sbx-docker-{run_id}"
@@ -298,66 +322,76 @@ class DockerIsolatedSandboxAdapter:
     ) -> dict[str, Any]:
         settings = get_settings()
         docker_exe = shutil.which("docker")
+        if not docker_exe:
+            raise SandboxExecutionError(
+                "SANDBOX_RUNNER_UNAVAILABLE: Docker runtime disappeared; refusing host fallback."
+            )
+        if sandbox_id not in self.active_sandboxes:
+            raise KeyError(f"Sandbox {sandbox_id} does not exist")
 
-        # If Docker runtime is available and enabled, execute inside container
-        if docker_exe and settings.sandbox_adapter == "docker":
-            work_dir = self.active_sandboxes[sandbox_id]
-            limits = self.sandbox_limits.get(sandbox_id, {})
-            max_timeout = limits.get("timeout_s", 120)
-            effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
-            image = self.sandbox_images.get(sandbox_id) or settings.sandbox_image_digest
+        work_dir = self.active_sandboxes[sandbox_id]
+        limits = self.sandbox_limits.get(sandbox_id, {})
+        max_timeout = limits.get("timeout_s", 120)
+        effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
+        image = self.sandbox_images.get(sandbox_id) or settings.sandbox_image_digest
+        container_cwd = "/workspace" if not cwd else "/workspace/" + cwd.replace("\\", "/").strip("/")
 
-            docker_argv = [
-                docker_exe,
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--security-opt=no-new-privileges:true",
-                "--cap-drop=ALL",
-                "--pids-limit",
-                "100",
-                "--memory",
-                "1024m",
-                "--cpus",
-                "1.5",
-                "-v",
-                f"{work_dir}:/workspace:rw",
-                "-w",
-                "/workspace",
-                "--user",
-                "1000:1000",
-                image,
-                *argv,
-            ]
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *docker_argv,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    proc.communicate(), timeout=effective_timeout
-                )
-                return {
-                    "exit_code": proc.returncode or 0,
-                    "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
-                    "stderr": _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000]),
-                    "timed_out": False,
-                }
-            except TimeoutError:
-                return {
-                    "exit_code": -1,
-                    "stdout": "",
-                    "stderr": f"Docker container timed out after {effective_timeout}s",
-                    "timed_out": True,
-                }
-            except Exception as exc:
-                if settings.app_env == "production":
-                    raise SandboxExecutionError(f"Container execution failed: {exc}") from exc
-
-        # Fallback to local isolated sandbox in non-production environments
-        return await self._local_fallback.exec(sandbox_id, argv, cwd, timeout_s)
+        docker_argv = [
+            docker_exe,
+            "run",
+            "--rm",
+            "--init",
+            "--network",
+            "none",
+            "--security-opt=no-new-privileges:true",
+            "--cap-drop=ALL",
+            "--pids-limit",
+            "128",
+            "--memory",
+            "1024m",
+            "--memory-swap",
+            "1024m",
+            "--cpus",
+            "1.5",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=64m",
+            "-v",
+            f"{work_dir}:/workspace:rw",
+            "-w",
+            container_cwd,
+            "--user",
+            "1000:1000",
+            image,
+            *argv,
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *docker_argv,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(), timeout=effective_timeout
+            )
+            return {
+                "exit_code": proc.returncode or 0,
+                "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
+                "stderr": _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000]),
+                "timed_out": False,
+            }
+        except TimeoutError:
+            if proc:
+                with contextlib.suppress(Exception):
+                    proc.kill()
+            return {
+                "exit_code": -1,
+                "stdout": "",
+                "stderr": f"Docker container timed out after {effective_timeout}s",
+                "timed_out": True,
+            }
+        except Exception as exc:
+            raise SandboxExecutionError(f"Container execution failed: {exc}") from exc
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
         await self._local_fallback.edit(sandbox_id, rel_path, content)
@@ -376,8 +410,18 @@ class DockerIsolatedSandboxAdapter:
 
 
 def get_default_sandbox_adapter() -> SandboxAdapter:
-    """Returns the configured sandbox adapter based on settings."""
+    """Returns the configured sandbox adapter, failing closed in production.
+
+    Production refuses to return the host-local adapter. Untrusted repository code
+    must run inside the hardened container adapter or not at all.
+    """
     settings = get_settings()
     if settings.sandbox_adapter == "docker":
         return DockerIsolatedSandboxAdapter()
+
+    if settings.app_env == "production":
+        raise RuntimeError(
+            "SANDBOX_RUNTIME_REQUIRED: Production requires SANDBOX_ADAPTER=docker and "
+            "ENABLE_SANDBOX_EXECUTION=true. Host execution of untrusted code is prohibited."
+        )
     return LocalIsolatedSandboxAdapter()

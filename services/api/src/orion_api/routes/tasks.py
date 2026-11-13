@@ -1,8 +1,10 @@
 """Task endpoints for listing, details, cancellation, and event streaming."""
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator
 from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -12,10 +14,12 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     verify_workspace_access,
 )
-from orion_api.db.models import Repository, Run, Task, TaskEvent, User, WorkspaceMember
+from orion_api.db.models import Artifact, Repository, Run, Task, TaskEvent, User, WorkspaceMember
 from orion_api.db.session import get_db
 from orion_contracts.models import RunStatus, UserRole, WorkflowType
 from orion_contracts.tasks import (
+    ArtifactEvidence,
+    CheckEvidence,
     RunDetail,
     TaskCreateRequest,
     TaskDetail,
@@ -189,6 +193,9 @@ async def get_task_detail(
     run = run_res.scalar_one_or_none()
 
     run_detail = None
+    checks: list[CheckEvidence] = []
+    artifacts: list[ArtifactEvidence] = []
+    delivery_result: dict[str, Any] | None = None
     if run:
         run_detail = RunDetail(
             run_id=UUID(run.id),
@@ -199,6 +206,31 @@ async def get_task_detail(
             started_at=run.started_at,
             finished_at=run.finished_at,
         )
+        for raw in run.checks_json or []:
+            try:
+                checks.append(CheckEvidence.model_validate(raw))
+            except Exception:  # noqa: BLE001 - tolerate legacy/malformed evidence rows
+                continue
+        delivery_result = run.result_json or None
+
+        artifact_stmt = (
+            select(Artifact)
+            .where(Artifact.run_id == run.id)
+            .order_by(desc(Artifact.created_at))
+            .limit(200)
+        )
+        artifact_res = await db.execute(artifact_stmt)
+        artifacts = [
+            ArtifactEvidence(
+                id=a.id,
+                kind=a.kind,
+                storage_key=a.storage_key,
+                sha256=a.sha256,
+                redaction_level=a.redaction_level,
+                created_at=a.created_at,
+            )
+            for a in artifact_res.scalars().all()
+        ]
 
     return TaskDetail(
         task_id=UUID(task.id),
@@ -208,7 +240,9 @@ async def get_task_detail(
         status=RunStatus(task.status),
         objective=task.objective,
         run=run_detail,
-        checks=[],
+        checks=checks,
+        artifacts=artifacts,
+        result=delivery_result,
         created_at=task.created_at,
         updated_at=task.updated_at,
     )
@@ -252,6 +286,7 @@ async def cancel_task(
 @router.get("/{task_id}/events")
 async def stream_task_events(
     task_id: UUID,
+    follow: bool = Query(False, description="Poll for new events until the task reaches a terminal state"),
     last_event_id: int | None = Header(None, alias="Last-Event-ID"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -267,27 +302,64 @@ async def stream_task_events(
     await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.VIEWER)
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        # Initial query for historical events
         cursor = last_event_id or 0
-        stmt = (
-            select(TaskEvent)
-            .where(TaskEvent.task_id == str(task_id), TaskEvent.id > cursor)
-            .order_by(TaskEvent.id)
-        )
-        result = await db.execute(stmt)
-        events = result.scalars().all()
+        # Bound live-follow streams so a disconnected client cannot pin a worker.
+        deadline = asyncio.get_running_loop().time() + 600
 
-        for ev in events:
-            payload = {
-                "id": ev.id,
-                "task_id": ev.task_id,
-                "event_type": ev.event_type,
-                "data": ev.redacted_data_json,
-                "created_at": ev.created_at.isoformat(),
-            }
-            yield f"id: {ev.id}\nevent: {ev.event_type}\ndata: {json.dumps(payload)}\n\n"
+        while True:
+            stmt = (
+                select(TaskEvent)
+                .where(TaskEvent.task_id == str(task_id), TaskEvent.id > cursor)
+                .order_by(TaskEvent.id)
+            )
+            result = await db.execute(stmt)
+            events = result.scalars().all()
 
-        # Heartbeat ping
+            for ev in events:
+                cursor = ev.id
+                payload = {
+                    "id": ev.id,
+                    "task_id": ev.task_id,
+                    "event_type": ev.event_type,
+                    "data": ev.redacted_data_json,
+                    "created_at": ev.created_at.isoformat(),
+                }
+                yield f"id: {ev.id}\nevent: {ev.event_type}\ndata: {json.dumps(payload)}\n\n"
+
+            if not follow:
+                break
+
+            # End the read transaction so subsequent polls observe newly committed events.
+            await db.commit()
+            status_stmt = select(Task.status).where(Task.id == str(task_id))
+            status_res = await db.execute(status_stmt)
+            current_status = status_res.scalar_one_or_none()
+            if current_status is None or RunStatus(current_status).is_terminal:
+                # One final drain catches events committed with the terminal status.
+                final_res = await db.execute(
+                    select(TaskEvent)
+                    .where(TaskEvent.task_id == str(task_id), TaskEvent.id > cursor)
+                    .order_by(TaskEvent.id)
+                )
+                for ev in final_res.scalars().all():
+                    cursor = ev.id
+                    payload = {
+                        "id": ev.id,
+                        "task_id": ev.task_id,
+                        "event_type": ev.event_type,
+                        "data": ev.redacted_data_json,
+                        "created_at": ev.created_at.isoformat(),
+                    }
+                    yield f"id: {ev.id}\nevent: {ev.event_type}\ndata: {json.dumps(payload)}\n\n"
+                break
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+
+            # Heartbeat keeps proxies/clients alive while no events are available.
+            yield ": ping\n\n"
+            await asyncio.sleep(2)
+
+        # Always emit an initial heartbeat so clients can confirm a healthy stream.
         yield ": ping\n\n"
 
     return StreamingResponse(

@@ -71,11 +71,21 @@ export function WorkspaceView({
   // Bottom Panel state
   const [activeConsoleTab, setActiveConsoleTab] = useState<"terminal" | "tests" | "git" | "logs">("terminal");
   const [terminalInput, setTerminalInput] = useState("");
-  const [terminalHistory, setTerminalHistory] = useState<Array<{ command: string; result: ExecCommandResult }>>([]);
+  const [terminalHistory, setTerminalHistory] = useState<
+    Array<{ command: string; result: ExecCommandResult; executedAt: string }>
+  >([]);
   const [runningCommand, setRunningCommand] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const terminalEndRef = useRef<HTMLDivElement>(null);
+
+  // Only real terminal executions that look like verification commands are shown
+  // as checks; nothing is synthesized or pre-marked as passing.
+  const checkRuns = terminalHistory.filter((entry) =>
+    /\b(pytest|ruff|mypy|tsc|unittest|go test|cargo test|npm (run )?(test|build|typecheck))\b/i.test(
+      entry.command
+    )
+  );
 
   // 1. Initialize or load session
   useEffect(() => {
@@ -214,7 +224,10 @@ export function WorkspaceView({
 
     try {
       const res = await api.execWorkspaceTerminal(sessionId, cmd);
-      setTerminalHistory((prev) => [...prev, { command: cmd, result: res }]);
+      setTerminalHistory((prev) => [
+        ...prev,
+        { command: cmd, result: res, executedAt: new Date().toISOString() },
+      ]);
       // Refresh diff if git or edit command
       if (cmd.startsWith("git") || cmd.startsWith("pytest")) {
         const diffData = await api.getWorkspaceDiff(sessionId).catch(() => ({ diff: "" }));
@@ -226,6 +239,7 @@ export function WorkspaceView({
         {
           command: cmd,
           result: { exit_code: -1, stdout: "", stderr: String(err), duration_ms: 0 },
+          executedAt: new Date().toISOString(),
         },
       ]);
     } finally {
@@ -701,18 +715,37 @@ export function WorkspaceView({
             {/* TAB: VERIFICATION CHECKS */}
             {activeConsoleTab === "tests" && (
               <div className="flex-1 p-3 overflow-y-auto font-mono text-xs bg-[#141414] space-y-2">
-                <div className="flex items-center justify-between p-2 rounded bg-[#202020] border border-[#303030]">
-                  <span className="text-[#F5F5F5]">pytest (Unit & Integration)</span>
-                  <span className="px-2 py-0.5 rounded bg-[#4CAF74]/20 text-[#4CAF74] text-[10px]">
-                    VERIFIED (exit 0)
-                  </span>
-                </div>
-                <div className="flex items-center justify-between p-2 rounded bg-[#202020] border border-[#303030]">
-                  <span className="text-[#F5F5F5]">AST Linter & Typecheck</span>
-                  <span className="px-2 py-0.5 rounded bg-[#4CAF74]/20 text-[#4CAF74] text-[10px]">
-                    PASSED
-                  </span>
-                </div>
+                {checkRuns.length === 0 ? (
+                  <div className="text-[#666666] py-6 text-center">
+                    No verification commands have been executed in this session. Run
+                    <span className="mx-1 text-[#C7C7C7]">pytest</span>
+                    or another check from the terminal to record a real result.
+                  </div>
+                ) : (
+                  checkRuns.map((entry, idx) => (
+                    <div
+                      key={`${entry.command}-${idx}`}
+                      className="flex items-center justify-between gap-3 p-2 rounded bg-[#202020] border border-[#303030]"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[#F5F5F5] truncate">{entry.command}</div>
+                        <div className="text-[10px] text-[#737373] truncate">
+                          {new Date(entry.executedAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] shrink-0 ${
+                          entry.result.exit_code === 0
+                            ? "bg-[#4CAF74]/20 text-[#4CAF74]"
+                            : "bg-red-500/20 text-red-400"
+                        }`}
+                      >
+                        {entry.result.exit_code === 0 ? "PASSED" : "FAILED"} (exit{" "}
+                        {entry.result.exit_code})
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             )}
 

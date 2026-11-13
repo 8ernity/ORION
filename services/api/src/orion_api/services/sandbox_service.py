@@ -6,23 +6,23 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from orion_worker.sandbox import LocalIsolatedSandboxAdapter
+from orion_worker.sandbox import SandboxAdapter, get_default_sandbox_adapter
 
-_adapter: LocalIsolatedSandboxAdapter | None = None
+_adapter: SandboxAdapter | None = None
 
 
-def get_sandbox_adapter() -> LocalIsolatedSandboxAdapter:
-    """Returns singleton LocalIsolatedSandboxAdapter."""
+def get_sandbox_adapter() -> SandboxAdapter:
+    """Returns the deployment-appropriate sandbox adapter (production fails closed)."""
     global _adapter
     if _adapter is None:
-        _adapter = LocalIsolatedSandboxAdapter()
+        _adapter = get_default_sandbox_adapter()
     return _adapter
 
 
 class SandboxService:
     """High-level service connecting interactive workspace UI with sandboxes."""
 
-    def __init__(self, adapter: LocalIsolatedSandboxAdapter | None = None) -> None:
+    def __init__(self, adapter: SandboxAdapter | None = None) -> None:
         self.adapter = adapter or get_sandbox_adapter()
 
     async def ensure_session_sandbox(self, session_id: str, repo_ref: str | Path | None = None) -> str:
@@ -35,14 +35,11 @@ class SandboxService:
                 self.adapter.active_sandboxes[sandbox_id] = sandbox_path
             else:
                 await self.adapter.create(session_id, "default:latest", {})
-                # If repo_ref is provided, or if sample fixture exists, seed it
+                # Only an explicitly supplied repository snapshot is seeded. Never
+                # inject repository fixtures into a workspace implicitly.
                 source_dir = None
                 if repo_ref and Path(repo_ref).exists():
                     source_dir = Path(repo_ref)
-                else:
-                    fixture_candidate = Path("tests/fixtures/py-broken-test").resolve()
-                    if fixture_candidate.exists():
-                        source_dir = fixture_candidate
 
                 if source_dir and source_dir.exists():
                     await self.adapter.checkout(sandbox_id, str(source_dir), "head-baseline")

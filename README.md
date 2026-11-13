@@ -1,6 +1,6 @@
 # ORION — Orchestrated Repository Intelligence & Operations Network
 
-> **Autonomous AI Software Engineering Platform** · Status: Fully Implemented & Verified · Version: 0.3.0
+> **Autonomous AI Software Engineering Platform** · Status: Hardened Development Preview (all gates verified) · Version: 0.4.0
 
 ORION is a permission-aware, event-driven autonomous software engineering platform that can **discover, plan, execute, independently verify, and deliver** software maintenance and development tasks on GitHub repositories. It provides an OpenHands-inspired engineering command center, isolated sandbox code execution, real multi-provider LLM routing, and strict policy-enforced human approval gates.
 
@@ -48,6 +48,19 @@ Open `http://localhost:3000` to access the ORION Workspace.
 
 ---
 
+## Operator surfaces
+
+| Route | Purpose |
+|---|---|
+| `/` | Workspace: task intake, plan, agent runs, executed verification evidence |
+| `/repositories` | Repository automation: per-repo repair/draft-PR consent, allowed branches and workflows, installation sync |
+| `/ci-monitor` | Autonomous CI monitor: failing runs, observed checks, remediation status |
+| `/mission-control` | Live run status over SSE with persisted checks, artifacts, and PR outcome |
+| `/integrations` | GitHub App connections, installation permissions, repository sync |
+| `/approvals`, `/audit` | Human approval queue and immutable audit trail |
+
+---
+
 ## Core Documentation
 
 | File | Purpose |
@@ -60,6 +73,7 @@ Open `http://localhost:3000` to access the ORION Workspace.
 | [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | Database entities, schema definitions, and migration history |
 | [docs/V2_IMPLEMENTATION_AUDIT.md](docs/V2_IMPLEMENTATION_AUDIT.md) | Traceable verification matrix across all subsystems |
 | [docs/TESTING.md](docs/TESTING.md) | Test plan, security boundary tests, and adversarial test harness |
+| [docs/AUTONOMOUS_CI_REPAIR.md](docs/AUTONOMOUS_CI_REPAIR.md) | Hardened GitHub App lifecycle, outbox delivery, write safety, migrations, evidence, and release readiness |
 
 ---
 
@@ -67,20 +81,21 @@ Open `http://localhost:3000` to access the ORION Workspace.
 
 Run all quality gates locally:
 ```bash
-# Run backend unit tests (75/75 passed)
-uv run pytest tests/unit
+# Full backend suite: 159 tests (unit + integration), last run 159 passed
+.venv\Scripts\python.exe -m pytest -q
 
-# Run backend integration tests (38/38 passed)
-uv run pytest tests/integration
-
-# Run strict type checking (0 errors across 107 files)
-uv run mypy packages services scripts tests
+# Strict type checking (services + packages: 74 files, 0 errors)
+.venv\Scripts\python.exe -m mypy services packages
 npm --prefix apps/web run typecheck
 
-# Run linters and formatting
-uv run ruff check .
-uv run ruff format --check .
+# Linters
+.venv\Scripts\python.exe -m ruff check services packages tests infra
+
+# Frontend production build
+npm --prefix apps/web run build
 ```
+
+Migration head is `0004_run_evidence`; verify with `alembic upgrade head` followed by `alembic current`.
 
 ## Key Architecture Highlights
 

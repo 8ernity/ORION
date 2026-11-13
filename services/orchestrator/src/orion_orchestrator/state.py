@@ -30,3 +30,4 @@ class GraphState(BaseModel):
     error: str | None = None
     untrusted_input: dict[str, Any] = Field(default_factory=dict)
     review_comments: list[dict[str, Any]] = Field(default_factory=list)
+    result: dict[str, Any] | None = None

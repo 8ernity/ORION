@@ -8,6 +8,7 @@ from orion_contracts.models import UserRole
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from orion_api.auth.server_sessions import validate_auth_session
 from orion_api.auth.session import verify_csrf_token, verify_token
 from orion_api.config import get_settings
 from orion_api.db.models import User, WorkspaceMember
@@ -56,6 +57,16 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session payload missing user identifier",
+        )
+
+    sid = payload.get("sid")
+    if sid:
+        # Server-side session lookup enables immediate revocation.
+        await validate_auth_session(db, session_id=str(sid), user_id=str(user_id))
+    elif settings.app_env == "production":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session token is not bound to a revocable server-side session",
         )
 
     stmt = select(User).where(User.id == str(user_id))
@@ -198,7 +209,10 @@ async def verify_csrf_middleware(
     """Enforces CSRF token check on state-mutating requests when using cookie authentication."""
     if request.method in ("POST", "PUT", "DELETE", "PATCH") and orion_session:
         settings = get_settings()
-        if not verify_csrf_token(x_csrf_token, orion_session, settings.csrf_secret):
+        from orion_api.auth.session import token_session_id
+
+        csrf_session_id = token_session_id(orion_session, settings.session_secret) or orion_session
+        if not verify_csrf_token(x_csrf_token, csrf_session_id, settings.csrf_secret):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="CSRF token validation failed",
