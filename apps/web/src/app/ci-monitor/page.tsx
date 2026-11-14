@@ -17,6 +17,12 @@ import { api } from "../../lib/api-client";
 import { CIRun, RepositoryAutomation, TaskSummary } from "../../types/contracts";
 
 function statusTone(run: CIRun): string {
+  if (run.source === "orion") {
+    if (run.status === "SUCCEEDED") return "bg-emerald-500/20 text-emerald-400";
+    if (["FAILED", "BLOCKED", "CANCELLED", "TIMED_OUT"].includes(run.status))
+      return "bg-red-500/20 text-red-400";
+    return "bg-blue-500/20 text-blue-400";
+  }
   if (run.status !== "completed") return "bg-blue-500/20 text-blue-400";
   if (run.conclusion === "success") return "bg-emerald-500/20 text-emerald-400";
   if (run.conclusion === "cancelled" || run.conclusion === "skipped")
@@ -100,9 +106,17 @@ function CIMonitorContent() {
 
   const handleRepair = async (run: CIRun) => {
     if (!selectedRepoId) return;
+    if (run.source === "orion" || !run.github_run_id) {
+      setMessage("Repair must target a real GitHub Actions run, not an ORION task row.");
+      return;
+    }
     try {
       setRepairingId(run.id);
-      const task = await api.triggerCIRunRepair(selectedRepoId, run.id, run.head_sha);
+      const task = await api.triggerCIRunRepair(
+        selectedRepoId,
+        String(run.github_run_id),
+        run.head_sha
+      );
       setMessage(
         `Autonomous repair queued as task ${task.task_id.slice(0, 8)} for ${run.name}.`
       );
@@ -296,11 +310,22 @@ function CIMonitorContent() {
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${statusTone(run)}`}
                           >
-                            {run.conclusion || run.status}
+                            {run.source === "orion" ? run.status : run.conclusion || run.status}
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[9px] font-mono ${
+                              run.source === "orion"
+                                ? "border-[#3A3A3A] text-[#949494]"
+                                : "border-[#264D73] text-[#58A6FF]"
+                            }`}
+                          >
+                            {run.source === "orion" ? "ORION" : "GitHub"}
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#808080]">
-                          <span>SHA {run.head_sha?.slice(0, 7) || "unknown"}</span>
+                          {run.source !== "orion" && (
+                            <span>SHA {run.head_sha?.slice(0, 7) || "unknown"}</span>
+                          )}
                           <span className="flex items-center gap-1">
                             <Clock className="h-3 w-3" />
                             {new Date(run.created_at).toLocaleString()}
@@ -319,7 +344,7 @@ function CIMonitorContent() {
                             <ExternalLink className="h-3 w-3" /> Logs
                           </a>
                         )}
-                        {run.can_repair ? (
+                        {run.can_repair && run.source !== "orion" ? (
                           <button
                             onClick={() => handleRepair(run)}
                             disabled={repairingId === run.id || !selectedRepo?.enable_repair}

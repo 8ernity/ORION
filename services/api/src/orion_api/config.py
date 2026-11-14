@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     )
     github_installation_id: str | int | None = Field(default=None, alias="GITHUB_INSTALLATION_ID")
     github_token: str | None = Field(default=None, alias="GITHUB_TOKEN")
+    github_app_slug: str = Field(default="orion-ci", alias="GITHUB_APP_SLUG")
 
     # Legacy GitHub aliases for compatibility
     github_app_private_key_secret_ref: str = Field(
@@ -92,8 +93,11 @@ class Settings(BaseSettings):
     # Sandbox
     enable_sandbox_execution: bool = Field(default=False, alias="ENABLE_SANDBOX_EXECUTION")
     sandbox_adapter: str = Field(default="local_isolated", alias="SANDBOX_ADAPTER")
-    sandbox_image_digest: str = Field(default="sha256:dummy", alias="SANDBOX_IMAGE_DIGEST")
+    sandbox_image_digest: str = Field(default="", alias="SANDBOX_IMAGE_DIGEST")
     sandbox_egress_mode: str = Field(default="deny_by_default", alias="SANDBOX_EGRESS_MODE")
+    # Host subprocess execution is only for explicitly trusted test fixtures.
+    # Development and production must use the hardened container runner.
+    sandbox_allow_local: bool = Field(default=False, alias="SANDBOX_ALLOW_LOCAL")
 
     # Execution Caps
     max_tool_calls_per_run: int = Field(default=80, alias="MAX_TOOL_CALLS_PER_RUN")
@@ -133,6 +137,21 @@ class Settings(BaseSettings):
                 )
             if not self.session_cookie_secure:
                 raise ValueError("CRITICAL: SESSION_COOKIE_SECURE must be True in production.")
+            if not self.credential_encryption_key:
+                raise ValueError(
+                    "CRITICAL: CREDENTIAL_ENCRYPTION_KEY must be a dedicated key in production "
+                    "(it must not be derived from SESSION_SECRET)."
+                )
+            if self.sandbox_adapter != "docker":
+                raise ValueError(
+                    "CRITICAL: Production requires SANDBOX_ADAPTER=docker; host execution of "
+                    "untrusted repository code is prohibited."
+                )
+            if not self.sandbox_image_digest:
+                raise ValueError(
+                    "CRITICAL: Production requires a pinned SANDBOX_IMAGE_DIGEST "
+                    "(registry/image@sha256:<digest>)."
+                )
         return self
 
 

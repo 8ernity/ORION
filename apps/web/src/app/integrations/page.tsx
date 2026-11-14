@@ -47,11 +47,16 @@ export default function IntegrationsPage() {
   const [installations, setInstallations] = useState<GitHubInstallation[]>([]);
   const [isConnectingGitHub, setIsConnectingGitHub] = useState(false);
   const [syncingInstallation, setSyncingInstallation] = useState<string | null>(null);
+  const [workspaces, setWorkspaces] = useState<
+    { workspace_id: string; workspace_name: string; role: string }[]
+  >([]);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
+  const [isStartingInstall, setIsStartingInstall] = useState(false);
 
   const loadData = async () => {
     try {
       setLoading(true);
-      const [provs, repoList, ghHealth, conns, installs] = await Promise.all([
+      const [provs, repoList, ghHealth, conns, installs, me] = await Promise.all([
         api.listProviders().catch(() => []),
         api.listAutomationRepositories().catch(() => []),
         api.getGithubHealth().catch((e) => ({
@@ -61,16 +66,44 @@ export default function IntegrationsPage() {
         })),
         api.listGitHubConnections().catch(() => []),
         api.listGitHubInstallations().catch(() => []),
+        api.getCurrentUser().catch(() => null),
       ]);
       setProviders(provs);
       setRepos(repoList);
       setGithubHealth(ghHealth);
       setConnections(conns);
       setInstallations(installs);
+      if (me) {
+        setWorkspaces(me.workspaces);
+        setSelectedWorkspaceId((current) => {
+          if (current && me.workspaces.some((w) => w.workspace_id === current)) return current;
+          const privileged = me.workspaces.find((w) =>
+            ["admin", "owner"].includes(w.role.toLowerCase())
+          );
+          return privileged?.workspace_id || me.workspaces[0]?.workspace_id || "";
+        });
+      }
     } catch (err) {
       console.error("Failed to load integrations", err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleInstallApp = async () => {
+    if (!selectedWorkspaceId) {
+      setConfigMessage("Select a workspace before installing the GitHub App.");
+      return;
+    }
+    try {
+      setIsStartingInstall(true);
+      const setup = await api.startInstallationSetup(selectedWorkspaceId);
+      // GitHub's setup redirect returns to the server-side callback, which proves
+      // ownership with the linked GitHub token before binding the installation.
+      window.location.href = setup.install_url;
+    } catch (err: any) {
+      setConfigMessage(`Installation start failed: ${err?.message || "Unable to reach GitHub"}`);
+      setIsStartingInstall(false);
     }
   };
 
@@ -450,6 +483,51 @@ export default function IntegrationsPage() {
               </div>
             </div>
 
+            {/* Stateful installation onboarding */}
+            <div className="rounded-lg border border-[#2C2C2C] bg-[#191919] p-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+              <div className="flex flex-col gap-1">
+                <label className="text-[10px] font-mono uppercase text-[#949494]">
+                  Target workspace for the installation
+                </label>
+                <select
+                  value={selectedWorkspaceId}
+                  onChange={(e) => setSelectedWorkspaceId(e.target.value)}
+                  className="rounded-lg border border-[#383838] bg-[#262626] px-2 py-1 text-xs text-[#F5F5F5] outline-none"
+                >
+                  {workspaces.length === 0 && <option value="">No workspaces available</option>}
+                  {workspaces.map((w) => (
+                    <option key={w.workspace_id} value={w.workspace_id}>
+                      {w.workspace_name} ({w.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col items-start gap-1 md:items-end">
+                <button
+                  onClick={handleInstallApp}
+                  disabled={
+                    isStartingInstall ||
+                    !selectedWorkspaceId ||
+                    !["admin", "owner"].includes(
+                      (workspaces.find((w) => w.workspace_id === selectedWorkspaceId)?.role || "").toLowerCase()
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm disabled:opacity-40"
+                >
+                  {isStartingInstall ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderGit2 className="h-3.5 w-3.5" />
+                  )}
+                  Install GitHub App
+                </button>
+                <span className="text-[10px] text-[#737373] max-w-xs md:text-right">
+                  Requires admin/owner role. GitHub ownership is verified server-side before the
+                  installation is bound.
+                </span>
+              </div>
+            </div>
+
             {/* Health / Diagnostics Banner */}
             {githubHealth && (
               <div
@@ -518,8 +596,14 @@ export default function IntegrationsPage() {
                           <RefreshCw className={`h-3 w-3 ${syncingInstallation === inst.id ? "animate-spin" : ""}`} />
                           Sync repos
                         </button>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A]">
-                          Active Grant
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                            inst.verified
+                              ? "bg-[#1E3524] text-[#4CAF74] border-[#2F5E3A]"
+                              : "bg-[#332519] text-[#D4A557] border-[#523B28]"
+                          }`}
+                        >
+                          {inst.verified ? "Ownership verified" : "Unverified"}
                         </span>
                       </div>
                     </div>

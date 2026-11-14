@@ -1,6 +1,7 @@
 """Integration tests for GitHub account linking, PKCE OAuth flow, and per-repository consent."""
 
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -117,6 +118,7 @@ async def test_repo_enrollment_and_automation_consent(test_session: AsyncSession
         installation_owner="consent-org",
         account_type="Organization",
         active=True,
+        verified_at=datetime.utcnow(),
     )
     repo = Repository(
         id=repo_id,

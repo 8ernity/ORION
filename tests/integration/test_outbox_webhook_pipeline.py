@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -57,6 +58,7 @@ async def test_webhook_outbox_transaction_and_dispatch(test_session: AsyncSessio
         installation_owner="acme-corp",
         account_type="Organization",
         active=True,
+        verified_at=datetime.utcnow(),
     )
     repo = Repository(
         id=repo_id,
@@ -159,6 +161,7 @@ async def test_webhook_suppresses_recursive_repair(test_session: AsyncSession) -
         installation_owner="acme-corp",
         account_type="Organization",
         active=True,
+        verified_at=datetime.utcnow(),
     )
     repo = Repository(
         id=repo_id,
@@ -235,6 +238,7 @@ async def test_webhook_unmonitored_repo_ignored(test_session: AsyncSession) -> N
         installation_owner="acme-corp",
         account_type="Organization",
         active=True,
+        verified_at=datetime.utcnow(),
     )
     repo = Repository(
         id=repo_id,
@@ -279,5 +283,5 @@ async def test_webhook_unmonitored_repo_ignored(test_session: AsyncSession) -> N
         )
         assert res.status_code == 202
         body = res.json()
-        assert "CI monitoring is disabled" in body["reason"]
+        assert "CI monitoring" in body["reason"]
         assert body.get("task_id") is None

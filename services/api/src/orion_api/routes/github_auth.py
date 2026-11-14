@@ -7,13 +7,14 @@ import hashlib
 import logging
 import os
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
-from orion_api.auth.crypto import encrypt_token
+from fastapi.responses import RedirectResponse
+from orion_api.auth.crypto import decrypt_token, encrypt_token
 from orion_api.auth.dependencies import (
     get_current_user,
     get_user_workspace_ids,
@@ -31,6 +32,7 @@ from orion_api.db.models import (
     AuditEvent,
     GitHubAccountConnection,
     Installation,
+    InstallationSetupState,
     Repository,
     User,
     Workspace,
@@ -69,6 +71,7 @@ class InstallationSummary(BaseModel):
     account_type: str
     permissions: dict[str, Any] = Field(default_factory=dict)
     active: bool
+    verified: bool = False
 
 
 class RepositoryConsentInfo(BaseModel):
@@ -285,8 +288,9 @@ async def github_oauth_callback(
     token_scope = "read:user,user:email"
     user_data: dict[str, Any] = {}
 
-    # If in test/mock environment without real client_secret, support test codes
-    if settings.app_env in ("test", "development") and (not client_secret or client_secret == "dummy-secret"):
+    # Synthetic identities are only permitted in the automated test environment.
+    # Development, staging and production must perform a real GitHub code exchange.
+    if settings.app_env == "test" and (not client_secret or client_secret == "dummy-secret"):
         access_token = f"ghu_mock_token_{secrets.token_hex(16)}"
         user_data = {
             "id": 99887766,
@@ -294,6 +298,11 @@ async def github_oauth_callback(
             "name": "GitHub Verified User",
         }
     else:
+        if not client_secret:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="GITHUB_OAUTH_NOT_CONFIGURED: GITHUB_CLIENT_SECRET is required.",
+            )
         async with httpx.AsyncClient(timeout=20.0) as http_client:
             token_resp = await http_client.post(token_url, json=token_payload, headers=headers)
             if token_resp.status_code != 200:
@@ -500,6 +509,7 @@ async def list_github_installations(
             account_type=i.account_type,
             permissions=i.permissions_json or {},
             active=i.active,
+            verified=i.verified_at is not None,
         )
         for i in installations
     ]
@@ -522,11 +532,7 @@ async def list_automation_repositories(
     if not user_ws_ids:
         return []
 
-    stmt = (
-        select(Repository)
-        .where(Repository.workspace_id.in_(user_ws_ids))
-        .order_by(Repository.full_name)
-    )
+    stmt = select(Repository).where(Repository.workspace_id.in_(user_ws_ids)).order_by(Repository.full_name)
     result = await db.execute(stmt)
     return [_repo_consent(r) for r in result.scalars().all()]
 
@@ -578,6 +584,27 @@ async def enroll_repository(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Repository does not belong to specified workspace",
+        )
+
+    # Consent can only be granted on top of a verified, active installation.
+    inst_stmt = select(Installation).where(
+        Installation.id == repo.installation_id,
+        Installation.workspace_id == repo.workspace_id,
+    )
+    inst_res = await db.execute(inst_stmt)
+    installation = inst_res.scalar_one_or_none()
+    if (
+        not installation
+        or not installation.active
+        or installation.suspended_at is not None
+        or installation.verified_at is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "INSTALLATION_NOT_VERIFIED: Enroll repositories only after the GitHub App "
+                "installation ownership has been verified."
+            ),
         )
 
     # 2. Update consent settings
@@ -691,10 +718,309 @@ async def update_repository_automation(
     return _repo_consent(repo)
 
 
-class BindInstallationRequest(BaseModel):
+class StartInstallationSetupRequest(BaseModel):
     workspace_id: UUID
-    installation_owner: str | None = None
-    account_type: str = "Organization"
+    expected_account_login: str | None = Field(default=None, max_length=255)
+
+
+class StartInstallationSetupResponse(BaseModel):
+    state: str
+    install_url: str
+    expires_at: datetime
+
+
+class BindInstallationRequest(BaseModel):
+    # The state is generated server-side and single-use; the installation ID alone
+    # is never sufficient to bind.
+    setup_state: str = Field(..., min_length=16, max_length=128)
+
+
+async def _fetch_installation_with_user_token(
+    user_token: str,
+    installation_id: int,
+) -> dict[str, Any]:
+    """Proves installation access using the authenticated user's GitHub token.
+
+    Returns ``{"user_login", "installation", "repositories"}``. Raises when GitHub
+    does not confirm that the user can access the installation.
+    """
+    headers = {
+        "Authorization": f"Bearer {user_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "ORION-Autonomous-Platform",
+    }
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        user_resp = await client.get("https://api.github.com/user", headers=headers)
+        if user_resp.status_code != 200:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="GITHUB_USER_TOKEN_INVALID: Could not authenticate the linked GitHub account.",
+            )
+        user_login = str(user_resp.json().get("login") or "")
+
+        inst_resp = await client.get(
+            f"https://api.github.com/user/installations/{installation_id}",
+            headers=headers,
+        )
+        if inst_resp.status_code == 404:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "INSTALLATION_NOT_OWNED: The authenticated GitHub user cannot access this installation."
+                ),
+            )
+        if inst_resp.status_code != 200:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="GITHUB_INSTALLATION_LOOKUP_FAILED: GitHub could not verify the installation.",
+            )
+        installation = inst_resp.json().get("installation") or {}
+
+        repos_resp = await client.get(
+            f"https://api.github.com/user/installations/{installation_id}/repositories",
+            params={"per_page": 100},
+            headers=headers,
+        )
+        repositories = repos_resp.json().get("repositories", []) if repos_resp.status_code == 200 else []
+
+    if int(installation.get("id") or 0) != int(installation_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="INSTALLATION_ID_MISMATCH: GitHub returned a different installation.",
+        )
+    return {
+        "user_login": user_login,
+        "installation": installation,
+        "repositories": repositories,
+    }
+
+
+async def _create_setup_state(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    workspace_id: str,
+    expected_account_login: str | None,
+) -> InstallationSetupState:
+    now = datetime.utcnow()
+    setup = InstallationSetupState(
+        id=str(uuid4()),
+        state=secrets.token_urlsafe(32),
+        user_id=user_id,
+        workspace_id=workspace_id,
+        expected_account_login=expected_account_login,
+        created_at=now,
+        expires_at=now + timedelta(minutes=10),
+    )
+    db.add(setup)
+    await db.commit()
+    return setup
+
+
+async def _verify_and_consume_setup_state(
+    db: AsyncSession,
+    *,
+    user: User,
+    installation_id: int,
+    setup_state: str,
+) -> InstallationSetupState:
+    stmt = select(InstallationSetupState).where(InstallationSetupState.state == setup_state)
+    result = await db.execute(stmt)
+    setup = result.scalar_one_or_none()
+    if not setup:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="INSTALLATION_SETUP_STATE_INVALID: Unknown or already-used setup state.",
+        )
+    if setup.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="INSTALLATION_SETUP_STATE_FOREIGN: Setup state belongs to another user.",
+        )
+    if setup.consumed_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="INSTALLATION_SETUP_STATE_REPLAYED: Setup state has already been consumed.",
+        )
+    if setup.expires_at <= datetime.utcnow():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="INSTALLATION_SETUP_STATE_EXPIRED: Setup state has expired.",
+        )
+    return setup
+
+
+async def _bind_verified_installation(
+    db: AsyncSession,
+    *,
+    user: User,
+    setup: InstallationSetupState,
+    installation_id: int,
+) -> Installation:
+    """Verifies GitHub ownership and binds exactly one tenant atomically."""
+    await verify_workspace_access(setup.workspace_id, user, db, min_role=UserRole.ADMIN)
+
+    connection_stmt = select(GitHubAccountConnection).where(
+        GitHubAccountConnection.user_id == user.id,
+        GitHubAccountConnection.revoked_at.is_(None),
+    )
+    connection_res = await db.execute(connection_stmt)
+    connection = connection_res.scalars().first()
+    if not connection or not connection.access_token_encrypted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="GITHUB_ACCOUNT_NOT_LINKED: Link a GitHub account before binding an installation.",
+        )
+    try:
+        user_token = decrypt_token(connection.access_token_encrypted)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="GITHUB_ACCOUNT_TOKEN_UNREADABLE: Re-link the GitHub account.",
+        ) from exc
+    if not user_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="GITHUB_ACCOUNT_NOT_LINKED: The linked GitHub token is empty.",
+        )
+
+    proof = await _fetch_installation_with_user_token(user_token, installation_id)
+    installation = proof["installation"]
+    account = installation.get("account") or {}
+    account_login = str(account.get("login") or "")
+    account_type = str(account.get("type") or "User")
+    permissions = installation.get("permissions") or {}
+
+    if setup.expected_account_login and account_login.lower() != setup.expected_account_login.lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "INSTALLATION_ACCOUNT_MISMATCH: Installation belongs to "
+                f"'{account_login}', not the expected account."
+            ),
+        )
+
+    existing_stmt = select(Installation).where(Installation.github_installation_id == installation_id)
+    existing_res = await db.execute(existing_stmt)
+    existing = existing_res.scalar_one_or_none()
+    if existing and existing.workspace_id != setup.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="INSTALLATION_ALREADY_BOUND: Installation belongs to another workspace.",
+        )
+
+    if existing:
+        bound = existing
+        bound.active = True
+        bound.suspended_at = None
+    else:
+        bound = Installation(
+            id=str(uuid4()),
+            workspace_id=setup.workspace_id,
+            github_installation_id=installation_id,
+            active=True,
+        )
+        db.add(bound)
+
+    # Authoritative values from GitHub; request-body guesses are ignored.
+    bound.installation_owner = account_login or None
+    bound.account_type = account_type
+    bound.target_type = account_type
+    bound.permissions_json = permissions if isinstance(permissions, dict) else {}
+    bound.verified_at = datetime.utcnow()
+    bound.verified_by_user_id = user.id
+
+    setup.consumed_at = datetime.utcnow()
+    setup.consumed_installation_id = installation_id
+    db.add(
+        AuditEvent(
+            workspace_id=setup.workspace_id,
+            repo_id="",
+            actor_type="user",
+            actor_id=user.id,
+            action="github.installation_bound",
+            decision="allowed",
+            metadata_json={
+                "github_installation_id": installation_id,
+                "account_login": account_login,
+                "account_type": account_type,
+            },
+        )
+    )
+    try:
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001 - unique constraint race
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="INSTALLATION_BIND_RACE: Installation was bound concurrently.",
+        ) from exc
+    await db.refresh(bound)
+    return bound
+
+
+@router.post(
+    "/api/v1/github/installations/start",
+    response_model=StartInstallationSetupResponse,
+)
+async def start_installation_setup(
+    body: StartInstallationSetupRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StartInstallationSetupResponse:
+    """Starts a stateful GitHub App installation flow for one workspace."""
+    await verify_workspace_access(str(body.workspace_id), current_user, db, min_role=UserRole.ADMIN)
+    settings = get_settings()
+    setup = await _create_setup_state(
+        db,
+        user_id=current_user.id,
+        workspace_id=str(body.workspace_id),
+        expected_account_login=body.expected_account_login,
+    )
+    install_url = f"https://github.com/apps/{settings.github_app_slug}/installations/new?state={setup.state}"
+    return StartInstallationSetupResponse(
+        state=setup.state,
+        install_url=install_url,
+        expires_at=setup.expires_at,
+    )
+
+
+@router.get("/api/v1/github/installations/callback")
+async def installation_setup_callback(
+    installation_id: int = Query(...),
+    state: str = Query(...),
+    setup_action: str | None = Query(default=None),
+    redirect: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """GitHub App setup callback: prove ownership, then bind the installation."""
+    if setup_action not in (None, "install", "update"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="UNSUPPORTED_SETUP_ACTION: Only install/update callbacks are accepted.",
+        )
+    setup = await _verify_and_consume_setup_state(
+        db, user=current_user, installation_id=installation_id, setup_state=state
+    )
+    bound = await _bind_verified_installation(
+        db, user=current_user, setup=setup, installation_id=installation_id
+    )
+    if redirect:
+        # GitHub sends the user's browser here, so send them back to the UI after
+        # the server has proven ownership and bound the installation.
+        target = (
+            f"{get_settings().web_base_url.rstrip('/')}/integrations"
+            f"?installation=bound&workspace={bound.workspace_id}"
+        )
+        return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
+    return {
+        "status": "bound",
+        "installation_id": bound.id,
+        "workspace_id": bound.workspace_id,
+        "github_installation_id": bound.github_installation_id,
+    }
 
 
 @router.post("/api/v1/github/installations/{github_installation_id}/bind")
@@ -704,38 +1030,20 @@ async def bind_installation(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Binds a GitHub App installation to a workspace after the App setup redirect."""
-    await verify_workspace_access(str(body.workspace_id), current_user, db, min_role=UserRole.ADMIN)
-
-    stmt = select(Installation).where(
-        Installation.github_installation_id == github_installation_id
+    """Binds a GitHub App installation after proving ownership with a setup state."""
+    setup = await _verify_and_consume_setup_state(
+        db,
+        user=current_user,
+        installation_id=github_installation_id,
+        setup_state=body.setup_state,
     )
-    result = await db.execute(stmt)
-    inst = result.scalar_one_or_none()
-    if inst and inst.workspace_id != str(body.workspace_id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Installation is already bound to another workspace",
-        )
-    if not inst:
-        inst = Installation(
-            id=str(uuid4()),
-            workspace_id=str(body.workspace_id),
-            github_installation_id=github_installation_id,
-            installation_owner=body.installation_owner,
-            account_type=body.account_type,
-            target_type=body.account_type,
-            active=True,
-        )
-        db.add(inst)
-    else:
-        inst.active = True
-        inst.suspended_at = None
-        if body.installation_owner:
-            inst.installation_owner = body.installation_owner
-
-    await db.commit()
-    return {"status": "bound", "installation_id": inst.id}
+    bound = await _bind_verified_installation(
+        db,
+        user=current_user,
+        setup=setup,
+        installation_id=github_installation_id,
+    )
+    return {"status": "bound", "installation_id": bound.id}
 
 
 @router.post(

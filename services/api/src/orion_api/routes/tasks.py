@@ -1,6 +1,7 @@
 """Task endpoints for listing, details, cancellation, and event streaming."""
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncGenerator
 from datetime import datetime
@@ -9,6 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
+from orion_api.auth.crypto import decrypt_token
 from orion_api.auth.dependencies import (
     get_current_user,
     get_user_workspace_ids,
@@ -214,10 +216,7 @@ async def get_task_detail(
         delivery_result = run.result_json or None
 
         artifact_stmt = (
-            select(Artifact)
-            .where(Artifact.run_id == run.id)
-            .order_by(desc(Artifact.created_at))
-            .limit(200)
+            select(Artifact).where(Artifact.run_id == run.id).order_by(desc(Artifact.created_at)).limit(200)
         )
         artifact_res = await db.execute(artifact_stmt)
         artifacts = [
@@ -246,6 +245,74 @@ async def get_task_detail(
         created_at=task.created_at,
         updated_at=task.updated_at,
     )
+
+
+@router.get("/{task_id}/artifacts/{artifact_id}")
+async def get_task_artifact(
+    task_id: UUID,
+    artifact_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Returns decrypted, integrity-checked evidence for an authorized workspace member.
+
+    Evidence is only useful when it is retrievable. The stored SHA-256 is
+    re-verified against the decrypted bytes so a tampered row cannot be presented
+    as authentic evidence.
+    """
+    task_stmt = select(Task).where(Task.id == str(task_id))
+    task_res = await db.execute(task_stmt)
+    task = task_res.scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+
+    await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.VIEWER)
+
+    artifact_stmt = (
+        select(Artifact, Run)
+        .join(Run, Artifact.run_id == Run.id)
+        .where(
+            Artifact.id == str(artifact_id),
+            Artifact.workspace_id == task.workspace_id,
+            Run.task_id == task.id,
+        )
+    )
+    artifact_res = await db.execute(artifact_stmt)
+    row = artifact_res.first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found")
+
+    artifact, _run = row
+    if not artifact.content_encrypted:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="ARTIFACT_CONTENT_UNAVAILABLE: This evidence row has no retrievable content.",
+        )
+    try:
+        content = decrypt_token(artifact.content_encrypted)
+    except Exception as exc:  # noqa: BLE001 - never leak ciphertext or key errors
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="ARTIFACT_DECRYPT_FAILED: Evidence content cannot be decrypted.",
+        ) from exc
+
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if digest != artifact.sha256:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="ARTIFACT_INTEGRITY_FAILURE: Evidence content does not match its recorded hash.",
+        )
+
+    return {
+        "artifact_id": artifact.id,
+        "task_id": task.id,
+        "kind": artifact.kind,
+        "storage_key": artifact.storage_key,
+        "sha256": artifact.sha256,
+        "redaction_level": artifact.redaction_level,
+        "content": content,
+        "created_at": artifact.created_at.isoformat(),
+    }
 
 
 @router.post("/{task_id}/cancel", status_code=status.HTTP_200_OK)

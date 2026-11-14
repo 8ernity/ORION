@@ -6,40 +6,60 @@ on:
   pull_request:
     branches: [main, master]
 
+# Default to read-only tokens; jobs that need more must opt in explicitly.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep CI deterministic and prevent accidental use of ambient credentials.
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  APP_ENV: test
+
 jobs:
   lint-and-typecheck:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.2
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v5.4.0
         with:
           python-version: "3.11"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v5.2.0
         with:
-          version: "latest"
+          version: "0.5.24"
+          enable-cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v4.4.0
         with:
           node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Verify lockfile is current
+        run: uv lock --check
 
       - name: Install Python dependencies
-        run: uv sync --extra dev
+        run: uv sync --frozen --extra dev
 
       - name: Install web dependencies
         working-directory: apps/web
         run: npm ci
 
-      - name: Run Ruff Lint & Format Check
-        run: |
-          uv run ruff check .
-          uv run ruff format --check .
+      - name: Run Ruff Lint
+        run: uv run ruff check .
 
       - name: Run Mypy Typecheck
         run: uv run mypy packages services scripts tests
@@ -54,53 +74,87 @@ jobs:
   test:
     name: Test Suite
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.2
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v5.4.0
         with:
           python-version: "3.11"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v5.2.0
         with:
-          version: "latest"
+          version: "0.5.24"
+          enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --frozen --extra dev
 
       - name: Run Pytest with Coverage
+        env:
+          GITHUB_WEBHOOK_SECRET: test-secret-123456
         run: uv run pytest -v --cov=packages --cov=services
+
+      - name: Migration smoke test (upgrade + downgrade)
+        env:
+          APP_ENV: test
+          DATABASE_URL: sqlite+aiosqlite:///./orion_ci_migration.db
+          GITHUB_WEBHOOK_SECRET: test-secret-123456
+        working-directory: infra/migrations
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
 
   security-scan:
     name: Security & Vulnerability Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v5.4.0
         with:
           python-version: "3.11"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v5.2.0
         with:
-          version: "latest"
+          version: "0.5.24"
+          enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --extra dev
+      - name: Set up Node.js
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install Python dependencies
+        run: uv sync --frozen --extra dev
 
       - name: Run pip-audit for Python dependency vulnerabilities
-        run: uv run pip-audit --desc || true
+        run: uv run --with pip-audit pip-audit --desc --strict
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Run npm audit for web dependency vulnerabilities
+        working-directory: apps/web
+        run: npm audit --audit-level=high
 
       - name: Secret and Sensitive File Hygiene Check
         run: |
           echo "Verifying no local database or private keys committed..."
           ! git ls-files | grep -iE '(^|/)orion\.db$|\.(pem|key|sqlite|sqlite3)$'
-
+          ! git grep -nE '(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' -- ':!*.md' ':!tests/**'

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import logging
 import os
 import socket
 from datetime import datetime
@@ -28,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/models", tags=["models"])
+logger = logging.getLogger(__name__)
 
 
 def _get_cipher() -> Fernet:
@@ -293,7 +295,7 @@ async def configure_provider(
     mem_stmt = select(WorkspaceMember).where(
         WorkspaceMember.user_id == user.id,
         WorkspaceMember.workspace_id == target_ws_id,
-        WorkspaceMember.role.in_(["admin", "owner", "maintainer"]),
+        WorkspaceMember.role.in_(["admin", "owner"]),
     )
     mem_res = await db.execute(mem_stmt)
     if not mem_res.first():
@@ -340,29 +342,12 @@ async def configure_provider(
         db.add(cred)
     await db.commit()
 
-    registry = get_provider_registry()
-    if prov == "gemini":
-        registry.register(GeminiAdapter(api_key=body.api_key))
-    elif prov == "cloudflare":
-        acct_id = body.account_id or os.getenv("CLOUDFLARE_ACCOUNT_ID") or body.base_url or "default"
-        registry.register(CloudflareWorkersAIAdapter(account_id=acct_id, api_token=body.api_key))
-    elif prov == "anthropic":
-        registry.register(AnthropicAdapter(api_key=body.api_key))
-    else:
-        base_urls = {
-            "openai": "https://api.openai.com/v1",
-            "groq": "https://api.groq.com/openai/v1",
-            "deepseek": "https://api.deepseek.com/v1",
-            "openrouter": "https://openrouter.ai/api/v1",
-            "cerebras": "https://api.cerebras.ai/v1",
-            "ollama": "http://localhost:11434/v1",
-        }
-        url = body.base_url or base_urls.get(prov, "https://api.openai.com/v1")
-        registry.register(
-            OpenAICompatibleAdapter(
-                name=prov,
-                base_url=url,
-                api_key=body.api_key,
-            )
-        )
+    # Deliberately do NOT mutate the process-global provider registry with this
+    # tenant's key. Runtime callers (worker, session agent) build a scoped
+    # registry from the database for the effective workspace only.
+    logger.info(
+        "Stored encrypted provider credential for workspace %s provider %s",
+        target_ws_id,
+        prov,
+    )
     return {"provider": body.provider, "status": "configured"}

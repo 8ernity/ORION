@@ -1,0 +1,52 @@
+"""Load and decrypt only the effective workspace's provider credentials."""
+
+from __future__ import annotations
+
+import logging
+
+from orion_api.auth.crypto import decrypt_token
+from orion_api.db.models import ProviderCredential
+from orion_orchestrator.providers.scoped import WorkspaceProviderCredential
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+
+
+async def load_workspace_provider_credentials(
+    db: AsyncSession,
+    workspace_id: str,
+) -> list[WorkspaceProviderCredential]:
+    """Returns decrypted credentials belonging exclusively to ``workspace_id``.
+
+    A credential row with ``workspace_id IS NULL`` is deliberately ignored for
+    tenant execution: it is a legacy/global row and must not leak into a tenant.
+    """
+    stmt = select(ProviderCredential).where(
+        ProviderCredential.workspace_id == str(workspace_id),
+        ProviderCredential.is_active.is_(True),
+    )
+    result = await db.execute(stmt)
+    credentials: list[WorkspaceProviderCredential] = []
+    for row in result.scalars().all():
+        try:
+            api_key = decrypt_token(row.encrypted_key)
+        except Exception as exc:  # noqa: BLE001 - a broken row must not leak
+            logger.error(
+                "Could not decrypt provider credential %s for workspace %s: %s",
+                row.id,
+                workspace_id,
+                type(exc).__name__,
+            )
+            continue
+        if not api_key:
+            continue
+        credentials.append(
+            WorkspaceProviderCredential(
+                provider=row.provider,
+                api_key=api_key,
+                base_url=row.base_url,
+                account_id=row.account_id,
+            )
+        )
+    return credentials

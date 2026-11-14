@@ -30,10 +30,11 @@ logger = logging.getLogger("orion.providers")
 class ProviderRegistry:
     """Central registry and router for all model providers with health tracking and fallback."""
 
-    def __init__(self) -> None:
+    def __init__(self, include_environment_defaults: bool = True) -> None:
         self._providers: dict[str, ProviderAdapter] = {}
         self._cooldowns: dict[str, float] = {}  # provider_name -> unix timestamp
-        self._initialize_defaults()
+        if include_environment_defaults:
+            self._initialize_defaults()
 
     def _initialize_defaults(self) -> None:
         """Register default adapters configured from environment variables."""
@@ -135,6 +136,10 @@ class ProviderRegistry:
 
     def get(self, name: str) -> ProviderAdapter | None:
         return self._providers.get(name.lower())
+
+    def registered_names(self) -> list[str]:
+        """Returns provider names currently registered in this registry."""
+        return list(self._providers.keys())
 
     def is_available(self, name: str) -> bool:
         provider = self.get(name)

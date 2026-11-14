@@ -1,9 +1,11 @@
 """GitHub Webhook Receiver with HMAC validation, App lifecycle handling, deduplication, and task ingestion."""
 
+import fnmatch
 import hashlib
 import hmac
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,6 +28,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["webhooks"])
+
+# GitHub SHAs are lowercase 40-hex. Anything else (including the historical
+# all-zero placeholder) is never a real failing commit.
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _is_valid_sha(value: str) -> bool:
+    return bool(_SHA_RE.match(value or "")) and set(value) != {"0"}
+
+
+def _branch_allowed(branch: str, allowlist: list[Any] | None) -> bool:
+    """Fail-closed branch allowlist using fnmatch-style globs."""
+    patterns = [str(item) for item in (allowlist or []) if str(item).strip()]
+    if not patterns:
+        return True
+    candidate = (branch or "").strip()
+    if candidate.startswith("refs/heads/"):
+        candidate = candidate[len("refs/heads/") :]
+    if not candidate:
+        return False
+    return any(fnmatch.fnmatchcase(candidate, pattern) for pattern in patterns)
 
 
 def verify_github_signature(raw_body: bytes, signature_header: str | None, secret: str) -> bool:
@@ -238,17 +261,29 @@ async def github_webhook_endpoint(
     workflow_type: WorkflowType | None = None
     source_kind: str = x_github_event or "unknown"
     source_id: str = ""
-    head_sha: str = "0" * 40
+    head_sha: str = ""
     objective: str = ""
     wf_run: dict[str, Any] = {}
+    # Issue/PR automation is high-risk and is never enabled implicitly: the
+    # repository must list the workflow in its consent allowlist.
+    requires_explicit_opt_in = False
 
     if x_github_event in ("workflow_run", "check_run") and action == "completed":
         wf_run = payload.get("workflow_run") or payload.get("check_run", {})
         conclusion = wf_run.get("conclusion")
-        if conclusion == "failure":
+        if conclusion in ("failure", "timed_out"):
+            candidate_sha = str(wf_run.get("head_sha") or "").lower()
+            if not _is_valid_sha(candidate_sha):
+                return WebhookIntakeResult(
+                    accepted=True,
+                    status_code=202,
+                    reason="CI failure acknowledged without task: invalid or missing head SHA",
+                    delivery_id=x_github_delivery,
+                    duplicate=False,
+                )
             workflow_type = WorkflowType.CI_REPAIR
             source_id = str(wf_run.get("id", ""))
-            head_sha = wf_run.get("head_sha", "0" * 40)
+            head_sha = candidate_sha
             objective = (
                 f"Diagnose and repair failing CI check '{wf_run.get('name', 'build')}' on {head_sha[:7]}"
             )
@@ -259,15 +294,19 @@ async def github_webhook_endpoint(
         # Accept opened issues or labeled with orion/fix/bug
         if action == "opened" or "fix" in label.lower() or "bug" in label.lower() or "orion" in label.lower():
             workflow_type = WorkflowType.ISSUE_TO_PR
+            requires_explicit_opt_in = True
             source_id = str(issue.get("number", ""))
             objective = f"Resolve issue #{issue.get('number')}: {issue.get('title', '')}"
 
     elif x_github_event == "pull_request" and action in ("opened", "synchronize"):
         pr = payload.get("pull_request", {})
-        workflow_type = WorkflowType.PR_REVIEW
-        source_id = str(pr.get("number", ""))
-        head_sha = pr.get("head", {}).get("sha", "0" * 40)
-        objective = f"Review pull request #{pr.get('number')} at commit {head_sha[:7]}"
+        candidate_sha = str(pr.get("head", {}).get("sha", "")).lower()
+        if _is_valid_sha(candidate_sha):
+            workflow_type = WorkflowType.PR_REVIEW
+            requires_explicit_opt_in = True
+            source_id = str(pr.get("number", ""))
+            head_sha = candidate_sha
+            objective = f"Review pull request #{pr.get('number')} at commit {head_sha[:7]}"
 
     # If event does not map to an enabled workflow, acknowledge safely
     if not workflow_type or not github_repo_id:
@@ -279,14 +318,19 @@ async def github_webhook_endpoint(
             duplicate=False,
         )
 
-    # 9. Repository Enrollment and Active Installation Linkage Verification (Finding OR-18)
+    # 9. Repository enrollment under an active installation whose ownership was
+    #    proven server-side. An installation row that was never verified cannot
+    #    drive tenant automation.
     repo_stmt = (
         select(Repository, Installation)
         .join(Installation, Repository.installation_id == Installation.id)
         .where(
             Repository.github_repo_id == github_repo_id,
+            Repository.workspace_id == Installation.workspace_id,
             Installation.github_installation_id == installation_id,
             Installation.active.is_(True),
+            Installation.suspended_at.is_(None),
+            Installation.verified_at.is_not(None),
         )
     )
     repo_res = await db.execute(repo_stmt)
@@ -296,7 +340,10 @@ async def github_webhook_endpoint(
         return WebhookIntakeResult(
             accepted=True,
             status_code=202,
-            reason=f"Repository {repo_full_name} is not enrolled under active installation {installation_id}",
+            reason=(
+                f"Repository {repo_full_name} is not enrolled under an active, "
+                f"ownership-verified installation {installation_id}"
+            ),
             delivery_id=x_github_delivery,
             duplicate=False,
         )
@@ -307,6 +354,7 @@ async def github_webhook_endpoint(
     # Suppress recursive repair from bot's own repair branches (Finding OR-18)
     branch_name = (
         payload.get("workflow_run", {}).get("head_branch")
+        or payload.get("check_run", {}).get("check_suite", {}).get("head_branch")
         or payload.get("ref")
         or payload.get("pull_request", {}).get("head", {}).get("ref")
         or ""
@@ -329,12 +377,78 @@ async def github_webhook_endpoint(
             duplicate=False,
         )
 
-    # Opt-in CI monitoring check
-    if workflow_type == WorkflowType.CI_REPAIR and not repo.enable_monitoring:
+    # 10. Per-repository consent and allowlists are re-checked here, not only at
+    #     enable time. A stale or malicious webhook must not widen consent.
+    allowed_workflows = [str(item) for item in (repo.allowed_workflows_json or []) if str(item).strip()]
+    if allowed_workflows and workflow_type.value not in allowed_workflows:
         return WebhookIntakeResult(
             accepted=True,
             status_code=202,
-            reason=f"CI monitoring is disabled on repository {repo_full_name}",
+            reason=(f"Workflow {workflow_type.value} is not in the repository workflow allowlist"),
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+    if requires_explicit_opt_in and workflow_type.value not in allowed_workflows:
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=(f"Workflow {workflow_type.value} requires explicit repository opt-in and is not enabled"),
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    if workflow_type == WorkflowType.CI_REPAIR and not (
+        repo.enable_monitoring and repo.enable_diagnosis and repo.enable_repair
+    ):
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=(
+                f"CI monitoring, diagnosis, and repair consent are required on repository {repo_full_name}"
+            ),
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+    if workflow_type == WorkflowType.PR_REVIEW and not repo.enable_diagnosis:
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Diagnosis consent is disabled on repository {repo_full_name}",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+    if (
+        workflow_type
+        in (
+            WorkflowType.ISSUE_TO_PR,
+            WorkflowType.DEPENDENCY_UPDATE,
+            WorkflowType.SECURITY_REMEDIATION,
+        )
+        and not repo.enable_repair
+    ):
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Repair consent is disabled on repository {repo_full_name}",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    if not _branch_allowed(branch_name, repo.allowed_branches_json):
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=(f"Branch {branch_name!r} is not in the repository branch allowlist"),
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
+
+    # CI repair must reference a real, non-placeholder commit SHA.
+    if workflow_type == WorkflowType.CI_REPAIR and not _is_valid_sha(head_sha):
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason="CI failure acknowledged without task: invalid head SHA",
             delivery_id=x_github_delivery,
             duplicate=False,
         )

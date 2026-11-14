@@ -73,6 +73,32 @@ class Installation(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     installed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    # Proof that a specific authenticated user proved access to this installation
+    # through the GitHub API (never trusted from a request body).
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    verified_by_user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+
+
+class InstallationSetupState(Base):
+    """Single-use, expiring state proving a user may bind a GitHub App installation.
+
+    The installation ID is supplied by GitHub's setup redirect, but ownership is
+    only accepted after the authenticated user's GitHub token proves access to it.
+    """
+
+    __tablename__ = "installation_setup_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    state: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    expected_account_login: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    consumed_installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class Repository(Base):
@@ -127,9 +153,7 @@ class AuthSession(Base):
     __tablename__ = "auth_sessions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=False, index=True
-    )
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False, index=True)
     method: Mapped[str] = mapped_column(String(50), default="oauth", nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -230,6 +254,29 @@ class Run(Base):
     __table_args__ = (UniqueConstraint("task_id", "attempt", name="uq_task_attempt"),)
 
 
+class RunLease(Base):
+    """Durable run-level lease preventing duplicate concurrent execution/re-push.
+
+    The lease is keyed by ``(task_id, run_id, attempt)`` and must be revalidated
+    with a heartbeat. A duplicate worker that cannot acquire the lease must not
+    execute the run.
+    """
+
+    __tablename__ = "run_leases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    task_id: Mapped[str] = mapped_column(String(36), ForeignKey("tasks.id"), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(36), ForeignKey("runs.id"), nullable=False, index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    owner: Mapped[str] = mapped_column(String(255), nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("task_id", "run_id", "attempt", name="uq_run_lease_attempt"),)
+
+
 class TaskEvent(Base):
     __tablename__ = "task_events"
 
@@ -291,6 +338,8 @@ class Artifact(Base):
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     redaction_level: Mapped[str] = mapped_column(String(50), default="standard", nullable=False)
+    # Encrypted, retrievable evidence content. A SHA-only row is not usable evidence.
+    content_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,15 +14,33 @@ from typing import Any, Protocol
 
 from orion_api.config import get_settings
 
+logger = logging.getLogger(__name__)
+
+# A production runner image must be content-addressed. Tags like ``latest`` or
+# the old ``sha256:dummy`` defaults are rejected outright.
+_DIGEST_RE = re.compile(r"^(?:[A-Za-z0-9._-]+(?::[0-9]+)?/)*[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+
+
+def validate_runner_image_digest(image_digest: str) -> str:
+    """Returns the pinned image reference or raises when it is not content-addressed."""
+    value = (image_digest or "").strip()
+    if not _DIGEST_RE.match(value):
+        raise SandboxExecutionError(
+            "SANDBOX_IMAGE_NOT_PINNED: expected 'registry/image@sha256:<64 hex>' "
+            f"but got {value!r}. Tags, dummy digests and 'latest' are prohibited."
+        )
+    return value
+
 
 def _redact_output(value: str) -> str:
-    """Safely redacts secrets from sandbox output logs."""
+    """Redacts secrets from sandbox output. Fails closed if redaction errors."""
     try:
         from orion_api.logging import redact_string
 
         return redact_string(value)
     except Exception:
-        return value
+        # Never persist/log potentially secret output when redaction is broken.
+        return "[REDACTION_FAILED_OUTPUT_WITHHELD]"
 
 
 class SandboxExecutionError(Exception):
@@ -139,13 +159,18 @@ class LocalIsolatedSandboxAdapter:
     ) -> dict[str, Any]:
         """Executes a command in the sandbox with sanitized environment and timeout."""
         settings = get_settings()
-        if not settings.enable_sandbox_execution and settings.app_env == "production":
+        if not settings.enable_sandbox_execution:
             raise PermissionError(
-                "SANDBOX_EXECUTION_DISABLED: Execution in host sandbox is disabled in production without container runtime."
+                "SANDBOX_EXECUTION_DISABLED: Ephemeral sandbox execution is disabled by policy."
             )
         if settings.app_env == "production":
             raise PermissionError(
                 "HOST_SANDBOX_PROHIBITED: Untrusted repository code must never execute on the host in production."
+            )
+        if settings.app_env != "test" and not settings.sandbox_allow_local:
+            raise PermissionError(
+                "LOCAL_SANDBOX_PROHIBITED: Host subprocess execution is restricted to explicitly "
+                "trusted test fixtures. Configure SANDBOX_ADAPTER=docker for development/production."
             )
 
         if not argv or not argv[0]:
@@ -272,6 +297,7 @@ class DockerIsolatedSandboxAdapter:
         self.active_sandboxes: dict[str, Path] = {}
         self.sandbox_limits: dict[str, dict[str, Any]] = {}
         self.sandbox_images: dict[str, str] = {}
+        self.containers: dict[str, str] = {}
         self._local_fallback = LocalIsolatedSandboxAdapter(self.base_dir)
 
     def _resolve_safe_path(self, sandbox_id: str, rel_path: str) -> Path:
@@ -303,13 +329,14 @@ class DockerIsolatedSandboxAdapter:
             )
 
         sandbox_id = f"sbx-docker-{run_id}"
+        image = validate_runner_image_digest(image_digest or settings.sandbox_image_digest)
         sandbox_path = self.base_dir / sandbox_id
         if sandbox_path.exists():
             shutil.rmtree(sandbox_path, ignore_errors=True)
         sandbox_path.mkdir(parents=True, exist_ok=True)
         self.active_sandboxes[sandbox_id] = sandbox_path
         self.sandbox_limits[sandbox_id] = limits or {}
-        self.sandbox_images[sandbox_id] = image_digest or settings.sandbox_image_digest
+        self.sandbox_images[sandbox_id] = image
         self._local_fallback.active_sandboxes[sandbox_id] = sandbox_path
         self._local_fallback.sandbox_limits[sandbox_id] = limits or {}
         return sandbox_id
@@ -334,13 +361,21 @@ class DockerIsolatedSandboxAdapter:
         max_timeout = limits.get("timeout_s", 120)
         effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
         image = self.sandbox_images.get(sandbox_id) or settings.sandbox_image_digest
+        validate_runner_image_digest(image)
         container_cwd = "/workspace" if not cwd else "/workspace/" + cwd.replace("\\", "/").strip("/")
+        safe_name = "orion-" + re.sub(r"[^A-Za-z0-9_.-]", "-", sandbox_id)[:55]
 
         docker_argv = [
             docker_exe,
             "run",
             "--rm",
             "--init",
+            "--name",
+            safe_name,
+            "--label",
+            "orion.sandbox=true",
+            "--label",
+            f"orion.run={safe_name}",
             "--network",
             "none",
             "--security-opt=no-new-privileges:true",
@@ -356,6 +391,8 @@ class DockerIsolatedSandboxAdapter:
             "--read-only",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=64m",
+            "--tmpfs",
+            "/run:rw,noexec,nosuid,size=8m",
             "-v",
             f"{work_dir}:/workspace:rw",
             "-w",
@@ -371,9 +408,8 @@ class DockerIsolatedSandboxAdapter:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                proc.communicate(), timeout=effective_timeout
-            )
+            self.containers[sandbox_id] = safe_name
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
             return {
                 "exit_code": proc.returncode or 0,
                 "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
@@ -381,6 +417,17 @@ class DockerIsolatedSandboxAdapter:
                 "timed_out": False,
             }
         except TimeoutError:
+            # Docker's --rm only fires when the container exits; a hung container
+            # must be force-removed so it cannot become an orphan.
+            with contextlib.suppress(Exception):
+                await asyncio.create_subprocess_exec(
+                    docker_exe,
+                    "rm",
+                    "-f",
+                    safe_name,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
             if proc:
                 with contextlib.suppress(Exception):
                     proc.kill()
@@ -392,6 +439,8 @@ class DockerIsolatedSandboxAdapter:
             }
         except Exception as exc:
             raise SandboxExecutionError(f"Container execution failed: {exc}") from exc
+        finally:
+            self.containers.pop(sandbox_id, None)
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
         await self._local_fallback.edit(sandbox_id, rel_path, content)
@@ -403,25 +452,84 @@ class DockerIsolatedSandboxAdapter:
         return await self._local_fallback.collect_artifact(sandbox_id, rel_path)
 
     async def destroy(self, sandbox_id: str) -> None:
+        container_name = self.containers.pop(sandbox_id, None)
+        if container_name:
+            docker_exe = shutil.which("docker")
+            if docker_exe:
+                with contextlib.suppress(Exception):
+                    proc = await asyncio.create_subprocess_exec(
+                        docker_exe,
+                        "rm",
+                        "-f",
+                        container_name,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await proc.communicate()
         if sandbox_id in self.active_sandboxes:
             path = self.active_sandboxes.pop(sandbox_id)
             shutil.rmtree(path, ignore_errors=True)
         await self._local_fallback.destroy(sandbox_id)
 
+    async def reconcile_orphan_containers(self) -> list[str]:
+        """Force-removes labeled containers left behind by a crashed worker."""
+        docker_exe = shutil.which("docker")
+        if not docker_exe:
+            return []
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                docker_exe,
+                "ps",
+                "-aq",
+                "--filter",
+                "label=orion.sandbox=true",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await proc.communicate()
+        except Exception:
+            return []
+        container_ids = [line.strip() for line in stdout.decode().splitlines() if line.strip()]
+        removed: list[str] = []
+        for container_id in container_ids:
+            with contextlib.suppress(Exception):
+                rm = await asyncio.create_subprocess_exec(
+                    docker_exe,
+                    "rm",
+                    "-f",
+                    container_id,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await rm.communicate()
+                removed.append(container_id)
+        if removed:
+            logger.warning("Reconciled %s orphan sandbox containers", len(removed))
+        return removed
+
 
 def get_default_sandbox_adapter() -> SandboxAdapter:
-    """Returns the configured sandbox adapter, failing closed in production.
+    """Returns the configured sandbox adapter, failing closed outside tests.
 
-    Production refuses to return the host-local adapter. Untrusted repository code
-    must run inside the hardened container adapter or not at all.
+    Production and development refuse the host-local adapter. Untrusted
+    repository code must run inside the hardened container adapter or not at all.
     """
     settings = get_settings()
     if settings.sandbox_adapter == "docker":
         return DockerIsolatedSandboxAdapter()
 
-    if settings.app_env == "production":
-        raise RuntimeError(
-            "SANDBOX_RUNTIME_REQUIRED: Production requires SANDBOX_ADAPTER=docker and "
-            "ENABLE_SANDBOX_EXECUTION=true. Host execution of untrusted code is prohibited."
+    if settings.app_env == "test":
+        return LocalIsolatedSandboxAdapter()
+
+    if settings.sandbox_allow_local:
+        logger.warning(
+            "Using host-local sandbox because SANDBOX_ALLOW_LOCAL is explicitly enabled. "
+            "This is only acceptable for trusted fixtures."
         )
-    return LocalIsolatedSandboxAdapter()
+        return LocalIsolatedSandboxAdapter()
+
+    raise RuntimeError(
+        "SANDBOX_RUNTIME_REQUIRED: Untrusted code execution requires SANDBOX_ADAPTER=docker "
+        "for development and production. Host execution is prohibited unless "
+        "SANDBOX_ALLOW_LOCAL is explicitly set for trusted fixtures."
+    )

@@ -4,7 +4,9 @@ import hashlib
 import time
 from uuid import uuid4
 
+from orion_api.auth.crypto import encrypt_token
 from orion_api.db.models import Artifact
+from orion_api.logging import redact_string
 from orion_contracts.models import ArtifactKind, CheckStatus
 from orion_contracts.tasks import CheckEvidence
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,9 +52,12 @@ class VerificationRunner:
 
         timed_out = exec_res.get("timed_out", False)
         exit_code = exec_res.get("exit_code", -1)
-        output_log = (
+        raw_log = (
             f"=== STDOUT ===\n{exec_res.get('stdout', '')}\n=== STDERR ===\n{exec_res.get('stderr', '')}"
         )
+        # Redact before hashing/persistence/LLM submission so secrets never become
+        # durable evidence or model context.
+        output_log = redact_string(raw_log)
 
         log_sha = hashlib.sha256(output_log.encode("utf-8")).hexdigest()
 
@@ -78,6 +83,7 @@ class VerificationRunner:
             storage_key=f"evidence/{self.run_id}/{check_name}_{artifact_id}.log",
             sha256=log_sha,
             redaction_level="standard",
+            content_encrypted=encrypt_token(output_log),
         )
         self.db.add(artifact)
         await self.db.commit()

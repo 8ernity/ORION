@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from orion_api.config import get_settings
 from orion_api.db.models import AuditEvent, Installation, Repository, Run, Task, TaskEvent
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus, WorkflowType
 from orion_contracts.policy import ActionProposal, RepoPolicySpec
@@ -37,9 +38,7 @@ def _path_is_prohibited(path: str, policy: RepoPolicySpec) -> bool:
     normalized = path.replace("\\", "/").lstrip("/")
     if not normalized or normalized.startswith("..") or "/../" in normalized:
         return True
-    return any(
-        fnmatch.fnmatch(normalized, pattern) for pattern in policy.prohibited_paths
-    )
+    return any(fnmatch.fnmatch(normalized, pattern) for pattern in policy.prohibited_paths)
 
 
 def extract_changed_paths(diff_output: str) -> list[str]:
@@ -93,10 +92,10 @@ class OrchestrationEngine:
         repo_row = r_res.scalar_one_or_none()
         repo_full_name = repo_row.full_name if repo_row else "org/repo"
 
-        # Create Ephemeral Sandbox
+        # Create Ephemeral Sandbox with a content-addressed runner image.
         sandbox_id = await self.sandbox.create(
             run_id=str(state.run_id),
-            image_digest="sha256:default-runner",
+            image_digest=get_settings().sandbox_image_digest,
             limits={"timeout_s": policy.max_runtime_minutes * 60},
         )
 
@@ -238,9 +237,7 @@ class OrchestrationEngine:
 
             if not diff_output.strip():
                 state.status = RunStatus.BLOCKED
-                state.error = (
-                    "NO_GENUINE_CHANGES: The sandbox produced no staged changes to deliver."
-                )
+                state.error = "NO_GENUINE_CHANGES: The sandbox produced no staged changes to deliver."
                 await self._finalize_run(state, db)
                 return state
 
@@ -302,9 +299,7 @@ class OrchestrationEngine:
                         f"EMERGENCY_DISABLED: Repository {state.repo_id} was disabled prior to external GitHub delivery."
                     )
                 if not repo_entity.enable_repair:
-                    raise PermissionError(
-                        "REPAIR_NOT_CONSENTED: Repository automation has repair disabled."
-                    )
+                    raise PermissionError("REPAIR_NOT_CONSENTED: Repository automation has repair disabled.")
                 if not repo_entity.enable_draft_pr:
                     raise PermissionError(
                         "DRAFT_PR_NOT_CONSENTED: Repository has not opted in to draft pull requests."
@@ -312,9 +307,7 @@ class OrchestrationEngine:
                 if not policy.enabled:
                     raise PermissionError("POLICY_DISABLED: Repository policy is disabled.")
 
-                inst_stmt = select(Installation).where(
-                    Installation.id == repo_entity.installation_id
-                )
+                inst_stmt = select(Installation).where(Installation.id == repo_entity.installation_id)
                 inst_res = await db.execute(inst_stmt)
                 installation = inst_res.scalar_one_or_none()
                 if not installation or not installation.active or installation.suspended_at:
@@ -324,8 +317,7 @@ class OrchestrationEngine:
                 missing_permissions = [
                     permission
                     for permission in _REQUIRED_GITHUB_PERMISSIONS
-                    if str((installation.permissions_json or {}).get(permission, "")).lower()
-                    != "write"
+                    if str((installation.permissions_json or {}).get(permission, "")).lower() != "write"
                 ]
                 if missing_permissions:
                     raise PermissionError(
@@ -342,9 +334,7 @@ class OrchestrationEngine:
                         f"PROTECTED_BRANCH: Refusing to write to protected branch '{target_branch}'."
                     )
 
-                await self.github.create_task_branch(
-                    repo_full_name, target_branch, state.base_commit_sha
-                )
+                await self.github.create_task_branch(repo_full_name, target_branch, state.base_commit_sha)
 
                 try:
                     await self.github.commit_and_push_changes(
@@ -443,9 +433,7 @@ class OrchestrationEngine:
         deleted_files: list[str] = []
         for path in extract_changed_paths(diff_output):
             if _path_is_prohibited(path, policy):
-                raise PermissionError(
-                    f"PROHIBITED_DELIVERY_PATH: Refusing to deliver changes to '{path}'."
-                )
+                raise PermissionError(f"PROHIBITED_DELIVERY_PATH: Refusing to deliver changes to '{path}'.")
             try:
                 changed_files[path] = await self.sandbox.collect_artifact(sandbox_id, path)
             except FileNotFoundError:

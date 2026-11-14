@@ -94,6 +94,26 @@ export interface GitHubInstallation {
   account_type: string;
   permissions: Record<string, string>;
   active: boolean;
+  verified?: boolean;
+}
+
+export interface WorkspaceMembership {
+  workspace_id: string;
+  workspace_name: string;
+  role: string;
+}
+
+export interface CurrentUser {
+  id: string;
+  github_user_id: number;
+  display_name: string;
+  workspaces: WorkspaceMembership[];
+}
+
+export interface InstallationSetup {
+  state: string;
+  install_url: string;
+  expires_at: string;
 }
 
 export interface CIRun {
@@ -107,6 +127,8 @@ export interface CIRun {
   html_url?: string | null;
   created_at: string;
   can_repair: boolean;
+  /** "github" is a real Actions run; "orion" is an ORION task row, not a GitHub conclusion. */
+  source?: "github" | "orion";
 }
 
 export interface TaskSummary {

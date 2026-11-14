@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -32,6 +33,7 @@ async def setup_enrolled_repo(test_session: AsyncSession) -> dict[str, Any]:
         workspace_id=ws.id,
         github_installation_id=777777,
         active=True,
+        verified_at=datetime.utcnow(),
     )
     test_session.add(inst)
     await test_session.flush()
@@ -173,7 +175,11 @@ async def test_disabled_repo_ignores_webhook(
 
     payload = {
         "action": "completed",
-        "workflow_run": {"id": 12345, "conclusion": "failure"},
+        "workflow_run": {
+            "id": 12345,
+            "conclusion": "failure",
+            "head_sha": "d" * 40,
+        },
         "repository": {"id": 666666, "full_name": "test-org/test-repo"},
         "installation": {"id": 777777},
     }

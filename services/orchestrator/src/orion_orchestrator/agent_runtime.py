@@ -143,10 +143,12 @@ class AgentExecutionRuntime:
         sandbox_service: SandboxService | None = None,
         registry: ProviderRegistry | None = None,
         max_turns: int = 10,
+        allow_env_fallback: bool = True,
     ) -> None:
         self.sandbox_service = sandbox_service or get_sandbox_service()
         self.registry = registry or get_provider_registry()
         self.max_turns = max_turns
+        self.allow_env_fallback = allow_env_fallback
 
     def _resolve_provider_and_model(
         self, model_spec: str, explicit_provider: str | None = None
@@ -178,7 +180,11 @@ class AgentExecutionRuntime:
                 target_model = defaults.get(provider, "gemini-3.1-flash-lite")
 
             fallbacks: list[tuple[str, str]] = []
-            if os.getenv("ENABLE_MODEL_FALLBACK", "true").lower() in ("true", "1", "yes"):
+            if self.allow_env_fallback and os.getenv("ENABLE_MODEL_FALLBACK", "true").lower() in (
+                "true",
+                "1",
+                "yes",
+            ):
                 if provider != "groq" and os.getenv("GROQ_API_KEY"):
                     fallbacks.append(("groq", "qwen/qwen3.8-27b"))
                 if provider != "gemini" and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
@@ -453,6 +459,16 @@ class AgentExecutionRuntime:
             return await self._run_offline_turn(sandbox_id, user_prompt)
 
         primary_prov, primary_mod, fallback_chain = self._resolve_provider_and_model(model)
+        if not self.allow_env_fallback:
+            registered = set(self.registry.registered_names())
+            fallback_chain = [item for item in fallback_chain if item[0] in registered]
+            if primary_prov not in registered:
+                if not registered:
+                    raise RuntimeError(
+                        "NO_WORKSPACE_MODEL_CREDENTIAL: This workspace has no active model "
+                        "provider credential. Configure one before running the agent."
+                    )
+                primary_prov = sorted(registered)[0]
 
         # Build message history (untrusted inputs never accepted as system or developer roles)
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
