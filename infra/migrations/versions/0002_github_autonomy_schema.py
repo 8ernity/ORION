@@ -108,32 +108,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("provider_credentials") as batch_op:
-        try:
-            batch_op.drop_constraint("uq_workspace_provider", type_="unique")
-            batch_op.drop_index("ix_provider_credentials_workspace_id")
-            batch_op.drop_column("workspace_id")
-        except Exception:
-            pass
-
-    with op.batch_alter_table("repositories") as batch_op:
-        try:
-            batch_op.drop_column("last_synced_at")
-            batch_op.drop_column("enable_draft_pr")
-            batch_op.drop_column("enable_monitoring")
-            batch_op.drop_column("is_private")
-        except Exception:
-            pass
-
-    with op.batch_alter_table("installations") as batch_op:
-        try:
-            batch_op.drop_column("suspended_at")
-            batch_op.drop_column("target_type")
-            batch_op.drop_column("permissions_json")
-            batch_op.drop_column("account_type")
-            batch_op.drop_column("installation_owner")
-        except Exception:
-            pass
-
-    op.drop_table("outbox_events")
-    op.drop_table("github_account_connections")
+    inspector = sa.inspect(op.get_bind())
+    tables = set(inspector.get_table_names())
+    for table, names in (
+        ("repositories", ("last_synced_at", "enable_draft_pr", "enable_monitoring", "is_private")),
+        ("installations", ("suspended_at", "target_type", "permissions_json", "account_type", "installation_owner")),
+    ):
+        if table not in tables:
+            continue
+        columns = {column["name"] for column in inspector.get_columns(table)}
+        with op.batch_alter_table(table) as batch:
+            for name in names:
+                if name in columns:
+                    batch.drop_column(name)
+    for table in ("outbox_events", "github_account_connections"):
+        if table in tables:
+            op.drop_table(table)

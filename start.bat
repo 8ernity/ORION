@@ -1,5 +1,6 @@
 @echo off
 setlocal
+cd /d "%~dp0"
 
 title ORION Control Plane and Dashboard Launcher
 
@@ -20,27 +21,27 @@ if errorlevel 1 (
 :: 2. Verify Node.js / npm installation
 where npm >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] 'npm' is not found in PATH. Please install Node.js v18 or newer.
+    echo [ERROR] 'npm' is not found in PATH. Please install Node.js v20.9 or newer.
     pause
     exit /b 1
 )
 
 echo [*] Checking dependencies...
-if not exist ".venv" (
-    echo [*] Syncing Python dependencies with uv...
-    call uv sync
-)
+call uv sync --frozen --extra dev
+if errorlevel 1 goto :failed
 
 if not exist "apps\web\node_modules" (
     echo [*] Installing frontend dependencies in apps\web...
     pushd apps\web
-    call npm install
+    call npm ci
+    if errorlevel 1 goto :failed
     popd
 )
 
 echo.
 echo [*] Initializing local database schema...
-call uv run python -c "import asyncio; from orion_api.db.session import init_db; asyncio.run(init_db()); print('  -> Database schema verified (orion.db)')"
+call uv run alembic upgrade head
+if errorlevel 1 goto :failed
 
 echo.
 echo [*] Checking Redis and Celery broker status...
@@ -52,6 +53,7 @@ if errorlevel 1 (
 ) else (
     echo   [+] Redis detected! Launching Celery background worker...
     start "ORION Celery Worker" cmd /k "title ORION Celery Worker && uv run celery -A orion_worker.tasks worker --loglevel=INFO -P solo"
+    start "ORION Outbox Scheduler" cmd /k "title ORION Outbox Scheduler && uv run celery -A orion_worker.tasks beat --loglevel=INFO"
 )
 
 echo.
@@ -96,3 +98,8 @@ echo.
 echo [*] Waiting for Web Dashboard to compile and become ready on http://localhost:3000 ...
 powershell -NoProfile -Command "$ready = $false; for ($i=0; $i -lt 45; $i++) { try { $res = Invoke-WebRequest -Uri 'http://localhost:3000' -UseBasicParsing -TimeoutSec 2; if ($res.StatusCode -eq 200) { $ready = $true; break } } catch { Start-Sleep -Seconds 1 } }; if ($ready) { Write-Host '  [+] Web Dashboard is compiled and ready!' } else { Write-Host '  [!] Server taking longer to compile; opening browser...' }"
 start http://localhost:3000
+exit /b 0
+
+:failed
+echo [ERROR] ORION startup failed. Resolve the error above before launching services.
+exit /b 1

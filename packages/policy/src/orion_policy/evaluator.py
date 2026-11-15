@@ -1,6 +1,7 @@
 """Deterministic policy evaluator enforcing security boundaries and risk classification."""
 
 import fnmatch
+from datetime import datetime, timezone
 
 from orion_contracts.models import RiskClass, ToolActionStatus
 from orion_contracts.policy import (
@@ -109,7 +110,14 @@ class PolicyEvaluator:
         approved_request: ApprovalRequest | None = None,
     ) -> PolicyDecision:
         """Evaluates an action proposal against the current repository policy."""
-        arg_hash = proposal.argument_hash or compute_argument_hash(proposal.arguments)
+        arg_hash = compute_argument_hash(proposal.arguments)
+        if proposal.argument_hash != arg_hash:
+            return PolicyDecision(
+                status=ToolActionStatus.DENIED,
+                risk_class=RiskClass.R4_PROHIBITED,
+                reason="Action arguments changed after their hash was computed",
+                argument_hash=arg_hash,
+            )
 
         # 1. Check if repository automation is globally enabled
         if not policy.enabled and proposal.tool not in ("repo.read", "checks.read", "scanner.read"):
@@ -163,6 +171,22 @@ class PolicyEvaluator:
         if risk == RiskClass.R2_EXTERNAL_REVERSIBLE:
             # If an explicit approval exists, verify it matches exact argument hash
             if approved_request:
+                expires = approved_request.expires_at
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=timezone.utc)
+                if (
+                    approved_request.run_id != proposal.run_id
+                    or approved_request.action_id != proposal.action_id
+                    or approved_request.proposed_tool != proposal.tool
+                    or expires <= datetime.now(timezone.utc)
+                    or approved_request.status.value in ("rejected", "expired")
+                ):
+                    return PolicyDecision(
+                        status=ToolActionStatus.DENIED,
+                        risk_class=risk,
+                        reason="Approval is expired, rejected, or belongs to a different action",
+                        argument_hash=arg_hash,
+                    )
                 if approved_request.argument_hash != arg_hash:
                     return PolicyDecision(
                         status=ToolActionStatus.DENIED,

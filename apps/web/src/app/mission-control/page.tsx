@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -107,13 +109,15 @@ function MissionControlContent() {
   }, [loadRepoContext, searchParams, selectedRepoId]);
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => { void loadData(); }, 0);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     const tabParam = searchParams.get("tab");
-    if (tabParam) setActiveTab(resolveTab(tabParam));
+    const frame = requestAnimationFrame(() => setActiveTab(resolveTab(tabParam)));
+    return () => cancelAnimationFrame(frame);
   }, [searchParams]);
 
   useEffect(() => closeStream, [closeStream]);
@@ -130,8 +134,8 @@ function MissionControlContent() {
       const newTask = await api.triggerCIRunRepair(selectedRepoId, run.id, run.head_sha);
       setMessage(`Enqueued autonomous CI repair task ${newTask.task_id.slice(0, 8)}`);
       await loadData();
-    } catch (err: any) {
-      setMessage(`Failed to start CI repair: ${err?.message || "Error"}`);
+    } catch (err: unknown) {
+      setMessage(`Failed to start CI repair: ${(err instanceof Error ? err.message : "Error")}`);
     } finally {
       setLoading(false);
     }
@@ -242,7 +246,7 @@ function MissionControlContent() {
     <div className="flex h-full flex-1 flex-col overflow-hidden bg-[#171717] select-none">
       <header className="flex h-12 items-center justify-between border-b border-[#303030] bg-[#202020] px-6">
         <div className="flex items-center gap-3">
-          <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
+          <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
           <h1 className="text-xs font-semibold text-[#F5F5F5]">Mission Control</h1>
           <span className="rounded border border-[#303030] bg-[#262626] px-2 py-0.5 font-mono text-[10px] text-[#949494]">
             Autonomous Engine
@@ -533,6 +537,9 @@ function MissionControlContent() {
                     </span>
                   </div>
                   <p className="text-xs text-zinc-300">{appr.reason}</p>
+                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/20 p-3 text-xs">
+                      {JSON.stringify(appr.arguments, null, 2)}
+                    </pre>
                   <div className="font-mono text-[11px] text-zinc-500">
                     Argument Hash: {appr.argument_hash}
                   </div>
@@ -763,7 +770,7 @@ function MissionControlContent() {
                           <CheckCircle2 className="h-3.5 w-3.5" /> Draft pull request created
                         </div>
                       ) : null}
-                      {selectedTask.result.html_url ? (
+                      {typeof selectedTask.result.html_url === "string" ? (
                         <a
                           href={String(selectedTask.result.html_url)}
                           target="_blank"
@@ -773,7 +780,7 @@ function MissionControlContent() {
                           {String(selectedTask.result.html_url)}
                         </a>
                       ) : null}
-                      {selectedTask.result.number ? (
+                      {typeof selectedTask.result.number === "number" ? (
                         <div className="mt-1 font-mono text-[10px] text-zinc-500">
                           PR #{String(selectedTask.result.number)}
                         </div>

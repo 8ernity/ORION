@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { useEffect, useState } from "react";
 import {
   Cpu,
@@ -7,13 +9,10 @@ import {
   XCircle,
   AlertTriangle,
   RotateCcw,
-  Key,
   ShieldCheck,
   FolderGit2,
   RefreshCw,
   Link as LinkIcon,
-  ExternalLink,
-  ShieldAlert,
   PowerOff,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
@@ -62,7 +61,7 @@ export default function IntegrationsPage() {
         api.getGithubHealth().catch((e) => ({
           status: "not_configured" as const,
           auth_type: "none",
-          message: e?.message || "Failed to inspect GitHub health",
+          message: (e instanceof Error ? e.message : "Failed to inspect GitHub health"),
         })),
         api.listGitHubConnections().catch(() => []),
         api.listGitHubInstallations().catch(() => []),
@@ -101,8 +100,8 @@ export default function IntegrationsPage() {
       // GitHub's setup redirect returns to the server-side callback, which proves
       // ownership with the linked GitHub token before binding the installation.
       window.location.href = setup.install_url;
-    } catch (err: any) {
-      setConfigMessage(`Installation start failed: ${err?.message || "Unable to reach GitHub"}`);
+    } catch (err: unknown) {
+      setConfigMessage(`Installation start failed: ${(err instanceof Error ? err.message : "Unable to reach GitHub")}`);
       setIsStartingInstall(false);
     }
   };
@@ -114,8 +113,8 @@ export default function IntegrationsPage() {
       if (res?.authorization_url) {
         window.location.href = res.authorization_url;
       }
-    } catch (err: any) {
-      setConfigMessage(`OAuth start failed: ${err?.message || "Unable to reach GitHub"}`);
+    } catch (err: unknown) {
+      setConfigMessage(`OAuth start failed: ${(err instanceof Error ? err.message : "Unable to reach GitHub")}`);
       setIsConnectingGitHub(false);
     }
   };
@@ -124,8 +123,8 @@ export default function IntegrationsPage() {
     try {
       await api.disconnectGitHubConnection(connId);
       await loadData();
-    } catch (err: any) {
-      setConfigMessage(`Disconnect failed: ${err?.message}`);
+    } catch (err: unknown) {
+      setConfigMessage(`Disconnect failed: ${err instanceof Error ? err.message : "Request failed"}`);
     }
   };
 
@@ -141,8 +140,8 @@ export default function IntegrationsPage() {
     try {
       await api.updateRepositoryAutomation(repoId, updates);
       await loadData();
-    } catch (err: any) {
-      setConfigMessage(`Update failed: ${err?.message}`);
+    } catch (err: unknown) {
+      setConfigMessage(`Update failed: ${err instanceof Error ? err.message : "Request failed"}`);
     }
   };
 
@@ -152,8 +151,8 @@ export default function IntegrationsPage() {
       await api.syncInstallationRepositories(installationId);
       setConfigMessage("Installation repositories synchronized from GitHub.");
       await loadData();
-    } catch (err: any) {
-      setConfigMessage(`Sync failed: ${err?.message}`);
+    } catch (err: unknown) {
+      setConfigMessage(`Sync failed: ${err instanceof Error ? err.message : "Request failed"}`);
     } finally {
       setSyncingInstallation(null);
     }
@@ -163,8 +162,8 @@ export default function IntegrationsPage() {
     try {
       await api.emergencyDisableRepo(repoId);
       await loadData();
-    } catch (err: any) {
-      setConfigMessage(`Emergency disable failed: ${err?.message}`);
+    } catch (err: unknown) {
+      setConfigMessage(`Emergency disable failed: ${err instanceof Error ? err.message : "Request failed"}`);
     }
   };
 
@@ -181,10 +180,10 @@ export default function IntegrationsPage() {
         ...prev,
         [providerName]: { success: result.success, message: result.message },
       }));
-    } catch (err: any) {
+    } catch (err: unknown) {
       setTestResults((prev) => ({
         ...prev,
-        [providerName]: { success: false, message: err?.message || "Connection failed" },
+        [providerName]: { success: false, message: (err instanceof Error ? err.message : "Connection failed") },
       }));
     } finally {
       setTestingProvider(null);
@@ -200,8 +199,8 @@ export default function IntegrationsPage() {
       setConfigMessage(`Credentials updated for ${providerName}.`);
       setKeyInputs((prev) => ({ ...prev, [providerName]: "" }));
       await loadData();
-    } catch (err: any) {
-      setConfigMessage(`Error: ${err?.message || "Failed to configure key"}`);
+    } catch (err: unknown) {
+      setConfigMessage(`Error: ${(err instanceof Error ? err.message : "Failed to configure key")}`);
     } finally {
       setConfiguringProvider(null);
     }
@@ -266,7 +265,7 @@ export default function IntegrationsPage() {
       {/* Header */}
       <header className="flex h-14 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
         <div className="flex items-center gap-3">
-          <img
+          <Image unoptimized
             src="/logo.png"
             alt="ORION Logo"
             width={28}
@@ -623,7 +622,7 @@ export default function IntegrationsPage() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {repos.map((r: any) => (
+                  {repos.map((r) => (
                     <div
                       key={r.id}
                       className="p-3 rounded-lg border border-[#303030] bg-[#1C1C1C] flex flex-col md:flex-row md:items-center justify-between gap-3"

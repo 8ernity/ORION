@@ -1,9 +1,11 @@
 """Celery worker task definitions and queue consumers (Deliverables P1-05, P3-01..P3-05)."""
 
 import asyncio
+import contextlib
 import fnmatch
 import logging
 import shutil
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -11,7 +13,13 @@ from celery import Celery
 from orion_api.config import get_settings
 from orion_api.db.models import Installation, RepoPolicy, Repository, Run, Task
 from orion_api.db.session import get_db_context
-from orion_api.leases import acquire_run_lease, release_run_lease
+from orion_api.leases import (
+    LEASE_HEARTBEAT_SECONDS,
+    acquire_run_lease,
+    heartbeat_run_lease,
+    release_run_lease,
+    verify_run_lease,
+)
 from orion_api.logging import redact_data, redact_string
 from orion_api.outbox import dispatch_pending_outbox_events, reap_stuck_outbox_events
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
@@ -161,6 +169,9 @@ async def run_task_async(task_id_str: str, run_id_str: str) -> dict[str, Any]:
             logger.error("Run/task mismatch; refusing execution", extra={"run_id": run_id_str})
             return {"status": "error", "reason": "Run does not belong to task"}
 
+        if RunStatus(task.status).is_terminal or RunStatus(run.status).is_terminal:
+            return {"status": "duplicate", "reason": "Task or run is already terminal"}
+
         leased = await acquire_run_lease(
             db,
             task_id=task.id,
@@ -175,16 +186,75 @@ async def run_task_async(task_id_str: str, run_id_str: str) -> dict[str, Any]:
             )
             return {"status": "duplicate", "reason": "Run lease is held by another worker"}
 
+        attempt = int(run.attempt or 1)
+        execution = asyncio.create_task(_execute_leased_run(db, task, run, owner))
+        watchdog = asyncio.create_task(_watch_run(task.id, run.id, attempt, owner))
         try:
-            return await _execute_leased_run(db, task, run, owner)
+            done, _ = await asyncio.wait(
+                {execution, watchdog},
+                timeout=get_settings().max_runtime_minutes * 60,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if execution in done:
+                outcome = await execution
+            else:
+                execution.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await execution
+                await db.rollback()
+                reason = await watchdog if watchdog in done else "Run exceeded its wall-clock budget"
+                outcome = {"status": "failed", "reason": reason}
+            await db.refresh(task)
+            await db.refresh(run)
+            if outcome.get("status") in ("failed", "blocked"):
+                terminal = RunStatus.BLOCKED if outcome["status"] == "blocked" else RunStatus.FAILED
+                if not RunStatus(task.status).is_terminal:
+                    task.status = terminal.value
+                    task.updated_at = datetime.utcnow()
+                if not RunStatus(run.status).is_terminal or run.finished_at is None:
+                    run.status = task.status if RunStatus(task.status).is_terminal else terminal.value
+                    run.finished_at = datetime.utcnow()
+                run.result_json = {**(run.result_json or {}), "error": redact_string(str(outcome.get("reason", "Execution failed")))}
+                await db.commit()
+            return outcome
+        except Exception as exc:
+            await db.rollback()
+            await db.refresh(task)
+            await db.refresh(run)
+            if not RunStatus(task.status).is_terminal:
+                task.status = RunStatus.FAILED.value
+            if not RunStatus(run.status).is_terminal:
+                run.status = RunStatus.FAILED.value
+                run.finished_at = datetime.utcnow()
+            run.result_json = {"error": redact_string(str(exc))}
+            await db.commit()
+            return {"status": "failed", "reason": redact_string(str(exc))}
         finally:
+            for pending in (execution, watchdog):
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pending
             await release_run_lease(
                 db,
-                task_id=task.id,
-                run_id=run.id,
-                attempt=int(run.attempt or 1),
+                task_id=task_id_str,
+                run_id=run_id_str,
+                attempt=attempt,
                 owner=owner,
             )
+
+
+async def _watch_run(task_id: str, run_id: str, attempt: int, owner: str) -> str:
+    """Renew ownership using an independent transaction; stop on cancellation or lost lease."""
+    while True:
+        await asyncio.sleep(LEASE_HEARTBEAT_SECONDS)
+        async with get_db_context() as db:
+            task_status = await db.scalar(select(Task.status).where(Task.id == task_id))
+            if task_status is None or RunStatus(task_status).is_terminal:
+                return "Task was cancelled or finalized"
+            if not await heartbeat_run_lease(
+                db, task_id=task_id, run_id=run_id, attempt=attempt, owner=owner
+            ):
+                return "Run execution lease was lost"
 
 
 async def _execute_leased_run(
@@ -279,6 +349,10 @@ async def _execute_leased_run(
         return {"status": "failed", "reason": "No policy configured for repository"}
 
     policy = RepoPolicySpec.model_validate(policy_row.policy_json)
+    policy.require_approval_for_draft_pr = policy.require_approval_for_draft_pr or repo.require_approval
+    policy.max_runtime_minutes = min(policy.max_runtime_minutes, repo.max_runtime_minutes, settings.max_runtime_minutes)
+    policy.max_model_cost_usd = min(policy.max_model_cost_usd, repo.max_cost_usd, settings.max_model_cost_usd)
+    policy.max_repair_cycles = min(policy.max_repair_cycles, repo.max_repair_attempts, settings.max_repair_cycles)
     if not policy.enabled:
         logger.warning("Repository policy is disabled; failing closed", extra={"repo_id": task.repo_id})
         run.status = RunStatus.FAILED.value
@@ -293,6 +367,16 @@ async def _execute_leased_run(
         run.status = RunStatus.FAILED.value
         await db.commit()
         return {"status": "failed", "reason": "GitHub installation authentication failed"}
+
+    if run.delivery_checkpoint_encrypted:
+        from orion_orchestrator.engine import OrchestrationEngine
+
+        delivery_engine = OrchestrationEngine(
+            gateway=MockModelGateway(), broker=ToolBroker(), sandbox=get_default_sandbox_adapter(), github=github,
+            delivery_guard=lambda: _check_delivery_lease(task.id, run.id, int(run.attempt or 1), owner),
+        )
+        final = await delivery_engine.resume_delivery(run, policy, db)
+        return {"status": final.status.value, "error": final.error}
 
     untrusted_input = await _build_untrusted_input(run, task, repo, github)
 
@@ -362,6 +446,7 @@ async def _execute_leased_run(
             broker=ToolBroker(),
             sandbox=sandbox,
             github=github,
+            delivery_guard=lambda: _check_delivery_lease(task.id, run.id, int(run.attempt or 1), owner),
         )
 
         final_state = await engine.run_workflow(state, policy, db, repo_snapshot_path=checkout_dir)
@@ -380,6 +465,15 @@ async def _execute_leased_run(
     finally:
         if checkout_dir:
             shutil.rmtree(checkout_dir, ignore_errors=True)
+
+
+async def _check_delivery_lease(task_id: str, run_id: str, attempt: int, owner: str) -> None:
+    async with get_db_context() as db:
+        task_status = await db.scalar(select(Task.status).where(Task.id == task_id))
+        if task_status is None or RunStatus(task_status).is_terminal:
+            raise PermissionError("TASK_TERMINAL: Publication is no longer authorized")
+        if not await verify_run_lease(db, task_id=task_id, run_id=run_id, attempt=attempt, owner=owner):
+            raise PermissionError("LEASE_LOST: Publication requires a live execution lease")
 
 
 @celery_app.task(name="orion.execute_task", bind=True, max_retries=3)

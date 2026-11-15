@@ -32,6 +32,9 @@ for pkg_path in [
 os.environ["APP_ENV"] = "test"
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ["GITHUB_WEBHOOK_SECRET"] = "test-secret-123456"
+os.environ["ENABLE_SANDBOX_EXECUTION"] = "true"
+os.environ["SANDBOX_ADAPTER"] = "local_isolated"
+os.environ["ENABLE_GITHUB_WRITE_ACTIONS"] = "false"
 
 from orion_api.db.models import Base  # noqa: E402
 from orion_api.db.session import get_db  # noqa: E402

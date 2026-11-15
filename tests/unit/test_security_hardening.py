@@ -83,8 +83,9 @@ async def test_csrf_middleware_allows_matching_token(client: AsyncClient) -> Non
 # ---------------------------------------------------------------------------
 # 3. OR-10 & OR-12: SSRF Guardrails for Model Providers
 # ---------------------------------------------------------------------------
-def test_is_safe_provider_url() -> None:
+def test_is_safe_provider_url(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify SSRF filter blocks private IPs, metadata endpoints, and non-HTTPS."""
+    monkeypatch.setattr("orion_api.routes.models.socket.getaddrinfo", lambda *args: [(2, 1, 6, "", ("8.8.8.8", 443))])
     # Unsafe targets
     assert not is_safe_provider_url("http://localhost:8000", provider="openai", app_env="production")[0]
     assert not is_safe_provider_url("http://127.0.0.1:11434", provider="openai", app_env="production")[0]

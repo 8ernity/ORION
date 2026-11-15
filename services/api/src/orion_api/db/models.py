@@ -250,6 +250,7 @@ class Run(Base):
     # Genuine verification evidence recorded from executed checks and delivery result.
     checks_json: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
     result_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    delivery_checkpoint_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (UniqueConstraint("task_id", "attempt", name="uq_task_attempt"),)
 
@@ -300,6 +301,7 @@ class ToolAction(Base):
     action_id: Mapped[str] = mapped_column(String(36), nullable=False)
     tool: Mapped[str] = mapped_column(String(100), nullable=False)
     argument_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    proposal_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     risk_class: Mapped[str] = mapped_column(String(10), nullable=False)
     policy_decision: Mapped[str] = mapped_column(String(50), nullable=False)
     external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

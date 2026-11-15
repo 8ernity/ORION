@@ -18,14 +18,23 @@ from orion_api.auth.dependencies import (
 )
 from orion_api.db.models import Installation, Message, Repository, Session, User
 from orion_api.db.session import get_db
+from orion_api.services.provider_credentials import load_workspace_provider_credentials
 from orion_api.services.sandbox_service import get_sandbox_service
 from orion_contracts.models import UserRole
-from orion_orchestrator.agent_runtime import get_agent_runtime
+from orion_orchestrator.agent_runtime import AgentExecutionRuntime
+from orion_orchestrator.providers.scoped import build_workspace_registry
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
+
+
+async def _workspace_runtime(workspace_id: str, db: AsyncSession) -> AgentExecutionRuntime:
+    credentials = await load_workspace_provider_credentials(db, workspace_id)
+    return AgentExecutionRuntime(
+        registry=build_workspace_registry(credentials), allow_env_fallback=False,
+    )
 
 
 class CreateSessionRequest(BaseModel):
@@ -227,13 +236,12 @@ async def create_session(
         await db.flush()
 
         # Run real multi-turn agent reasoning and LLM completion
-        runtime = get_agent_runtime()
+        runtime = await _workspace_runtime(session.workspace_id, db)
         turn_res = await runtime.run_turn(
             session_id=session_id,
             user_prompt=body.initial_prompt,
             history=[],
             model=session.model,
-            repo_ref=session.repo_id,
             mode=session.mode,
         )
 
@@ -461,13 +469,12 @@ async def post_message(
     ]
 
     # Execute multi-turn agent reasoning and sandbox tools
-    runtime = get_agent_runtime()
+    runtime = await _workspace_runtime(session.workspace_id, db)
     turn_res = await runtime.run_turn(
         session_id=session_id,
         user_prompt=body.content,
         history=history,
         model=session.model,
-        repo_ref=session.repo_id,
         mode=session.mode,
     )
 

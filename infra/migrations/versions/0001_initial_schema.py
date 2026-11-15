@@ -18,6 +18,13 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    existing = set(sa.inspect(op.get_bind()).get_table_names())
+    core_tables = {'audit_events', 'repositories', 'approvals', 'repo_policies', 'runs', 'installations', 'artifacts', 'task_events', 'workspace_members', 'tool_actions', 'users', 'webhook_deliveries', 'tasks', 'workspaces'}
+    if core_tables.issubset(existing):
+        return
+    if core_tables & existing:
+        raise RuntimeError("Partial unversioned schema detected; restore or migrate it explicitly")
+
     # Users
     op.create_table(
         "users",

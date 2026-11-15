@@ -223,7 +223,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     tables = _tables()
     if "outbox_events" in tables:
+        indexes = {index["name"] for index in sa.inspect(op.get_bind()).get_indexes("outbox_events")}
         with op.batch_alter_table("outbox_events") as batch_op:
+            for name in ("ix_outbox_events_available_at", "ix_outbox_events_locked_at"):
+                if name in indexes:
+                    batch_op.drop_index(name)
             for name in ("locked_by", "locked_at", "available_at"):
                 if name in _columns("outbox_events"):
                     batch_op.drop_column(name)
@@ -250,6 +254,6 @@ def downgrade() -> None:
                 if name in _columns("repositories"):
                     batch_op.drop_column(name)
 
-    for table in ("oauth_states", "auth_sessions"):
+    for table in ("terminal_commands", "messages", "sessions", "provider_credentials", "oauth_states", "auth_sessions"):
         if table in _tables():
             op.drop_table(table)

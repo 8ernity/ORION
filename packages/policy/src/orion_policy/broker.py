@@ -35,7 +35,9 @@ class ToolBroker:
         executor_func: Any = None,
     ) -> tuple[PolicyDecision, Any]:
         """Evaluates policy, checks the action ledger, executes allowed tool, and persists outcomes."""
-        arg_hash = proposal.argument_hash or compute_argument_hash(proposal.arguments)
+        arg_hash = compute_argument_hash(proposal.arguments)
+        if proposal.argument_hash != arg_hash:
+            return self.evaluator.evaluate(proposal, policy), None
 
         # 1. Check Action Ledger for prior completed execution (Idempotency Replay Prevention)
         ledger_stmt = select(ToolAction).where(
@@ -98,6 +100,7 @@ class ToolBroker:
                 action_id=str(proposal.action_id),
                 tool=proposal.tool,
                 argument_hash=arg_hash,
+                proposal_json=proposal.model_dump(mode="json"),
                 risk_class=decision.risk_class.value,
                 policy_decision=decision.status.value,
                 status=decision.status.value,

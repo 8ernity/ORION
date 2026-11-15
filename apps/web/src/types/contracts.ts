@@ -162,7 +162,7 @@ export interface TaskDetail {
   run?: RunDetail | null;
   checks: CheckEvidence[];
   artifacts: ArtifactEvidence[];
-  result?: Record<string, any> | null;
+  result?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
@@ -208,8 +208,8 @@ export interface MessageRecord {
   role: "user" | "assistant" | "system" | "tool";
   content: string;
   reasoning_content?: string | null;
-  tool_call_json?: Record<string, any> | null;
-  verification_json?: Record<string, any> | null;
+  tool_call_json?: { tool?: string; exit_code?: number; arguments?: Record<string, unknown>; calls?: unknown[] } | null;
+  verification_json?: Record<string, unknown> | null;
   created_at: string;
 }
 

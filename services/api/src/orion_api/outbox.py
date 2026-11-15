@@ -125,7 +125,7 @@ async def dispatch_pending_outbox_events(
             if event.event_type not in KNOWN_EVENT_TYPES:
                 raise RuntimeError(f"UNKNOWN_OUTBOX_EVENT: '{event.event_type}' has no registered consumer.")
             if broker_callable is None:
-                if get_settings().app_env == "production":
+                if get_settings().app_env != "test":
                     raise RuntimeError(
                         "OUTBOX_BROKER_UNAVAILABLE: No broker acknowledgement callable is configured."
                     )

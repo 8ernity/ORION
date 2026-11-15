@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from orion_api.db.models import Installation, Repository, Run, Task, Workspace
@@ -111,9 +111,9 @@ async def _seed(
 
 def _state(ids: dict[str, str], workflow_type: WorkflowType, untrusted: dict[str, Any]) -> GraphState:
     return GraphState(
-        task_id=ids["task_id"],
-        run_id=ids["run_id"],
-        repo_id=ids["repo_id"],
+        task_id=UUID(ids["task_id"]),
+        run_id=UUID(ids["run_id"]),
+        repo_id=UUID(ids["repo_id"]),
         workflow_type=workflow_type,
         status=RunStatus.PLANNING,
         base_commit_sha="a" * 40,

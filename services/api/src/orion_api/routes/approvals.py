@@ -9,15 +9,31 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     verify_workspace_access,
 )
-from orion_api.db.models import Approval, Run, Task, User
+from orion_api.db.models import Approval, OutboxEvent, Run, Task, ToolAction, User
 from orion_api.db.session import get_db
-from orion_contracts.models import ApprovalStatus, RiskClass, UserRole
+from orion_contracts.models import ApprovalStatus, RiskClass, RunStatus, UserRole
 from orion_contracts.policy import ApprovalRequest
 from pydantic import BaseModel
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
+
+
+async def _approval_response(approval: Approval, db: AsyncSession, reason: str = "Human approval required") -> ApprovalRequest:
+    action = (await db.execute(select(ToolAction).where(
+        ToolAction.run_id == approval.run_id, ToolAction.action_id == approval.action_id,
+        ToolAction.argument_hash == approval.argument_hash,
+    ))).scalar_one_or_none()
+    proposal = action.proposal_json if action else {}
+    return ApprovalRequest(
+        id=UUID(approval.id), run_id=UUID(approval.run_id), action_id=UUID(approval.action_id),
+        argument_hash=approval.argument_hash, proposed_tool=action.tool if action else "unavailable",
+        arguments=proposal.get("arguments", {}),
+        risk_class=RiskClass(action.risk_class) if action else RiskClass.R2_EXTERNAL_REVERSIBLE,
+        required_role=approval.required_role, status=ApprovalStatus(approval.status), reason=reason,
+        expires_at=approval.expires_at, decided_by=approval.decided_by, decided_at=approval.decided_at,
+    )
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -51,23 +67,7 @@ async def list_pending_approvals(
 
     items = []
     for a in records:
-        items.append(
-            ApprovalRequest(
-                id=UUID(a.id),
-                run_id=UUID(a.run_id),
-                action_id=UUID(a.action_id),
-                argument_hash=a.argument_hash,
-                proposed_tool="",
-                arguments={},
-                risk_class=RiskClass.R2_EXTERNAL_REVERSIBLE,
-                required_role=a.required_role,
-                status=ApprovalStatus(a.status),
-                reason="Human approval required",
-                expires_at=a.expires_at,
-                decided_by=a.decided_by,
-                decided_at=a.decided_at,
-            )
-        )
+        items.append(await _approval_response(a, db))
     return items
 
 
@@ -103,7 +103,7 @@ async def submit_approval_decision(
     try:
         req_role = UserRole(approval.required_role)
     except ValueError:
-        req_role = UserRole.MAINTAINER
+        raise HTTPException(status_code=403, detail="Invalid approval role; action is blocked") from None
 
     # Enforce RBAC access on workspace with required role
     await verify_workspace_access(task.workspace_id, current_user, db, min_role=req_role)
@@ -128,32 +128,32 @@ async def submit_approval_decision(
             detail="Argument hash mismatch: proposed arguments have changed.",
         )
 
-    if decision_req.decision == "approved":
-        approval.status = ApprovalStatus.APPROVED.value
-    elif decision_req.decision == "rejected":
-        approval.status = ApprovalStatus.REJECTED.value
-    else:
+    if decision_req.decision not in ("approved", "rejected"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Decision must be 'approved' or 'rejected'",
         )
 
-    approval.decided_at = datetime.utcnow()
-    approval.decided_by = current_user.id
+    if RunStatus(task.status).is_terminal or RunStatus(run.status).is_terminal:
+        raise HTTPException(status_code=409, detail="The run is already terminal")
+    result = await db.execute(update(Approval).where(
+        Approval.id == approval.id, Approval.status == ApprovalStatus.PENDING.value,
+        Approval.expires_at > datetime.utcnow(),
+    ).values(status=decision_req.decision, decided_at=datetime.utcnow(), decided_by=current_user.id))
+    if not getattr(result, "rowcount", 0):
+        raise HTTPException(status_code=409, detail="Approval was already decided or expired")
+    if run.delivery_checkpoint_encrypted and run.status == RunStatus.AWAITING_APPROVAL.value:
+        if decision_req.decision == "approved":
+            run.status = task.status = RunStatus.QUEUED.value
+            db.add(OutboxEvent(
+                event_type="task.dispatched", aggregate_type="task", aggregate_id=task.id,
+                payload_json={"task_id": task.id, "run_id": run.id},
+            ))
+        else:
+            run.status = task.status = RunStatus.BLOCKED.value
+            run.finished_at = datetime.utcnow()
+            run.result_json = {"error": "Human reviewer rejected delivery"}
+        task.updated_at = datetime.utcnow()
     await db.commit()
-
-    return ApprovalRequest(
-        id=UUID(approval.id),
-        run_id=UUID(approval.run_id),
-        action_id=UUID(approval.action_id),
-        argument_hash=approval.argument_hash,
-        proposed_tool="",
-        arguments={},
-        risk_class=RiskClass.R2_EXTERNAL_REVERSIBLE,
-        required_role=approval.required_role,
-        status=ApprovalStatus(approval.status),
-        reason=decision_req.reason or "Decision recorded",
-        expires_at=approval.expires_at,
-        decided_by=approval.decided_by,
-        decided_at=approval.decided_at,
-    )
+    await db.refresh(approval)
+    return await _approval_response(approval, db, decision_req.reason or "Decision recorded")

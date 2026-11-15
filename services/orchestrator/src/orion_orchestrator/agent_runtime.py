@@ -257,6 +257,8 @@ class AgentExecutionRuntime:
         return "gemini", target_model or "gemini-3.1-flash-lite", []
 
     def _has_active_provider_keys(self) -> bool:
+        if not self.allow_env_fallback:
+            return bool(self.registry.registered_names())
         return any(
             os.getenv(k)
             for k in (
@@ -456,7 +458,7 @@ class AgentExecutionRuntime:
                     "No AI model provider credentials configured in production environment. "
                     "Configure GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or CLOUDFLARE_API_TOKEN."
                 )
-            return await self._run_offline_turn(sandbox_id, user_prompt)
+            return await self._run_offline_turn(sandbox_id, user_prompt, execution_mode=mode)
 
         primary_prov, primary_mod, fallback_chain = self._resolve_provider_and_model(model)
         if not self.allow_env_fallback:
@@ -469,6 +471,8 @@ class AgentExecutionRuntime:
                         "provider credential. Configure one before running the agent."
                     )
                 primary_prov = sorted(registered)[0]
+                from orion_orchestrator.providers.scoped import DEFAULT_MODELS
+                primary_mod = DEFAULT_MODELS[primary_prov]
 
         # Build message history (untrusted inputs never accepted as system or developer roles)
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -567,7 +571,8 @@ class AgentExecutionRuntime:
         )
 
     async def _run_offline_turn(
-        self, sandbox_id: str, prompt: str, error_context: str | None = None
+        self, sandbox_id: str, prompt: str, error_context: str | None = None,
+        execution_mode: str = "autonomous",
     ) -> AgentTurnResult:
         """High-capability fallback when offline or no API keys configured."""
         prompt_lower = prompt.lower()
@@ -580,13 +585,13 @@ class AgentExecutionRuntime:
 
         # Automatically execute relevant tools against sandbox based on user intention
         if "test" in prompt_lower or "pytest" in prompt_lower or "check" in prompt_lower:
-            output, meta = await self.execute_tool(sandbox_id, "run_verification", {"check_name": "pytest"})
+            output, meta = await self.execute_tool(sandbox_id, "run_verification", {"check_name": "pytest"}, execution_mode=execution_mode)
             tool_records.append(meta)
             verification = meta.get("verification")
-            status_text = "PASSED" if verification and verification.get("passed") else "FAILED"
+            status_text = "NOT_RUN" if not verification else ("PASSED" if verification.get("passed") else "FAILED")
             content_lines.append(
-                f"Executed test suite inside sandbox (`{sandbox_id}`).\n\n"
-                f"**Verdict:** `{status_text}` (exit code {verification.get('exit_code') if verification else 1})\n\n"
+                f"Verification request for sandbox `{sandbox_id}`.\n\n"
+                f"**Verdict:** `{status_text}` (exit code {verification.get('exit_code') if verification else 'not_run'})\n\n"
                 f"```text\n{output}\n```"
             )
 

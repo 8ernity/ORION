@@ -418,6 +418,9 @@ class RealGitHubBroker:
         event: str = "COMMENT",
     ) -> dict[str, Any]:
         """Publishes an informational PR review. Strictly forbids autonomous APPROVE or REQUEST_CHANGES."""
+        if not get_settings().enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED")
+        await self._ensure_token()
         if event.upper() in ("APPROVE", "REQUEST_CHANGES"):
             raise PermissionError("ORION platform policy forbids autonomous review approval or merge gating")
 
@@ -450,6 +453,8 @@ class RealGitHubBroker:
         body: str,
     ) -> dict[str, Any]:
         """Posts an execution status or verification comment on an issue."""
+        if not get_settings().enable_github_write_actions:
+            raise PermissionError("GITHUB_WRITE_ACTIONS_DISABLED")
         await self._ensure_token()
         url = f"{self.base_url}/repos/{repo_full_name}/issues/{issue_number}/comments"
         async with httpx.AsyncClient(timeout=30.0) as client:

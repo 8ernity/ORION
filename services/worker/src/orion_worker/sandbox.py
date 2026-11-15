@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,32 @@ from typing import Any, Protocol
 from orion_api.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+def _git_environment() -> dict[str, str]:
+    """No ambient credentials, host hooks, templates, or global Git filters."""
+    return {
+        "PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": os.devnull, "GIT_CONFIG_KEY_1": "init.templateDir",
+        "GIT_CONFIG_VALUE_1": "", "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+async def _bounded_communicate(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    async def drain(stream: asyncio.StreamReader | None) -> bytes:
+        if stream is None:
+            return b""
+        captured = bytearray()
+        truncated = False
+        while chunk := await stream.read(65536):
+            remaining = max(0, 100000 - len(captured))
+            captured.extend(chunk[:remaining])
+            truncated = truncated or len(chunk) > remaining
+        return bytes(captured) + (b"\n[OUTPUT_TRUNCATED]" if truncated else b"")
+    stdout, stderr, _ = await asyncio.gather(drain(proc.stdout), drain(proc.stderr), proc.wait())
+    return stdout, stderr
 
 # A production runner image must be content-addressed. Tags like ``latest`` or
 # the old ``sha256:dummy`` defaults are rejected outright.
@@ -92,6 +119,8 @@ class LocalIsolatedSandboxAdapter:
         return target
 
     async def create(self, run_id: str, image_digest: str, limits: dict[str, Any]) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+            raise ValueError("Invalid sandbox run identifier")
         sandbox_id = f"sbx-{run_id}"
         sandbox_path = self.base_dir / sandbox_id
         if sandbox_path.exists():
@@ -108,7 +137,11 @@ class LocalIsolatedSandboxAdapter:
         # An empty reference means "start from an empty tree" (e.g. unit tests).
         # Never interpret it as the process working directory.
         source_path = Path(repo_snapshot_ref) if repo_snapshot_ref else None
+        if source_path is not None and not source_path.is_dir():
+            raise FileNotFoundError("Repository snapshot is unavailable")
         if source_path is not None and source_path.exists() and source_path.is_dir():
+            if any(path.is_symlink() for path in source_path.rglob("*")):
+                raise PermissionError("Repository snapshots must not contain symlinks")
             # Copy source snapshot into sandbox
             for item in source_path.iterdir():
                 if item.name == ".git":
@@ -126,8 +159,11 @@ class LocalIsolatedSandboxAdapter:
             cwd=str(root),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=_git_environment(),
         )
         await proc.communicate()
+        if proc.returncode:
+            raise SandboxExecutionError("Failed to initialize Git baseline")
 
         proc2 = await asyncio.create_subprocess_exec(
             "git",
@@ -136,8 +172,11 @@ class LocalIsolatedSandboxAdapter:
             cwd=str(root),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=_git_environment(),
         )
         await proc2.communicate()
+        if proc2.returncode:
+            raise SandboxExecutionError("Failed to stage Git baseline")
 
         proc3 = await asyncio.create_subprocess_exec(
             "git",
@@ -146,13 +185,17 @@ class LocalIsolatedSandboxAdapter:
             "-c",
             "user.email=orion@system.local",
             "commit",
+            "--allow-empty",
             "-m",
             f"Initial baseline checkout at {sha}",
             cwd=str(root),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=_git_environment(),
         )
         await proc3.communicate()
+        if proc3.returncode:
+            raise SandboxExecutionError("Failed to commit Git baseline")
 
     async def exec(
         self, sandbox_id: str, argv: list[str], cwd: str = "", timeout_s: int = 120
@@ -217,8 +260,9 @@ class LocalIsolatedSandboxAdapter:
                 env=sanitized_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=sys.platform != "win32",
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(_bounded_communicate(proc), timeout=effective_timeout)
             exit_code = proc.returncode or 0
             stdout_str = _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000])
             stderr_str = _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000])
@@ -235,13 +279,23 @@ class LocalIsolatedSandboxAdapter:
                     if sys.platform == "win32":
                         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
                     else:
-                        proc.kill()
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    await proc.wait()
             return {
                 "exit_code": -1,
                 "stdout": "",
                 "stderr": f"Command timed out after {int(effective_timeout) if effective_timeout == int(effective_timeout) else effective_timeout}s",
                 "timed_out": True,
             }
+        except asyncio.CancelledError:
+            if proc and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    if sys.platform == "win32":
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                    else:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    await proc.wait()
+            raise
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
         """Writes or modifies a file within the sandbox."""
@@ -298,6 +352,7 @@ class DockerIsolatedSandboxAdapter:
         self.sandbox_limits: dict[str, dict[str, Any]] = {}
         self.sandbox_images: dict[str, str] = {}
         self.containers: dict[str, str] = {}
+        self.execution_locks: dict[str, asyncio.Lock] = {}
         self._local_fallback = LocalIsolatedSandboxAdapter(self.base_dir)
 
     def _resolve_safe_path(self, sandbox_id: str, rel_path: str) -> Path:
@@ -316,6 +371,8 @@ class DockerIsolatedSandboxAdapter:
 
     async def create(self, run_id: str, image_digest: str, limits: dict[str, Any]) -> str:
         settings = get_settings()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+            raise ValueError("Invalid sandbox run identifier")
         if not settings.enable_sandbox_execution:
             raise PermissionError(
                 "SANDBOX_EXECUTION_DISABLED: Ephemeral sandbox execution is disabled by policy."
@@ -347,7 +404,18 @@ class DockerIsolatedSandboxAdapter:
     async def exec(
         self, sandbox_id: str, argv: list[str], cwd: str = "", timeout_s: int = 120
     ) -> dict[str, Any]:
+        lock = self.execution_locks.setdefault(sandbox_id, asyncio.Lock())
+        async with lock:
+            return await self._exec(sandbox_id, argv, cwd, timeout_s)
+
+    async def _exec(
+        self, sandbox_id: str, argv: list[str], cwd: str = "", timeout_s: int = 120
+    ) -> dict[str, Any]:
         settings = get_settings()
+        if not settings.enable_sandbox_execution:
+            raise PermissionError("SANDBOX_EXECUTION_DISABLED")
+        if not argv or not argv[0]:
+            raise ValueError("Empty command")
         docker_exe = shutil.which("docker")
         if not docker_exe:
             raise SandboxExecutionError(
@@ -362,7 +430,8 @@ class DockerIsolatedSandboxAdapter:
         effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
         image = self.sandbox_images.get(sandbox_id) or settings.sandbox_image_digest
         validate_runner_image_digest(image)
-        container_cwd = "/workspace" if not cwd else "/workspace/" + cwd.replace("\\", "/").strip("/")
+        resolved_cwd = self._resolve_safe_path(sandbox_id, cwd or ".")
+        container_cwd = "/workspace/" + resolved_cwd.relative_to(work_dir.resolve()).as_posix()
         safe_name = "orion-" + re.sub(r"[^A-Za-z0-9_.-]", "-", sandbox_id)[:55]
 
         docker_argv = [
@@ -409,7 +478,7 @@ class DockerIsolatedSandboxAdapter:
                 stderr=asyncio.subprocess.PIPE,
             )
             self.containers[sandbox_id] = safe_name
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(_bounded_communicate(proc), timeout=effective_timeout)
             return {
                 "exit_code": proc.returncode or 0,
                 "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
@@ -440,13 +509,26 @@ class DockerIsolatedSandboxAdapter:
         except Exception as exc:
             raise SandboxExecutionError(f"Container execution failed: {exc}") from exc
         finally:
+            if sandbox_id in self.containers:
+                with contextlib.suppress(Exception):
+                    cleanup = await asyncio.create_subprocess_exec(
+                        docker_exe, "rm", "-f", safe_name,
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    await asyncio.wait_for(cleanup.wait(), timeout=10)
             self.containers.pop(sandbox_id, None)
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
         await self._local_fallback.edit(sandbox_id, rel_path, content)
 
     async def diff(self, sandbox_id: str) -> str:
-        return await self._local_fallback.diff(sandbox_id)
+        # Repository code can modify .git/config and install Git hooks/filters.
+        # Never execute Git against a post-execution checkout on the host.
+        for argv in (["git", "add", "-A"], ["git", "diff", "--cached", "--no-ext-diff", "--no-color"]):
+            result = await self.exec(sandbox_id, argv)
+            if result["exit_code"] != 0:
+                raise SandboxExecutionError("Sandbox Git diff failed: " + result["stderr"])
+        return str(result["stdout"])
 
     async def collect_artifact(self, sandbox_id: str, rel_path: str) -> str:
         return await self._local_fallback.collect_artifact(sandbox_id, rel_path)

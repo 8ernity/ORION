@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -139,7 +141,7 @@ function CIMonitorContent() {
     <div className="flex h-screen flex-1 flex-col overflow-hidden bg-[#171717] text-[#F5F5F5] select-none">
       <header className="flex h-12 items-center justify-between border-b border-[#303030] bg-[#202020] px-6">
         <div className="flex items-center gap-3">
-          <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
+          <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
           <div>
             <h1 className="text-xs font-semibold text-[#F5F5F5]">Autonomous CI Monitor</h1>
             <p className="text-[10px] font-mono text-[#949494]">

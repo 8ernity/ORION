@@ -1,33 +1,23 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
-  ArrowRight,
-  Bot,
-  Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Code2,
-  Copy,
   Cpu,
   FileCode,
-  FileText,
   Folder,
   FolderOpen,
   GitBranch,
-  GitCommit,
-  GitCompare,
   Loader2,
-  Play,
   RefreshCw,
   Save,
   Send,
   Terminal as TerminalIcon,
   X,
-  XCircle,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import {
@@ -109,7 +99,12 @@ export function WorkspaceView({
         if (currentId) {
           const s = await api.getSession(currentId);
           setSession(s);
-          await loadWorkspaceData(currentId);
+          const [msgs, files, diffData] = await Promise.all([
+            api.listMessages(currentId), api.getWorkspaceFiles(currentId), api.getWorkspaceDiff(currentId),
+          ]);
+          setMessages(msgs);
+          setFileTree(files);
+          setGitDiff(diffData.diff || "");
         }
       } catch (err) {
         console.error("Workspace init error:", err);
@@ -233,7 +228,7 @@ export function WorkspaceView({
         const diffData = await api.getWorkspaceDiff(sessionId).catch(() => ({ diff: "" }));
         setGitDiff(diffData.diff || "");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setTerminalHistory((prev) => [
         ...prev,
         {
@@ -355,7 +350,7 @@ export function WorkspaceView({
       <header className="flex h-12 items-center justify-between border-b border-[#303030] px-4 bg-[#202020] shrink-0">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
-            <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
+            <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
             <h1 className="text-xs font-semibold text-[#F5F5F5] max-w-xs truncate">
               {session?.title || "Engineering Workspace"}
             </h1>
@@ -446,7 +441,7 @@ export function WorkspaceView({
                   >
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="font-semibold text-[11px] text-[#F5F5F5] flex items-center gap-1.5">
-                        {!isUser && <img src="/logo.png" alt="ORION" className="h-3.5 w-3.5 object-contain" />}
+                        {!isUser && <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION" className="h-3.5 w-3.5 object-contain" />}
                         {isUser ? "You" : "ORION Agent"}
                       </span>
                       <span className="text-[10px] text-[#666666] font-mono">
@@ -633,7 +628,7 @@ export function WorkspaceView({
                 ].map((t) => (
                   <button
                     key={t.id}
-                    onClick={() => setActiveConsoleTab(t.id as any)}
+                    onClick={() => setActiveConsoleTab(t.id as "terminal" | "git" | "tests")}
                     className={`h-full border-b-2 px-1 text-xs font-medium transition ${
                       activeConsoleTab === t.id
                         ? "border-[#F5F5F5] text-[#F5F5F5]"

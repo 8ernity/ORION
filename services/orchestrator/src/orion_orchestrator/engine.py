@@ -1,14 +1,18 @@
 """Orchestration engine coordinating specialist nodes and task state machine (Deliverables P2-01, P2-06, P3-01..P3-05)."""
 
 import fnmatch
+import hashlib
+import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID, uuid5
 
+from orion_api.auth.crypto import decrypt_token, encrypt_token
 from orion_api.config import get_settings
-from orion_api.db.models import AuditEvent, Installation, Repository, Run, Task, TaskEvent
+from orion_api.db.models import AuditEvent, Installation, RepoPolicy, Repository, Run, Task, TaskEvent
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus, WorkflowType
 from orion_contracts.policy import ActionProposal, RepoPolicySpec
 from orion_contracts.tasks import ExecutionPlan
@@ -63,12 +67,17 @@ class OrchestrationEngine:
         sandbox: SandboxAdapter,
         github: GitHubBroker,
         lock_manager: BranchLockManager | None = None,
+        delivery_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.gateway = gateway
         self.broker = broker
         self.sandbox = sandbox
         self.github = github
+        if lock_manager is None and get_settings().app_env == "production":
+            from redis.asyncio import Redis
+            lock_manager = BranchLockManager(Redis.from_url(get_settings().redis_url))
         self.lock_manager = lock_manager or BranchLockManager()
+        self.delivery_guard = delivery_guard
 
     async def run_workflow(
         self,
@@ -268,144 +277,9 @@ class OrchestrationEngine:
                 await self._finalize_run(state, db)
                 return state
 
-            # 6. Deliverer Node
-            state.status = RunStatus.DELIVERING
-            await self._update_run_status(state, db)
-
-            pr_title = f"[ORION] {plan.objective}"
-            if state.workflow_type == WorkflowType.ISSUE_TO_PR:
-                issue_num = state.untrusted_input.get("issue", {}).get("number", 1)
-                pr_title = f"[ORION] Fix issue #{issue_num}: {plan.objective}"
-
-            # Check if creating Draft PR requires human approval
-            pr_proposal = ActionProposal(
-                run_id=state.run_id,
-                action_id=uuid4(),
-                tool="pr.create_draft",
-                arguments={"branch": target_branch, "title": pr_title},
-                target_repo_id=state.repo_id,
-                target_branch=target_branch,
+            return await self._deliver(
+                state, policy, db, repo_full_name, changed_files, deleted_files, diff_output
             )
-
-            async def perform_pr_delivery() -> dict[str, Any]:
-                # 1. Revalidate consent, installation status and permissions immediately
-                #    before any external GitHub write. Values cached earlier in the run
-                #    are never trusted (Finding OR-07, OR-14).
-                repo_check_stmt = select(Repository).where(Repository.id == str(state.repo_id))
-                repo_res = await db.execute(repo_check_stmt)
-                repo_entity = repo_res.scalar_one_or_none()
-                if not repo_entity or not repo_entity.enabled:
-                    raise PermissionError(
-                        f"EMERGENCY_DISABLED: Repository {state.repo_id} was disabled prior to external GitHub delivery."
-                    )
-                if not repo_entity.enable_repair:
-                    raise PermissionError("REPAIR_NOT_CONSENTED: Repository automation has repair disabled.")
-                if not repo_entity.enable_draft_pr:
-                    raise PermissionError(
-                        "DRAFT_PR_NOT_CONSENTED: Repository has not opted in to draft pull requests."
-                    )
-                if not policy.enabled:
-                    raise PermissionError("POLICY_DISABLED: Repository policy is disabled.")
-
-                inst_stmt = select(Installation).where(Installation.id == repo_entity.installation_id)
-                inst_res = await db.execute(inst_stmt)
-                installation = inst_res.scalar_one_or_none()
-                if not installation or not installation.active or installation.suspended_at:
-                    raise PermissionError(
-                        "INSTALLATION_INACTIVE: GitHub App installation is missing, suspended, or deleted."
-                    )
-                missing_permissions = [
-                    permission
-                    for permission in _REQUIRED_GITHUB_PERMISSIONS
-                    if str((installation.permissions_json or {}).get(permission, "")).lower() != "write"
-                ]
-                if missing_permissions:
-                    raise PermissionError(
-                        "INSUFFICIENT_GITHUB_PERMISSIONS: Delivery requires write access to "
-                        f"{', '.join(missing_permissions)}."
-                    )
-
-                protected = {branch.lower() for branch in policy.protected_branches}
-                if (
-                    target_branch.lower() == repo_entity.default_branch.lower()
-                    or target_branch.lower() in protected
-                ):
-                    raise PermissionError(
-                        f"PROTECTED_BRANCH: Refusing to write to protected branch '{target_branch}'."
-                    )
-
-                await self.github.create_task_branch(repo_full_name, target_branch, state.base_commit_sha)
-
-                try:
-                    await self.github.commit_and_push_changes(
-                        repo_full_name=repo_full_name,
-                        branch_name=target_branch,
-                        commit_message=f"[ORION] {plan.objective}",
-                        changed_files=changed_files,
-                        deleted_files=deleted_files,
-                    )
-                except Exception as exc:
-                    logger.error("Commit and push via Git API failed: %s", exc)
-                    raise RuntimeError(f"Commit and push failed: {exc}") from exc
-
-                pr_res = await self.github.create_draft_pr(
-                    repo_full_name=repo_full_name,
-                    title=pr_title,
-                    body=(
-                        "Autonomous fix generated with verified checks:\n\n"
-                        f"Checks: {', '.join(f'{c.name}={c.status.value}' for c in state.executed_checks)}\n\n"
-                        f"```diff\n{diff_output}\n```"
-                    ),
-                    head_branch=target_branch,
-                    base_branch=repo_entity.default_branch,
-                )
-                if not pr_res:
-                    raise RuntimeError("create_draft_pr returned empty response")
-                # Idempotency reconciliation: never create a duplicate PR.
-                if pr_res.get("draft") is not True:
-                    raise RuntimeError(
-                        "NON_DRAFT_PR_REJECTED: GitHub broker did not confirm a draft pull request."
-                    )
-                return pr_res
-
-            try:
-                pr_decision, pr_result = await self.broker.execute_action(
-                    proposal=pr_proposal,
-                    policy=policy,
-                    db=db,
-                    executor_func=perform_pr_delivery,
-                )
-            except Exception as exc:  # noqa: BLE001 - delivery failures are run state
-                logger.error("Draft PR delivery failed: %s", exc)
-                state.status = RunStatus.FAILED
-                state.error = f"DELIVERY_FAILED: {type(exc).__name__}: {exc}"
-                await self._finalize_run(state, db)
-                return state
-            state.tool_calls_count += 1
-
-            if pr_decision.status == ToolActionStatus.NEEDS_APPROVAL:
-                state.status = RunStatus.AWAITING_APPROVAL
-                await self._update_run_status(state, db)
-                return state
-
-            if pr_decision.status == ToolActionStatus.DENIED:
-                state.status = RunStatus.BLOCKED
-                state.error = f"Policy denied draft PR delivery: {pr_decision.reason}"
-                await self._finalize_run(state, db)
-                return state
-
-            if not pr_result:
-                state.status = RunStatus.FAILED
-                state.error = "Draft PR delivery failed or was aborted."
-                await self._finalize_run(state, db)
-                return state
-
-            state.result = pr_result
-
-            # 7. Finalizer Node
-            state.status = RunStatus.SUCCEEDED
-            await self._finalize_run(state, db)
-            return state
 
         finally:
             if target_branch:
@@ -415,6 +289,203 @@ class OrchestrationEngine:
                     task_id=str(state.task_id),
                 )
             await self.sandbox.destroy(sandbox_id)
+
+    async def _deliver(
+        self, state: GraphState, policy: RepoPolicySpec, db: AsyncSession,
+        repo_full_name: str, changed_files: dict[str, str], deleted_files: list[str], diff_output: str,
+    ) -> GraphState:
+        assert state.plan is not None and state.target_branch is not None
+        plan = state.plan
+        target_branch = state.target_branch
+        policy_row = (await db.execute(select(RepoPolicy).where(
+            RepoPolicy.repo_id == str(state.repo_id)
+        ).order_by(RepoPolicy.version.desc()).execution_options(populate_existing=True))).scalars().first()
+        if policy_row:
+            policy = RepoPolicySpec.model_validate(policy_row.policy_json)
+        for path in list(changed_files) + deleted_files:
+            if _path_is_prohibited(path, policy) or not any(fnmatch.fnmatch(path, p) for p in policy.allowed_paths):
+                raise PermissionError(f"PROHIBITED_DELIVERY_PATH: {path}")
+        if len(changed_files) + len(deleted_files) > policy.max_changed_files:
+            raise PermissionError("CHANGE_BUDGET_EXCEEDED")
+        # 6. Deliverer Node
+        state.status = RunStatus.DELIVERING
+        await self._update_run_status(state, db)
+
+        pr_title = f"[ORION] {plan.objective}"
+        if state.workflow_type == WorkflowType.ISSUE_TO_PR:
+            issue_num = state.untrusted_input.get("issue", {}).get("number", 1)
+            pr_title = f"[ORION] Fix issue #{issue_num}: {plan.objective}"
+
+        # Check if creating Draft PR requires human approval
+        pr_proposal = ActionProposal(
+            run_id=state.run_id,
+            action_id=uuid5(state.run_id, "draft-pr-delivery"),
+            tool="pr.create_draft",
+            arguments={
+                    "branch": target_branch, "title": pr_title,
+                    "repo_id": str(state.repo_id), "base_commit_sha": state.base_commit_sha,
+                    "files": {path: hashlib.sha256(content.encode()).hexdigest() for path, content in changed_files.items()},
+                    "deleted_files": sorted(deleted_files),
+                    "diff_sha256": hashlib.sha256(diff_output.encode()).hexdigest(),
+                    "checks": [check.model_dump(mode="json") for check in state.executed_checks],
+                },
+            target_repo_id=state.repo_id,
+            target_branch=target_branch,
+                target_paths=list(changed_files) + deleted_files,
+        )
+
+        async def authorize_delivery() -> Repository:
+            if self.delivery_guard:
+                await self.delivery_guard()
+            if await self._is_cancel_requested(state.task_id, db):
+                raise PermissionError("TASK_CANCELLED: Publication is no longer authorized")
+            # 1. Revalidate consent, installation status and permissions immediately
+            #    before any external GitHub write. Values cached earlier in the run
+            #    are never trusted (Finding OR-07, OR-14).
+            repo_check_stmt = select(Repository).where(Repository.id == str(state.repo_id)).execution_options(populate_existing=True)
+            repo_res = await db.execute(repo_check_stmt)
+            repo_entity = repo_res.scalar_one_or_none()
+            if not repo_entity or not repo_entity.enabled:
+                raise PermissionError(
+                    f"EMERGENCY_DISABLED: Repository {state.repo_id} was disabled prior to external GitHub delivery."
+                )
+            if not repo_entity.enable_repair:
+                raise PermissionError("REPAIR_NOT_CONSENTED: Repository automation has repair disabled.")
+            if not repo_entity.enable_draft_pr:
+                raise PermissionError(
+                    "DRAFT_PR_NOT_CONSENTED: Repository has not opted in to draft pull requests."
+                )
+            if not policy.enabled:
+                raise PermissionError("POLICY_DISABLED: Repository policy is disabled.")
+
+            inst_stmt = select(Installation).where(Installation.id == repo_entity.installation_id).execution_options(populate_existing=True)
+            inst_res = await db.execute(inst_stmt)
+            installation = inst_res.scalar_one_or_none()
+            if not installation or not installation.active or installation.suspended_at:
+                raise PermissionError(
+                    "INSTALLATION_INACTIVE: GitHub App installation is missing, suspended, or deleted."
+                )
+            missing_permissions = [
+                permission
+                for permission in _REQUIRED_GITHUB_PERMISSIONS
+                if str((installation.permissions_json or {}).get(permission, "")).lower() != "write"
+            ]
+            if missing_permissions:
+                raise PermissionError(
+                    "INSUFFICIENT_GITHUB_PERMISSIONS: Delivery requires write access to "
+                    f"{', '.join(missing_permissions)}."
+                )
+
+            if (
+                target_branch.lower() == repo_entity.default_branch.lower()
+                or any(fnmatch.fnmatch(target_branch.lower(), pattern.lower()) for pattern in policy.protected_branches)
+            ):
+                raise PermissionError(
+                    f"PROTECTED_BRANCH: Refusing to write to protected branch '{target_branch}'."
+                )
+
+            return repo_entity
+
+        async def perform_pr_delivery() -> dict[str, Any]:
+            repo_entity = await authorize_delivery()
+            await self.github.create_task_branch(repo_full_name, target_branch, state.base_commit_sha)
+
+            try:
+                await authorize_delivery()
+                await self.github.commit_and_push_changes(
+                    repo_full_name=repo_full_name,
+                    branch_name=target_branch,
+                    commit_message=f"[ORION] {plan.objective}",
+                    changed_files=changed_files,
+                    deleted_files=deleted_files,
+                )
+            except Exception as exc:
+                logger.error("Commit and push via Git API failed: %s", exc)
+                raise RuntimeError(f"Commit and push failed: {exc}") from exc
+
+            await authorize_delivery()
+            pr_res = await self.github.create_draft_pr(
+                repo_full_name=repo_full_name,
+                title=pr_title,
+                body=(
+                    "Autonomous fix generated with verified checks:\n\n"
+                    f"Checks: {', '.join(f'{c.name}={c.status.value}' for c in state.executed_checks)}\n\n"
+                    f"```diff\n{diff_output}\n```"
+                ),
+                head_branch=target_branch,
+                base_branch=repo_entity.default_branch,
+            )
+            if not pr_res:
+                raise RuntimeError("create_draft_pr returned empty response")
+            # Idempotency reconciliation: never create a duplicate PR.
+            if pr_res.get("draft") is not True:
+                raise RuntimeError(
+                    "NON_DRAFT_PR_REJECTED: GitHub broker did not confirm a draft pull request."
+                )
+            return pr_res
+
+        run_row = await db.get(Run, str(state.run_id))
+        if run_row:
+            run_row.delivery_checkpoint_encrypted = encrypt_token(json.dumps({
+                "state": state.model_dump(mode="json"), "repo_full_name": repo_full_name,
+                "changed_files": changed_files, "deleted_files": deleted_files, "diff": diff_output,
+            }))
+            await db.commit()
+
+        try:
+            pr_decision, pr_result = await self.broker.execute_action(
+                proposal=pr_proposal,
+                policy=policy,
+                db=db,
+                executor_func=perform_pr_delivery,
+            )
+        except Exception as exc:  # noqa: BLE001 - delivery failures are run state
+            logger.error("Draft PR delivery failed: %s", exc)
+            state.status = RunStatus.FAILED
+            state.error = f"DELIVERY_FAILED: {type(exc).__name__}: {exc}"
+            await self._finalize_run(state, db)
+            return state
+        state.tool_calls_count += 1
+
+        if pr_decision.status == ToolActionStatus.NEEDS_APPROVAL:
+            state.status = RunStatus.AWAITING_APPROVAL
+            await self._update_run_status(state, db)
+            return state
+
+        if pr_decision.status == ToolActionStatus.DENIED:
+            state.status = RunStatus.BLOCKED
+            state.error = f"Policy denied draft PR delivery: {pr_decision.reason}"
+            await self._finalize_run(state, db)
+            return state
+
+        if not pr_result:
+            state.status = RunStatus.FAILED
+            state.error = "Draft PR delivery failed or was aborted."
+            await self._finalize_run(state, db)
+            return state
+
+        state.result = pr_result
+
+        # 7. Finalizer Node
+        state.status = RunStatus.SUCCEEDED
+        await self._finalize_run(state, db)
+        return state
+
+    async def resume_delivery(self, run: Run, policy: RepoPolicySpec, db: AsyncSession) -> GraphState:
+        if RunStatus(run.status).is_terminal:
+            raise PermissionError("Terminal runs cannot resume delivery")
+        if not run.delivery_checkpoint_encrypted:
+            raise ValueError("No verified delivery checkpoint exists")
+        checkpoint = json.loads(decrypt_token(run.delivery_checkpoint_encrypted))
+        state = GraphState.model_validate(checkpoint["state"])
+        if str(state.run_id) != run.id or str(state.task_id) != run.task_id:
+            raise PermissionError("Checkpoint does not belong to this run")
+        if not state.executed_checks or any(c.status != CheckStatus.PASSED for c in state.executed_checks):
+            raise PermissionError("Checkpoint has no passing verification evidence")
+        return await self._deliver(
+            state, policy, db, checkpoint["repo_full_name"], checkpoint["changed_files"],
+            checkpoint["deleted_files"], checkpoint["diff"],
+        )
 
     async def _collect_staged_changes(
         self,
@@ -508,6 +579,10 @@ class OrchestrationEngine:
         t_res = await db.execute(task_stmt)
         task = t_res.scalar_one_or_none()
         if task:
+            if task.status == RunStatus.CANCELLED.value:
+                state.status = RunStatus.CANCELLED
+                if run:
+                    run.status = state.status.value
             task.status = state.status.value
             task.updated_at = now
 

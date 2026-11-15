@@ -1,7 +1,9 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { Suspense, useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowUp,
   Plus,
@@ -27,7 +29,6 @@ import {
 import { WorkspaceView } from "../components/workspace/workspace-view";
 
 function OrionHomeContent() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const sessionQueryId = searchParams.get("session");
 
@@ -68,7 +69,7 @@ function OrionHomeContent() {
     loadInitialData();
   }, []);
 
-  const loadInitialData = async () => {
+  async function loadInitialData() {
     try {
       const [reposList, provsList] = await Promise.all([
         api.listRepos().catch(() => []),
@@ -95,14 +96,15 @@ function OrionHomeContent() {
   // Sync session with URL query parameter ?session=...
   useEffect(() => {
     if (sessionQueryId) {
-      if (sessionQueryId !== currentSessionId) {
-        loadSession(sessionQueryId);
-      }
+      void loadSession(sessionQueryId);
     } else {
       // Cleared URL -> return to fresh greeting
-      setCurrentSessionId(null);
-      setCurrentSession(null);
-      setMessages([]);
+      const frame = requestAnimationFrame(() => {
+        setCurrentSessionId(null);
+        setCurrentSession(null);
+        setMessages([]);
+      });
+      return () => cancelAnimationFrame(frame);
     }
   }, [sessionQueryId]);
 
@@ -121,7 +123,7 @@ function OrionHomeContent() {
     return () => window.removeEventListener("orion:new-task", handleNewTaskEvent);
   }, []);
 
-  const loadSession = async (id: string) => {
+  async function loadSession(id: string) {
     try {
       const [sess, msgs] = await Promise.all([
         api.getSession(id),
@@ -166,7 +168,7 @@ function OrionHomeContent() {
           title: textToSubmit.trim().split("\n")[0].slice(0, 48) || "New Task",
           repo_id: selectedRepo || null,
           model,
-          mode: activeTab === "chat" ? "pair" : "autonomous",
+          mode: activeTab === "chat" ? "interactive" : "autonomous",
           permission_profile: "standard",
           initial_prompt: textToSubmit.trim(),
         });
@@ -200,8 +202,8 @@ function OrionHomeContent() {
         setMessages(updatedMsgs);
         setSendingMessage(false);
       }
-    } catch (err: any) {
-      setError(err?.message || "Failed to process request");
+    } catch (err: unknown) {
+      setError((err instanceof Error ? err.message : "Failed to process request"));
       setSubmitting(false);
       setSendingMessage(false);
     }
@@ -401,9 +403,14 @@ function OrionHomeContent() {
           type="button"
           onClick={() => {
             if (typeof window !== "undefined" && ("webkitSpeechRecognition" in window || "SpeechRecognition" in window)) {
-              const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+              const speechWindow = window as Window & {
+                SpeechRecognition?: new () => { onresult: ((ev: { results: { transcript: string }[][] }) => void) | null; start: () => void };
+                webkitSpeechRecognition?: new () => { onresult: ((ev: { results: { transcript: string }[][] }) => void) | null; start: () => void };
+              };
+              const SpeechRec = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+              if (!SpeechRec) return;
               const recognition = new SpeechRec();
-              recognition.onresult = (ev: any) => {
+              recognition.onresult = (ev) => {
                 const text = ev.results[0][0].transcript;
                 setPrompt((prev) => (prev ? `${prev} ${text}` : text));
               };
@@ -544,7 +551,7 @@ function OrionHomeContent() {
                     ) : (
                       /* Assistant Message (ChatGPT Desktop layout) */
                       <div className="w-full flex items-start gap-3 text-[14px]">
-                        <img
+                        <Image unoptimized width={128} height={128}
                           src="/logo.png"
                           alt="ORION"
                           className="h-6 w-6 shrink-0 object-contain mt-0.5"
@@ -615,7 +622,7 @@ function OrionHomeContent() {
               {/* Streaming / Thinking indicator */}
               {(submitting || sendingMessage) && (
                 <div className="w-full flex items-start gap-3 text-[14px]">
-                  <img
+                  <Image unoptimized width={128} height={128}
                     src="/logo.png"
                     alt="ORION"
                     className="h-6 w-6 shrink-0 object-contain mt-0.5 animate-pulse"

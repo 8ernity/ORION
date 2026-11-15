@@ -16,7 +16,7 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     verify_workspace_access,
 )
-from orion_api.db.models import Artifact, Repository, Run, Task, TaskEvent, User, WorkspaceMember
+from orion_api.db.models import Artifact, OutboxEvent, Repository, Run, Task, TaskEvent, User, WorkspaceMember
 from orion_api.db.session import get_db
 from orion_contracts.models import RunStatus, UserRole, WorkflowType
 from orion_contracts.tasks import (
@@ -150,17 +150,13 @@ async def create_task(
         started_at=datetime.utcnow(),
     )
     db.add(new_run)
+    db.add(OutboxEvent(
+        event_type="task.dispatched",
+        aggregate_type="task",
+        aggregate_id=task_id,
+        payload_json={"task_id": task_id, "run_id": run_id},
+    ))
     await db.commit()
-
-    # Dispatch to Celery background execution queue
-    try:
-        from orion_worker.tasks import execute_task
-
-        execute_task.delay(task_id, run_id)
-    except Exception as exc:
-        import logging
-
-        logging.getLogger(__name__).warning("Celery queue dispatch deferred/unavailable: %s", exc)
 
     return TaskSummary(
         task_id=UUID(task_id),
@@ -334,6 +330,9 @@ async def cancel_task(
         await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.MAINTAINER)
     else:
         await verify_workspace_access(task.workspace_id, current_user, db, min_role=UserRole.VIEWER)
+
+    if RunStatus(task.status).is_terminal:
+        raise HTTPException(status_code=409, detail="A terminal task cannot be cancelled")
 
     task.status = RunStatus.CANCELLED.value
     task.updated_at = datetime.utcnow()

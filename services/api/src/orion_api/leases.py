@@ -114,6 +114,7 @@ async def heartbeat_run_lease(
             RunLease.attempt == attempt,
             RunLease.owner == owner,
             RunLease.released_at.is_(None),
+            RunLease.expires_at > now,
         )
         .values(heartbeat_at=now, expires_at=now + timedelta(seconds=ttl_seconds))
     )

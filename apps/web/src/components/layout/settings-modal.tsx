@@ -7,7 +7,6 @@ import {
   Cpu,
   FolderGit2,
   ShieldCheck,
-  User,
   Sliders,
   Check,
   ExternalLink,
@@ -21,7 +20,6 @@ interface SettingsModalProps {
 export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<"general" | "models" | "github" | "security">("general");
   const [defaultMode, setDefaultMode] = useState("work");
-  const [defaultModel, setDefaultModel] = useState("gemini:gemini-2.0-flash");
   const [autoSave, setAutoSave] = useState(true);
 
   if (!isOpen) return null;

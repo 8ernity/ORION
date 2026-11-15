@@ -1,5 +1,7 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -42,14 +44,11 @@ export function Sidebar() {
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
-  if (pathname === "/landing") {
-    return null;
-  }
-
   useEffect(() => {
     const saved = localStorage.getItem("orion_sidebar_collapsed");
     if (saved !== null) {
-      setCollapsed(saved === "true");
+      const frame = requestAnimationFrame(() => setCollapsed(saved === "true"));
+      return () => cancelAnimationFrame(frame);
     }
   }, []);
 
@@ -73,8 +72,11 @@ export function Sidebar() {
   };
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => { void loadData(); }, 0);
+    return () => clearTimeout(timer);
   }, [pathname]);
+
+  if (pathname === "/landing") return null;
 
   const handleNewTask = () => {
     router.push("/");
@@ -128,7 +130,7 @@ export function Sidebar() {
               className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[#2D2D2D] transition mb-2"
               title="ORION Home"
             >
-              <img src="/logo.png" alt="ORION Logo" className="h-6 w-6 object-contain" />
+              <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-6 w-6 object-contain" />
             </Link>
 
             {/* Nav Items */}

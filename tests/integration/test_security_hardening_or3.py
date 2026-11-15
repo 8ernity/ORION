@@ -53,7 +53,9 @@ async def _first_workspace(session: AsyncSession, user: User) -> Workspace:
         .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
         .where(WorkspaceMember.user_id == user.id)
     )
-    return (await session.execute(stmt)).scalars().first()
+    workspace = (await session.execute(stmt)).scalars().first()
+    assert workspace is not None
+    return workspace
 
 
 async def _seed_repo(

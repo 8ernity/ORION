@@ -6,7 +6,6 @@ import base64
 import hashlib
 import ipaddress
 import logging
-import os
 import socket
 from datetime import datetime
 from typing import Any
@@ -14,16 +13,19 @@ from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, status
-from orion_api.auth.dependencies import get_current_user, get_user_workspace_ids
+from orion_api.auth.dependencies import get_current_user, get_user_workspace_ids, verify_workspace_access
 from orion_api.config import get_settings
 from orion_api.db.models import ProviderCredential, User, WorkspaceMember
 from orion_api.db.session import get_db
-from orion_orchestrator.providers.anthropic import AnthropicAdapter
-from orion_orchestrator.providers.base import ModelProviderError, ProviderAdapter
-from orion_orchestrator.providers.cloudflare import CloudflareWorkersAIAdapter
-from orion_orchestrator.providers.gemini import GeminiAdapter
-from orion_orchestrator.providers.openai_compatible import OpenAICompatibleAdapter
+from orion_api.services.provider_credentials import load_workspace_provider_credentials
+from orion_contracts.models import UserRole
+from orion_orchestrator.providers.base import ModelProviderError
 from orion_orchestrator.providers.registry import get_provider_registry
+from orion_orchestrator.providers.scoped import (
+    DEFAULT_MODELS,
+    WorkspaceProviderCredential,
+    build_workspace_registry,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,12 +69,25 @@ def is_safe_provider_url(url_str: str, provider: str, app_env: str) -> tuple[boo
     hostname = parsed.hostname
     if not hostname:
         return False, "Invalid URL hostname."
+    if parsed.username or parsed.password or parsed.fragment:
+        return False, "Provider URLs must not include credentials or fragments."
+    if parsed.scheme not in ("http", "https"):
+        return False, "Unsupported provider URL scheme."
 
     # Deny localhost unless ollama in dev/test
     if hostname.lower() in ("localhost", "127.0.0.1", "::1"):
         if provider == "ollama" and app_env in ("development", "test"):
             return True, ""
         return False, "Access to localhost or loopback is blocked."
+
+    allowed_hosts = {
+        "openai": {"api.openai.com"}, "groq": {"api.groq.com"},
+        "openrouter": {"openrouter.ai"}, "anthropic": {"api.anthropic.com"},
+        "gemini": {"generativelanguage.googleapis.com"}, "deepseek": {"api.deepseek.com"},
+        "cerebras": {"api.cerebras.ai"}, "cloudflare": {"api.cloudflare.com"},
+    }
+    if hostname.lower() not in allowed_hosts.get(provider, set()):
+        return False, "Endpoint is not an approved host for this provider."
 
     # Resolve IP and check against private/link-local/metadata ranges
     try:
@@ -107,6 +122,8 @@ class ProviderInfo(BaseModel):
 
 
 class TestConnectionRequest(BaseModel):
+    workspace_id: str | None = None
+    account_id: str | None = None
     provider: str
     model: str | None = None
     api_key: str | None = None
@@ -130,151 +147,47 @@ async def list_providers(
     registry = get_provider_registry()
     providers_data = registry.list_providers()
 
-    key_env_map = {
-        "openai": "OPENAI_API_KEY",
-        "groq": "GROQ_API_KEY",
-        "deepseek": "DEEPSEEK_API_KEY",
-        "gemini": "GEMINI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "openrouter": "OPENROUTER_API_KEY",
-        "cerebras": "CEREBRAS_API_KEY",
-        "cloudflare": "CLOUDFLARE_API_TOKEN",
-        "ollama": "OLLAMA_HOST",
-    }
-
-    settings = get_settings()
-
-    # Query active credentials from database scoped to user's authorized workspaces
     user_ws_ids = await get_user_workspace_ids(user.id, db)
-    db_stmt = select(ProviderCredential.provider).where(
-        ProviderCredential.is_active.is_(True),
-        (ProviderCredential.workspace_id.in_(user_ws_ids) | ProviderCredential.workspace_id.is_(None)),
-    )
-    db_res = await db.execute(db_stmt)
-    db_providers = set(db_res.scalars().all())
+    db_providers = set((await db.execute(select(ProviderCredential.provider).where(
+        ProviderCredential.is_active.is_(True), ProviderCredential.workspace_id.in_(user_ws_ids),
+    ))).scalars().all())
+    return [ProviderInfo(
+        name=p["name"], available=p["name"].lower() in db_providers,
+        cooldown_remaining_s=0, models=p["models"], has_api_key=p["name"].lower() in db_providers,
+    ) for p in providers_data]
 
-    results: list[ProviderInfo] = []
-    for p in providers_data:
-        prov_name = p["name"].lower()
-        has_db_key = prov_name in db_providers
-        has_env_key = False
-
-        if prov_name == "gemini":
-            has_env_key = bool(
-                settings.gemini_api_key
-                or settings.google_api_key
-                or os.getenv("GEMINI_API_KEY")
-                or os.getenv("GOOGLE_API_KEY")
-            )
-        elif prov_name == "groq":
-            has_env_key = bool(settings.groq_api_key or os.getenv("GROQ_API_KEY"))
-        elif prov_name == "openrouter":
-            has_env_key = bool(settings.openrouter_api_key or os.getenv("OPENROUTER_API_KEY"))
-        elif prov_name == "cloudflare":
-            has_env_key = bool(
-                settings.cloudflare_api_token
-                or getattr(settings, "cloudflare_api_key", None)
-                or os.getenv("CLOUDFLARE_API_TOKEN")
-                or os.getenv("CLOUDFLARE_API_KEY")
-            )
-        elif prov_name == "deepseek":
-            has_env_key = bool(settings.deepseek_api_key or os.getenv("DEEPSEEK_API_KEY"))
-        elif prov_name == "cerebras":
-            has_env_key = bool(settings.cerebras_api_key or os.getenv("CEREBRAS_API_KEY"))
-        elif prov_name == "openai":
-            has_env_key = bool(settings.openai_api_key or os.getenv("OPENAI_API_KEY"))
-        elif prov_name == "anthropic":
-            has_env_key = bool(settings.anthropic_api_key or os.getenv("ANTHROPIC_API_KEY"))
-        elif prov_name == "ollama":
-            has_env_key = True
-        else:
-            env_var = key_env_map.get(prov_name, "")
-            has_env_key = bool(os.getenv(env_var)) if env_var else True
-
-        has_key = has_env_key or has_db_key
-
-        results.append(
-            ProviderInfo(
-                name=p["name"],
-                available=p["available"] and (has_key or prov_name == "ollama"),
-                cooldown_remaining_s=p["cooldown_remaining_s"],
-                models=p["models"],
-                has_api_key=has_key,
-            )
-        )
-    return results
 
 
 @router.post("/test")
 async def test_provider_connection(
-    body: TestConnectionRequest,
-    user: User = Depends(get_current_user),
+    body: TestConnectionRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Tests live connection to a model provider with SSRF validation."""
     prov = body.provider.lower()
-    registry = get_provider_registry()
-    adapter = registry.get(prov)
-
-    # SSRF protection on custom URL (Finding OR-09)
-    if body.base_url:
-        settings = get_settings()
-        is_safe, reason = is_safe_provider_url(body.base_url, prov, settings.app_env)
-        if not is_safe:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"SSRF_PROHIBITED: {reason}",
-            )
-
-    # If custom key or url supplied, instantiate a test adapter of the correct provider type
-    if body.api_key or body.base_url:
-        test_adapter: ProviderAdapter
-        if prov == "gemini":
-            test_adapter = GeminiAdapter(api_key=body.api_key)
-        elif prov == "cloudflare":
-            acct_id = os.getenv("CLOUDFLARE_ACCOUNT_ID") or "default"
-            test_adapter = CloudflareWorkersAIAdapter(account_id=acct_id, api_token=body.api_key)
-        elif prov == "anthropic":
-            test_adapter = AnthropicAdapter(api_key=body.api_key)
-        else:
-            base_urls = {
-                "openai": "https://api.openai.com/v1",
-                "groq": "https://api.groq.com/openai/v1",
-                "deepseek": "https://api.deepseek.com/v1",
-                "openrouter": "https://openrouter.ai/api/v1",
-                "cerebras": "https://api.cerebras.ai/v1",
-                "ollama": "http://localhost:11434/v1",
-            }
-            test_adapter = OpenAICompatibleAdapter(
-                name=f"test_{prov}",
-                base_url=body.base_url or base_urls.get(prov, "https://api.openai.com/v1"),
-                api_key=body.api_key,
-            )
-        try:
-            ok = await test_adapter.test_connection(body.model)
-            return {
-                "provider": body.provider,
-                "success": ok,
-                "message": "Connection verified" if ok else "Connection handshake returned empty or failed",
-            }
-        except ModelProviderError as mpe:
-            return {"provider": body.provider, "success": False, "message": f"{mpe.category}: {mpe.message}"}
-        except Exception as exc:
-            return {"provider": body.provider, "success": False, "message": str(exc)}
-
-    if not adapter:
-        raise HTTPException(status_code=404, detail=f"Provider '{body.provider}' not recognized")
-
+    if prov not in DEFAULT_MODELS:
+        raise HTTPException(status_code=400, detail="Unknown model provider")
+    workspace_ids = await get_user_workspace_ids(user.id, db)
+    workspace_id = body.workspace_id or (sorted(workspace_ids)[0] if workspace_ids else "")
+    await verify_workspace_access(workspace_id, user, db, min_role=UserRole.ADMIN)
+    credentials = await load_workspace_provider_credentials(db, workspace_id)
+    credential = next((c for c in credentials if c.provider == prov), None)
+    if body.api_key:
+        credential = WorkspaceProviderCredential(prov, body.api_key, body.base_url, body.account_id)
+    elif body.base_url:
+        raise HTTPException(status_code=400, detail="A custom endpoint test requires an explicit API key")
+    if credential is None:
+        raise HTTPException(status_code=400, detail="No credential configured in this workspace")
+    if credential.base_url:
+        safe, reason = is_safe_provider_url(credential.base_url, prov, get_settings().app_env)
+        if not safe:
+            raise HTTPException(status_code=400, detail=f"SSRF_PROHIBITED: {reason}")
+    adapter = build_workspace_registry([credential]).get(prov)
+    if adapter is None:
+        raise HTTPException(status_code=400, detail="Provider unavailable")
     try:
         ok = await adapter.test_connection(body.model)
-        return {
-            "provider": body.provider,
-            "success": ok,
-            "message": "Connection verified" if ok else "Provider returned empty or failed handshake",
-        }
-    except ModelProviderError as mpe:
-        return {"provider": body.provider, "success": False, "message": f"{mpe.category}: {mpe.message}"}
-    except Exception as exc:
-        return {"provider": body.provider, "success": False, "message": str(exc)}
+        return {"provider": prov, "success": ok, "message": "Connection verified" if ok else "Connection failed"}
+    except ModelProviderError as exc:
+        return {"provider": prov, "success": False, "message": f"Provider connection failed: {exc.category}"}
 
 
 @router.post("/configure", status_code=status.HTTP_200_OK)
@@ -305,6 +218,8 @@ async def configure_provider(
         )
 
     prov = body.provider.lower()
+    if prov not in DEFAULT_MODELS:
+        raise HTTPException(status_code=400, detail="Unknown model provider")
 
     # SSRF protection on custom URL
     if body.base_url:

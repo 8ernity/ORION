@@ -1,11 +1,11 @@
 """Sandbox management and filesystem service for interactive workspaces."""
 
-import asyncio
 import shlex
 import time
 from pathlib import Path
 from typing import Any, cast
 
+from orion_api.config import get_settings
 from orion_worker.sandbox import SandboxAdapter, get_default_sandbox_adapter
 
 _adapter: SandboxAdapter | None = None
@@ -24,75 +24,30 @@ class SandboxService:
 
     def __init__(self, adapter: SandboxAdapter | None = None) -> None:
         self.adapter = adapter or get_sandbox_adapter()
+        self._sessions: dict[str, str] = {}
 
     async def ensure_session_sandbox(self, session_id: str, repo_ref: str | Path | None = None) -> str:
         """Ensures an isolated sandbox exists for the session and is populated."""
-        sandbox_id = f"sbx-{session_id}"
-        sandbox_path = self.adapter.base_dir / sandbox_id
-
-        if sandbox_id not in self.adapter.active_sandboxes:
-            if sandbox_path.exists():
-                self.adapter.active_sandboxes[sandbox_id] = sandbox_path
-            else:
-                await self.adapter.create(session_id, "default:latest", {})
-                # Only an explicitly supplied repository snapshot is seeded. Never
-                # inject repository fixtures into a workspace implicitly.
-                source_dir = None
-                if repo_ref and Path(repo_ref).exists():
-                    source_dir = Path(repo_ref)
-
-                if source_dir and source_dir.exists():
-                    await self.adapter.checkout(sandbox_id, str(source_dir), "head-baseline")
-                else:
-                    # Initialize an empty git repo with a starter README.md
-                    await self.adapter.edit(
-                        sandbox_id,
-                        "README.md",
-                        f"# Workspace Session {session_id}\n\nInitialized by ORION Autonomous Engineering Workspace.\n",
-                    )
-                    root = self.adapter.active_sandboxes[sandbox_id]
-                    proc = await asyncio.create_subprocess_exec(
-                        "git",
-                        "init",
-                        cwd=str(root),
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    await proc.communicate()
-                    proc2 = await asyncio.create_subprocess_exec(
-                        "git",
-                        "add",
-                        ".",
-                        cwd=str(root),
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    await proc2.communicate()
-                    proc3 = await asyncio.create_subprocess_exec(
-                        "git",
-                        "-c",
-                        "user.name=ORION",
-                        "-c",
-                        "user.email=orion@system.local",
-                        "commit",
-                        "-m",
-                        "Initial commit",
-                        cwd=str(root),
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    await proc3.communicate()
-
+        sandbox_id = self._sessions.get(session_id)
+        if sandbox_id and sandbox_id in self.adapter.active_sandboxes:
+            return sandbox_id
+        sandbox_id = await self.adapter.create(session_id, get_settings().sandbox_image_digest, {})
+        try:
+            if repo_ref is None:
+                await self.adapter.edit(
+                    sandbox_id, "README.md", f"# Workspace Session {session_id}\n"
+                )
+            await self.adapter.checkout(sandbox_id, str(repo_ref) if repo_ref else "", "head-baseline")
+        except BaseException:
+            await self.adapter.destroy(sandbox_id)
+            raise
+        self._sessions[session_id] = sandbox_id
         return sandbox_id
 
     def get_sandbox_root(self, sandbox_id: str) -> Path:
         """Returns safe Path to active sandbox."""
         if sandbox_id in self.adapter.active_sandboxes:
             return self.adapter.active_sandboxes[sandbox_id]
-        candidate = self.adapter.base_dir / sandbox_id
-        if candidate.exists():
-            self.adapter.active_sandboxes[sandbox_id] = candidate
-            return candidate
         raise KeyError(f"Sandbox {sandbox_id} does not exist")
 
     def get_file_tree(self, sandbox_id: str) -> list[dict[str, Any]]:
@@ -108,7 +63,7 @@ class SandboxService:
                     for child in sorted(
                         current_path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
                     ):
-                        if child.name in ignored_names:
+                        if child.name in ignored_names or child.is_symlink():
                             continue
                         children.append(build_node(child))
                 except PermissionError:

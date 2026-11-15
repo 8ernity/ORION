@@ -1,15 +1,13 @@
 "use client";
 
+import Image from "next/image";
+
 import React, { useEffect, useState } from "react";
 import {
-  Shield,
-  ShieldAlert,
   ShieldCheck,
   Lock,
   FileCode,
   Sliders,
-  CheckCircle2,
-  AlertTriangle,
   RotateCcw,
   Save,
   Key,
@@ -60,7 +58,8 @@ export default function SecurityPolicyPage() {
   };
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => { void loadData(); }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handleRepoChange = async (repoId: string) => {
@@ -94,7 +93,7 @@ export default function SecurityPolicyPage() {
       {/* Header */}
       <header className="flex h-12 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
         <div className="flex items-center gap-3">
-          <img src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
+          <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
           <div>
             <h1 className="text-xs font-semibold text-[#F5F5F5]">Security Center & Policy Guardrails</h1>
             <p className="text-[10px] text-[#949494] font-mono">
