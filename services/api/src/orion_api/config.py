@@ -1,5 +1,6 @@
 """Configuration management for ORION services using Pydantic Settings."""
 
+import json
 from functools import lru_cache
 
 from dotenv import find_dotenv, load_dotenv
@@ -32,6 +33,12 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"],
         alias="ALLOWED_ORIGINS",
     )
+
+    # Supabase Auth
+    supabase_url: str | None = Field(default=None, alias="SUPABASE_URL")
+    supabase_anon_key: str | None = Field(default=None, alias="SUPABASE_ANON_KEY")
+    supabase_service_role_key: str | None = Field(default=None, alias="SUPABASE_SERVICE_ROLE_KEY")
+    supabase_jwt_secret: str | None = Field(default=None, alias="SUPABASE_JWT_SECRET")
 
     # Database & Cache
     database_url: str = Field(
@@ -131,7 +138,9 @@ class Settings(BaseSettings):
                 )
             if self.csrf_secret == "dev-csrf-secret-change-in-prod":
                 raise ValueError("CRITICAL: CSRF_SECRET must be configured with a secure key in production.")
-            if self.github_webhook_secret == "test-webhook-secret-do-not-use-in-prod":
+            if self.github_webhook_secret == "test-webhook-secret-do-not-use-in-prod" and (
+                self.github_app_id or self.github_client_secret
+            ):
                 raise ValueError(
                     "CRITICAL: GITHUB_WEBHOOK_SECRET must be configured with a secure key in production."
                 )
@@ -155,7 +164,20 @@ class Settings(BaseSettings):
         return self
 
 
-@lru_cache
-def get_settings() -> Settings:
-    """Returns cached application settings."""
-    return Settings()
+@lru_cache(maxsize=4)
+def _settings_with_github(credentials: str) -> Settings:
+    return Settings(**json.loads(credentials))
+
+
+class SettingsProvider:
+    def __call__(self) -> Settings:
+        from orion_api.services.github_setup_store import load_credentials
+
+        credentials = {k: v for k, v in load_credentials().items() if k.startswith("GITHUB_")}
+        return _settings_with_github(json.dumps(credentials, sort_keys=True))
+
+    def cache_clear(self) -> None:
+        _settings_with_github.cache_clear()
+
+
+get_settings = SettingsProvider()

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import ipaddress
 import logging
+import os
 import socket
 from datetime import datetime
 from typing import Any
@@ -81,10 +82,14 @@ def is_safe_provider_url(url_str: str, provider: str, app_env: str) -> tuple[boo
         return False, "Access to localhost or loopback is blocked."
 
     allowed_hosts = {
-        "openai": {"api.openai.com"}, "groq": {"api.groq.com"},
-        "openrouter": {"openrouter.ai"}, "anthropic": {"api.anthropic.com"},
-        "gemini": {"generativelanguage.googleapis.com"}, "deepseek": {"api.deepseek.com"},
-        "cerebras": {"api.cerebras.ai"}, "cloudflare": {"api.cloudflare.com"},
+        "openai": {"api.openai.com"},
+        "groq": {"api.groq.com"},
+        "openrouter": {"openrouter.ai"},
+        "anthropic": {"api.anthropic.com"},
+        "gemini": {"generativelanguage.googleapis.com"},
+        "deepseek": {"api.deepseek.com"},
+        "cerebras": {"api.cerebras.ai"},
+        "cloudflare": {"api.cloudflare.com"},
     }
     if hostname.lower() not in allowed_hosts.get(provider, set()):
         return False, "Endpoint is not an approved host for this provider."
@@ -148,19 +153,35 @@ async def list_providers(
     providers_data = registry.list_providers()
 
     user_ws_ids = await get_user_workspace_ids(user.id, db)
-    db_providers = set((await db.execute(select(ProviderCredential.provider).where(
-        ProviderCredential.is_active.is_(True), ProviderCredential.workspace_id.in_(user_ws_ids),
-    ))).scalars().all())
-    return [ProviderInfo(
-        name=p["name"], available=p["name"].lower() in db_providers,
-        cooldown_remaining_s=0, models=p["models"], has_api_key=p["name"].lower() in db_providers,
-    ) for p in providers_data]
-
+    db_providers = set(
+        (
+            await db.execute(
+                select(ProviderCredential.provider).where(
+                    ProviderCredential.is_active.is_(True),
+                    ProviderCredential.workspace_id.in_(user_ws_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        ProviderInfo(
+            name=p["name"],
+            available=p["name"].lower() in db_providers,
+            cooldown_remaining_s=0,
+            models=p["models"],
+            has_api_key=p["name"].lower() in db_providers,
+        )
+        for p in providers_data
+    ]
 
 
 @router.post("/test")
 async def test_provider_connection(
-    body: TestConnectionRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+    body: TestConnectionRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     prov = body.provider.lower()
     if prov not in DEFAULT_MODELS:
@@ -170,8 +191,22 @@ async def test_provider_connection(
     await verify_workspace_access(workspace_id, user, db, min_role=UserRole.ADMIN)
     credentials = await load_workspace_provider_credentials(db, workspace_id)
     credential = next((c for c in credentials if c.provider == prov), None)
-    if body.api_key:
-        credential = WorkspaceProviderCredential(prov, body.api_key, body.base_url, body.account_id)
+
+    api_key = (body.api_key.strip() if body.api_key else "") or None
+    account_id = (body.account_id.strip() if body.account_id else "") or None
+
+    if prov == "cloudflare":
+        if api_key and ":" in api_key and not account_id:
+            parts = api_key.split(":", 1)
+            account_id = parts[0].strip()
+            api_key = parts[1].strip()
+        if not account_id:
+            account_id = (credential.account_id if credential else None) or os.getenv("CLOUDFLARE_ACCOUNT_ID")
+        if not api_key and not credential:
+            api_key = os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_API_KEY")
+
+    if api_key:
+        credential = WorkspaceProviderCredential(prov, api_key, body.base_url, account_id)
     elif body.base_url:
         raise HTTPException(status_code=400, detail="A custom endpoint test requires an explicit API key")
     if credential is None:
@@ -185,7 +220,11 @@ async def test_provider_connection(
         raise HTTPException(status_code=400, detail="Provider unavailable")
     try:
         ok = await adapter.test_connection(body.model)
-        return {"provider": prov, "success": ok, "message": "Connection verified" if ok else "Connection failed"}
+        return {
+            "provider": prov,
+            "success": ok,
+            "message": "Connection verified" if ok else "Connection failed",
+        }
     except ModelProviderError as exc:
         return {"provider": prov, "success": False, "message": f"Provider connection failed: {exc.category}"}
 
@@ -231,6 +270,17 @@ async def configure_provider(
                 detail=f"SSRF_PROHIBITED: {reason}",
             )
 
+    # Parse and validate credentials
+    api_key = body.api_key.strip()
+    account_id = (body.account_id.strip() if body.account_id else "") or None
+    if prov == "cloudflare":
+        if ":" in api_key and not account_id:
+            parts = api_key.split(":", 1)
+            account_id = parts[0].strip()
+            api_key = parts[1].strip()
+        if not account_id:
+            account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+
     # Persist encrypted credential to database scoped by workspace (Finding OR-10, OR-11)
     stmt = select(ProviderCredential).where(
         ProviderCredential.workspace_id == target_ws_id,
@@ -238,11 +288,11 @@ async def configure_provider(
     )
     res = await db.execute(stmt)
     cred = res.scalar_one_or_none()
-    enc_key = encrypt_secret(body.api_key)
+    enc_key = encrypt_secret(api_key)
     if cred:
         cred.encrypted_key = enc_key
         cred.base_url = body.base_url
-        cred.account_id = body.account_id
+        cred.account_id = account_id
         cred.is_active = True
         cred.updated_at = datetime.utcnow()
     else:
@@ -251,7 +301,7 @@ async def configure_provider(
             provider=prov,
             encrypted_key=enc_key,
             base_url=body.base_url,
-            account_id=body.account_id,
+            account_id=account_id,
             is_active=True,
         )
         db.add(cred)

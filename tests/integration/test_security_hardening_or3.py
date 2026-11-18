@@ -98,11 +98,7 @@ async def test_installation_bind_requires_github_proof_and_is_single_use(
     user = await _current_user(test_session)
     workspace = Workspace(id=str(uuid4()), name="Bind Workspace")
     test_session.add(workspace)
-    test_session.add(
-        WorkspaceMember(
-            workspace_id=workspace.id, user_id=user.id, role=UserRole.ADMIN.value
-        )
-    )
+    test_session.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=UserRole.ADMIN.value))
     test_session.add(
         GitHubAccountConnection(
             id=str(uuid4()),
@@ -127,6 +123,7 @@ async def test_installation_bind_requires_github_proof_and_is_single_use(
         assert user_token == "ghu_test_user_token"
         return {
             "user_login": "test-engineer",
+            "github_user_id": user.github_user_id,
             "installation": {
                 "id": installation_id,
                 "account": {"login": "acme", "type": "Organization"},
@@ -135,9 +132,7 @@ async def test_installation_bind_requires_github_proof_and_is_single_use(
             "repositories": [],
         }
 
-    monkeypatch.setattr(
-        "orion_api.routes.github_auth._fetch_installation_with_user_token", fake_fetch
-    )
+    monkeypatch.setattr("orion_api.routes.github_auth._fetch_installation_with_user_token", fake_fetch)
 
     res = await auth_client.post(
         "/api/v1/github/installations/424242/bind",
@@ -147,9 +142,7 @@ async def test_installation_bind_requires_github_proof_and_is_single_use(
     assert res.json()["status"] == "bound"
 
     inst = (
-        await test_session.execute(
-            select(Installation).where(Installation.github_installation_id == 424242)
-        )
+        await test_session.execute(select(Installation).where(Installation.github_installation_id == 424242))
     ).scalar_one()
     assert inst.workspace_id == workspace.id
     assert inst.verified_at is not None
@@ -176,11 +169,7 @@ async def test_installation_bind_rejects_installation_the_user_cannot_access(
     user = await _current_user(test_session)
     workspace = Workspace(id=str(uuid4()), name="Foreign Installation Workspace")
     test_session.add(workspace)
-    test_session.add(
-        WorkspaceMember(
-            workspace_id=workspace.id, user_id=user.id, role=UserRole.ADMIN.value
-        )
-    )
+    test_session.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=UserRole.ADMIN.value))
     test_session.add(
         GitHubAccountConnection(
             id=str(uuid4()),
@@ -205,9 +194,7 @@ async def test_installation_bind_rejects_installation_the_user_cannot_access(
     async def deny(user_token: str, installation_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail="INSTALLATION_NOT_OWNED")
 
-    monkeypatch.setattr(
-        "orion_api.routes.github_auth._fetch_installation_with_user_token", deny
-    )
+    monkeypatch.setattr("orion_api.routes.github_auth._fetch_installation_with_user_token", deny)
 
     res = await auth_client.post(
         "/api/v1/github/installations/999001/bind",
@@ -215,9 +202,7 @@ async def test_installation_bind_rejects_installation_the_user_cannot_access(
     )
     assert res.status_code == 403
     assert (
-        await test_session.execute(
-            select(Installation).where(Installation.github_installation_id == 999001)
-        )
+        await test_session.execute(select(Installation).where(Installation.github_installation_id == 999001))
     ).scalar_one_or_none() is None
 
 
@@ -361,9 +346,7 @@ async def test_webhook_issue_workflow_creates_task_when_opted_in(
 
 
 @pytest.mark.asyncio
-async def test_webhook_rejects_invalid_ci_sha(
-    client: AsyncClient, test_session: AsyncSession
-) -> None:
+async def test_webhook_rejects_invalid_ci_sha(client: AsyncClient, test_session: AsyncSession) -> None:
     workspace = Workspace(id=str(uuid4()), name="Invalid SHA WS")
     test_session.add(workspace)
     await test_session.flush()
@@ -439,15 +422,11 @@ async def test_outbox_does_not_ack_after_losing_claim(
         from sqlalchemy import update
 
         await test_session.execute(
-            update(OutboxEvent)
-            .where(OutboxEvent.id == event.id)
-            .values(locked_by="intruder")
+            update(OutboxEvent).where(OutboxEvent.id == event.id).values(locked_by="intruder")
         )
         await test_session.commit()
 
-    dispatched = await dispatch_pending_outbox_events(
-        test_session, broker_callable=stealing_broker
-    )
+    dispatched = await dispatch_pending_outbox_events(test_session, broker_callable=stealing_broker)
     assert dispatched == 0
     await test_session.refresh(event)
     assert event.status == "PROCESSING"
@@ -491,27 +470,19 @@ async def test_run_lease_prevents_duplicate_execution(test_session: AsyncSession
     await test_session.commit()
 
     assert (
-        await acquire_run_lease(
-            test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-a"
-        )
+        await acquire_run_lease(test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-a")
         is True
     )
     assert (
-        await acquire_run_lease(
-            test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-b"
-        )
+        await acquire_run_lease(test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-b")
         is False
     )
     assert (
-        await release_run_lease(
-            test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-a"
-        )
+        await release_run_lease(test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-a")
         is True
     )
     assert (
-        await acquire_run_lease(
-            test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-b"
-        )
+        await acquire_run_lease(test_session, task_id=task_id, run_id=run_id, attempt=1, owner="worker-b")
         is True
     )
     leases = (await test_session.execute(select(RunLease))).scalars().all()
@@ -531,15 +502,11 @@ def test_safe_extract_rejects_link_members(tmp_path: Any) -> None:
         info.linkname = "/etc/passwd"
         archive.addfile(info)
 
-    with tarfile.open(archive_path) as archive, pytest.raises(
-        RepositoryCheckoutError, match="link member"
-    ):
+    with tarfile.open(archive_path) as archive, pytest.raises(RepositoryCheckoutError, match="link member"):
         _safe_extract(archive, tmp_path / "out")
 
 
-def test_safe_extract_rejects_excessive_member_count(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_safe_extract_rejects_excessive_member_count(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     archive_path = tmp_path / "many.tar"
     with tarfile.open(archive_path, "w") as archive:
         for index in range(3):
@@ -549,9 +516,7 @@ def test_safe_extract_rejects_excessive_member_count(
             archive.addfile(info, io.BytesIO(data))
 
     monkeypatch.setattr("orion_worker.repo_checkout.MAX_ARCHIVE_MEMBERS", 1)
-    with tarfile.open(archive_path) as archive, pytest.raises(
-        RepositoryCheckoutError, match="limit"
-    ):
+    with tarfile.open(archive_path) as archive, pytest.raises(RepositoryCheckoutError, match="limit"):
         _safe_extract(archive, tmp_path / "out")
 
 

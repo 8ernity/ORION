@@ -9,6 +9,7 @@ import os
 import secrets
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 import httpx
@@ -16,7 +17,9 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, R
 from fastapi.responses import RedirectResponse
 from orion_api.auth.crypto import decrypt_token, encrypt_token
 from orion_api.auth.dependencies import (
+    ROLE_HIERARCHY,
     get_current_user,
+    get_current_user_optional,
     get_user_workspace_ids,
     verify_workspace_access,
 )
@@ -30,6 +33,7 @@ from orion_api.auth.session import generate_csrf_token, sign_token
 from orion_api.config import get_settings
 from orion_api.db.models import (
     AuditEvent,
+    AuthSession,
     GitHubAccountConnection,
     Installation,
     InstallationSetupState,
@@ -39,9 +43,11 @@ from orion_api.db.models import (
     WorkspaceMember,
 )
 from orion_api.db.session import get_db
+from orion_api.services.github_configuration import configured, github_configuration
+from orion_api.services.github_setup_store import load_credentials
 from orion_contracts.models import UserRole
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -135,7 +141,6 @@ def _allowed_redirect_uris() -> set[str]:
     settings = get_settings()
     return {
         f"{settings.api_base_url.rstrip('/')}/api/v1/auth/github/callback",
-        f"{settings.api_base_url.rstrip('/')}/auth/github/callback",
     }
 
 
@@ -177,15 +182,104 @@ def _repo_consent(r: Repository) -> RepositoryConsentInfo:
     )
 
 
+async def _resolve_github_oauth_user(
+    db: AsyncSession,
+    *,
+    github_user_id: int,
+    display_name: str,
+    initiating_user: User | None,
+) -> User:
+    """Resolve identity only after GitHub code exchange has proved account control."""
+    github_user = await db.scalar(select(User).where(User.github_user_id == github_user_id))
+    if initiating_user is None:
+        if github_user is not None:
+            return github_user
+        user = User(id=str(uuid4()), github_user_id=github_user_id, display_name=display_name)
+        db.add(user)
+        await db.flush()
+        return user
+
+    if initiating_user.github_user_id not in (None, github_user_id):
+        raise HTTPException(
+            status_code=409,
+            detail="GITHUB_ACCOUNT_CONFLICT: This ORION account is linked to a different GitHub account.",
+        )
+
+    if github_user is not None and github_user.id != initiating_user.id:
+        if github_user.supabase_user_id:
+            raise HTTPException(
+                status_code=409,
+                detail="GITHUB_ACCOUNT_CONFLICT: This GitHub account is linked to another cloud account.",
+            )
+
+        # Repair the legacy split identity only after proving both the current
+        # ORION login and GitHub ownership. Keep historical users and resources.
+        target_memberships = {
+            member.workspace_id: member
+            for member in (
+                await db.scalars(
+                    select(WorkspaceMember).where(WorkspaceMember.user_id == initiating_user.id)
+                )
+            ).all()
+        }
+        old_memberships = (
+            await db.scalars(select(WorkspaceMember).where(WorkspaceMember.user_id == github_user.id))
+        ).all()
+        for member in old_memberships:
+            existing = target_memberships.get(member.workspace_id)
+            if existing is None:
+                member.user_id = initiating_user.id
+            else:
+                if ROLE_HIERARCHY.get(member.role, 0) > ROLE_HIERARCHY.get(existing.role, 0):
+                    existing.role = member.role
+                await db.delete(member)
+
+        await db.execute(
+            update(AuthSession)
+            .where(AuthSession.user_id == github_user.id, AuthSession.revoked_at.is_(None))
+            .values(revoked_at=datetime.utcnow())
+        )
+        github_user.github_user_id = None
+        # Release the unique GitHub identity before assigning it to the cloud user.
+        await db.flush()
+
+    initiating_user.github_user_id = github_user_id
+    await db.flush()
+    return initiating_user
+
+
 @router.get("/api/v1/auth/github/start", response_model=GitHubOAuthStartResponse)
 async def github_oauth_start(
     response: Response,
+    request: Request,
     redirect_uri: str | None = None,
     db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_current_user_optional),
 ) -> GitHubOAuthStartResponse:
     """Initiates GitHub OAuth flow with server-side state and PKCE code challenge."""
     settings = get_settings()
+    if current_user is None and (
+        request.headers.get("authorization") or request.cookies.get("orion_session")
+    ):
+        raise HTTPException(status_code=401, detail="Sign in again before connecting GitHub.")
     client_id = settings.github_client_id or settings.github_oauth_client_id
+
+    if settings.app_env != "test" and (
+        not configured(client_id) or not configured(settings.github_client_secret)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "GITHUB_NOT_CONFIGURED: GitHub connection is not available yet. "
+                "The ORION administrator needs to complete the one-time GitHub App setup."
+            ),
+        )
+
+    if settings.app_env != "test" and not settings.credential_encryption_key and not load_credentials():
+        raise HTTPException(
+            status_code=503,
+            detail="GITHUB_TOKEN_STORAGE_NOT_CONFIGURED: The ORION administrator needs to enable secure credential storage before GitHub can be connected.",
+        )
 
     state = secrets.token_hex(24)
     code_verifier = secrets.token_urlsafe(64)
@@ -197,16 +291,17 @@ async def github_oauth_start(
         state=state,
         code_verifier=code_verifier,
         redirect_uri=cb_url,
+        initiating_user_id=current_user.id if current_user else None,
     )
 
-    auth_url = (
-        f"https://github.com/login/oauth/authorize"
-        f"?client_id={client_id}"
-        f"&redirect_uri={cb_url}"
-        f"&state={state}"
-        f"&code_challenge={code_challenge}"
-        f"&code_challenge_method=S256"
-        f"&scope=read:user%20user:email"
+    auth_url = "https://github.com/login/oauth/authorize?" + urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": cb_url,
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
     )
 
     # Store state and code_verifier in secure HttpOnly cookie for callback verification
@@ -234,7 +329,8 @@ async def github_oauth_callback(
     request: Request = None,  # type: ignore
     orion_oauth_state: str | None = Cookie(None),
     db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
+    current_user: User | None = Depends(get_current_user_optional),
+) -> Any:
     """Exchanges authorization code with GitHub and links GitHub account to ORION user."""
     settings = get_settings()
 
@@ -264,9 +360,16 @@ async def github_oauth_callback(
         db,
         state=state,
         cookie_verifier=code_verifier,
-        require_server_state=settings.app_env == "production",
+        require_server_state=True,
     )
     code_verifier = oauth_record.code_verifier
+    if oauth_record.initiating_user_id and (
+        current_user is None or current_user.id != oauth_record.initiating_user_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="OAUTH_ACCOUNT_CHANGED: Sign in to the account that started this connection and try again.",
+        )
 
     # Clear OAuth state cookie
     response.delete_cookie(key="orion_oauth_state")
@@ -281,6 +384,7 @@ async def github_oauth_callback(
         "client_secret": client_secret,
         "code": code,
         "code_verifier": code_verifier,
+        "redirect_uri": oauth_record.redirect_uri,
     }
     headers = {"Accept": "application/json"}
 
@@ -308,7 +412,7 @@ async def github_oauth_callback(
             if token_resp.status_code != 200:
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"GitHub token exchange failed: {token_resp.text}",
+                    detail=f"GitHub token exchange failed (HTTP {token_resp.status_code}).",
                 )
             token_json = token_resp.json()
             if "error" in token_json:
@@ -335,21 +439,16 @@ async def github_oauth_callback(
     github_username = str(user_data.get("login") or f"user-{github_user_id}")
     display_name = str(user_data.get("name") or github_username)
 
-    # 3. Resolve or create ORION User
-    user_stmt = select(User).where(User.github_user_id == github_user_id)
-    user_res = await db.execute(user_stmt)
-    user = user_res.scalar_one_or_none()
+    # 3. Link to the identity that initiated OAuth; anonymous flows remain sign-in.
+    user = await _resolve_github_oauth_user(
+        db,
+        github_user_id=github_user_id,
+        display_name=display_name,
+        initiating_user=current_user if oauth_record.initiating_user_id else None,
+    )
 
-    if not user:
-        user = User(
-            id=str(uuid4()),
-            github_user_id=github_user_id,
-            display_name=display_name,
-        )
-        db.add(user)
-        await db.flush()
-
-        # Create personal workspace for new user
+    membership = await db.scalar(select(WorkspaceMember).where(WorkspaceMember.user_id == user.id))
+    if not membership:
         ws = Workspace(id=str(uuid4()), name=f"{github_username}'s Workspace")
         db.add(ws)
         await db.flush()
@@ -364,13 +463,13 @@ async def github_oauth_callback(
     # 4. Save/update encrypted GitHubAccountConnection
     enc_token = encrypt_token(access_token)
     conn_stmt = select(GitHubAccountConnection).where(
-        GitHubAccountConnection.user_id == user.id,
         GitHubAccountConnection.github_user_id == github_user_id,
     )
     conn_res = await db.execute(conn_stmt)
     connection = conn_res.scalar_one_or_none()
 
     if connection:
+        connection.user_id = user.id
         connection.access_token_encrypted = enc_token
         connection.github_username = github_username
         connection.scope = token_scope
@@ -401,6 +500,30 @@ async def github_oauth_callback(
     token = sign_token({"user_id": user.id, "sid": auth_session.id}, settings.session_secret)
     csrf_token = generate_csrf_token(auth_session.id, settings.csrf_secret)
     await db.commit()
+
+    accept = request.headers.get("accept", "") if request else ""
+    is_browser = "text/html" in accept
+
+    if is_browser:
+        redirect_url = f"{settings.web_base_url.rstrip('/')}/integrations?github_connected=true"
+        redirect_res = RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
+        redirect_res.delete_cookie(key="orion_oauth_state")
+        redirect_res.headers["Cache-Control"] = "no-store"
+        redirect_res.set_cookie(
+            key="orion_session",
+            value=token,
+            httponly=True,
+            secure=settings.session_cookie_secure,
+            samesite="lax",
+        )
+        redirect_res.set_cookie(
+            key="orion_csrf",
+            value=csrf_token,
+            httponly=False,
+            secure=settings.session_cookie_secure,
+            samesite="lax",
+        )
+        return redirect_res
 
     response.set_cookie(
         key="orion_session",
@@ -738,7 +861,7 @@ class BindInstallationRequest(BaseModel):
 async def _fetch_installation_with_user_token(
     user_token: str,
     installation_id: int,
-) -> dict[str, Any]:
+) -> Any:
     """Proves installation access using the authenticated user's GitHub token.
 
     Returns ``{"user_login", "installation", "repositories"}``. Raises when GitHub
@@ -759,30 +882,67 @@ async def _fetch_installation_with_user_token(
             )
         user_login = str(user_resp.json().get("login") or "")
 
-        inst_resp = await client.get(
-            f"https://api.github.com/user/installations/{installation_id}",
-            headers=headers,
-        )
-        if inst_resp.status_code == 404:
+        installation = None
+        page = 1
+        while True:
+            inst_resp = await client.get(
+                "https://api.github.com/user/installations",
+                params={"per_page": 100, "page": page},
+                headers=headers,
+            )
+            if inst_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=502,
+                    detail="GITHUB_INSTALLATION_LOOKUP_FAILED: GitHub could not verify installation access.",
+                )
+            candidates = inst_resp.json().get("installations", [])
+            installation = next((item for item in candidates if item.get("id") == installation_id), None)
+            if installation or len(candidates) < 100:
+                break
+            page += 1
+        if installation is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(
                     "INSTALLATION_NOT_OWNED: The authenticated GitHub user cannot access this installation."
                 ),
             )
-        if inst_resp.status_code != 200:
+        # Verify installation belongs to the configured GitHub App if app ID is configured
+        settings = get_settings()
+        app_id = installation.get("app_id")
+        if settings.github_app_id and str(app_id) != str(settings.github_app_id):
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="GITHUB_INSTALLATION_LOOKUP_FAILED: GitHub could not verify the installation.",
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="INSTALLATION_APP_MISMATCH: Installation belongs to a different GitHub App.",
             )
-        installation = inst_resp.json().get("installation") or {}
 
-        repos_resp = await client.get(
-            f"https://api.github.com/user/installations/{installation_id}/repositories",
-            params={"per_page": 100},
-            headers=headers,
-        )
-        repositories = repos_resp.json().get("repositories", []) if repos_resp.status_code == 200 else []
+        if installation.get("suspended_at"):
+            raise HTTPException(
+                status_code=409, detail="INSTALLATION_SUSPENDED: Resume the App installation on GitHub first."
+            )
+        repositories: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            repos_resp = await client.get(
+                f"https://api.github.com/user/installations/{installation_id}/repositories",
+                params={"per_page": 100, "page": page},
+                headers=headers,
+            )
+            if repos_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=502,
+                    detail="GITHUB_REPOSITORY_LOOKUP_FAILED: Repository discovery was incomplete. Retry synchronization.",
+                )
+            page_repos = repos_resp.json()["repositories"]
+            repositories.extend(page_repos)
+            total_count = int(repos_resp.json().get("total_count", len(repositories)))
+            if len(page_repos) < 100:
+                if len(repositories) < total_count:
+                    raise HTTPException(
+                        status_code=502, detail="GITHUB_REPOSITORY_LOOKUP_INCOMPLETE: Retry synchronization."
+                    )
+                break
+            page += 1
 
     if int(installation.get("id") or 0) != int(installation_id):
         raise HTTPException(
@@ -791,6 +951,7 @@ async def _fetch_installation_with_user_token(
         )
     return {
         "user_login": user_login,
+        "github_user_id": int(user_resp.json()["id"]),
         "installation": installation,
         "repositories": repositories,
     }
@@ -886,6 +1047,8 @@ async def _bind_verified_installation(
         )
 
     proof = await _fetch_installation_with_user_token(user_token, installation_id)
+    if proof.get("github_user_id") != user.github_user_id:
+        raise HTTPException(status_code=403, detail="GITHUB_ACCOUNT_MISMATCH: Reconnect your GitHub account.")
     installation = proof["installation"]
     account = installation.get("account") or {}
     account_login = str(account.get("login") or "")
@@ -931,8 +1094,21 @@ async def _bind_verified_installation(
     bound.verified_at = datetime.utcnow()
     bound.verified_by_user_id = user.id
 
-    setup.consumed_at = datetime.utcnow()
-    setup.consumed_installation_id = installation_id
+    consumed = await db.execute(
+        update(InstallationSetupState)
+        .where(
+            InstallationSetupState.id == setup.id,
+            InstallationSetupState.consumed_at.is_(None),
+            InstallationSetupState.expires_at > datetime.utcnow(),
+        )
+        .values(consumed_at=datetime.utcnow(), consumed_installation_id=installation_id)
+        .returning(InstallationSetupState.id)
+    )
+    if consumed.scalar_one_or_none() is None:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail="INSTALLATION_SETUP_STATE_REPLAYED: Restart installation setup."
+        )
     db.add(
         AuditEvent(
             workspace_id=setup.workspace_id,
@@ -972,6 +1148,23 @@ async def start_installation_setup(
     """Starts a stateful GitHub App installation flow for one workspace."""
     await verify_workspace_access(str(body.workspace_id), current_user, db, min_role=UserRole.ADMIN)
     settings = get_settings()
+    if settings.app_env != "test":
+        configuration = github_configuration(settings)
+        if not configuration.app_configured or not configuration.oauth_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="GITHUB_APP_NOT_CONFIGURED: Configure the existing GitHub App before installation.",
+            )
+    connection = await db.scalar(
+        select(GitHubAccountConnection).where(
+            GitHubAccountConnection.user_id == current_user.id,
+            GitHubAccountConnection.revoked_at.is_(None),
+        )
+    )
+    if not connection:
+        raise HTTPException(
+            status_code=403, detail="GITHUB_ACCOUNT_NOT_LINKED: Connect GitHub before installing the App."
+        )
     setup = await _create_setup_state(
         db,
         user_id=current_user.id,
@@ -988,6 +1181,7 @@ async def start_installation_setup(
 
 @router.get("/api/v1/github/installations/callback")
 async def installation_setup_callback(
+    request: Request,
     installation_id: int = Query(...),
     state: str = Query(...),
     setup_action: str | None = Query(default=None),
@@ -1007,7 +1201,8 @@ async def installation_setup_callback(
     bound = await _bind_verified_installation(
         db, user=current_user, setup=setup, installation_id=installation_id
     )
-    if redirect:
+    await sync_installation_repositories(UUID(bound.id), current_user, db)
+    if redirect or "text/html" in request.headers.get("accept", ""):
         # GitHub sends the user's browser here, so send them back to the UI after
         # the server has proven ownership and bound the installation.
         target = (
@@ -1029,7 +1224,7 @@ async def bind_installation(
     body: BindInstallationRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
+) -> Any:
     """Binds a GitHub App installation after proving ownership with a setup state."""
     setup = await _verify_and_consume_setup_state(
         db,
@@ -1069,28 +1264,32 @@ async def sync_installation_repositories(
 
     await verify_workspace_access(inst.workspace_id, current_user, db, min_role=UserRole.ADMIN)
 
-    if not inst.active:
+    if not inst.active or inst.suspended_at is not None or inst.verified_at is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Installation is suspended or deleted; repository sync is disabled",
         )
 
-    settings = get_settings()
-    if settings.app_env == "production":
-        permissions = inst.permissions_json or {}
-        required = {"contents": "write", "pull_requests": "write"}
-        if not all(permissions.get(k) == v for k, v in required.items()):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "INSTALLATION_PERMISSIONS_INSUFFICIENT: The GitHub App installation "
-                    "requires contents:write and pull_requests:write for autonomous repair."
-                ),
-            )
-
     from orion_worker.github_broker import RealGitHubBroker
 
-    broker = RealGitHubBroker()
+    connection = await db.scalar(
+        select(GitHubAccountConnection).where(
+            GitHubAccountConnection.user_id == current_user.id,
+            GitHubAccountConnection.revoked_at.is_(None),
+        )
+    )
+    if not connection or not connection.access_token_encrypted:
+        raise HTTPException(
+            status_code=403, detail="GITHUB_ACCOUNT_NOT_LINKED: Reconnect GitHub before synchronization."
+        )
+    proof = await _fetch_installation_with_user_token(
+        decrypt_token(connection.access_token_encrypted),
+        inst.github_installation_id,
+    )
+    if proof.get("github_user_id") != current_user.github_user_id:
+        raise HTTPException(status_code=403, detail="GITHUB_ACCOUNT_MISMATCH: Reconnect your GitHub account.")
+    authorized_repo_ids = {int(repo["id"]) for repo in proof["repositories"]}
+    broker = RealGitHubBroker(installation_id=inst.github_installation_id)
     try:
         await broker.authenticate_as_installation(inst.github_installation_id)
         remote_repos = await broker.list_repositories()
@@ -1109,7 +1308,7 @@ async def sync_installation_repositories(
     for remote in remote_repos:
         github_repo_id = remote.get("id")
         full_name = remote.get("full_name")
-        if not github_repo_id or not full_name:
+        if not github_repo_id or not full_name or int(github_repo_id) not in authorized_repo_ids:
             continue
         seen.add(int(github_repo_id))
         repo = existing.get(int(github_repo_id))

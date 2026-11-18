@@ -40,9 +40,7 @@ async def test_broker_failure_is_retried_not_dispatched(test_session: AsyncSessi
     async def failing_broker(event_type: str, payload: dict[str, object]) -> None:
         raise ConnectionError("redis unavailable")
 
-    dispatched = await dispatch_pending_outbox_events(
-        test_session, broker_callable=failing_broker
-    )
+    dispatched = await dispatch_pending_outbox_events(test_session, broker_callable=failing_broker)
     assert dispatched == 0
 
     await test_session.refresh(event)
@@ -66,16 +64,10 @@ async def test_event_is_dispatched_only_after_broker_ack(test_session: AsyncSess
     async def acking_broker(event_type: str, payload: dict[str, object]) -> None:
         observed.append(event_type)
         # The event must still be PROCESSING while the broker call is in flight.
-        row = (
-            await test_session.execute(
-                select(OutboxEvent).where(OutboxEvent.id == event.id)
-            )
-        ).scalar_one()
+        row = (await test_session.execute(select(OutboxEvent).where(OutboxEvent.id == event.id))).scalar_one()
         assert row.status == "PROCESSING"
 
-    dispatched = await dispatch_pending_outbox_events(
-        test_session, broker_callable=acking_broker
-    )
+    dispatched = await dispatch_pending_outbox_events(test_session, broker_callable=acking_broker)
     assert dispatched == 1
     assert observed == ["task.dispatched"]
 
@@ -117,9 +109,7 @@ async def test_retry_budget_exhaustion_marks_failed(test_session: AsyncSession) 
     async def failing_broker(event_type: str, payload: dict[str, object]) -> None:
         raise TimeoutError("broker timeout")
 
-    assert await dispatch_pending_outbox_events(
-        test_session, broker_callable=failing_broker
-    ) == 0
+    assert await dispatch_pending_outbox_events(test_session, broker_callable=failing_broker) == 0
 
     await test_session.refresh(event)
     assert event.retry_count == MAX_RETRIES

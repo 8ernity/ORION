@@ -53,7 +53,7 @@ async def test_bearer_token_authentication(client: AsyncClient) -> None:
     assert token
 
     response = await client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
-    assert response.status_code == 200
+    assert response.status_code == 200, f"Error: {response.text}"
     assert response.json()["display_name"] == "API User"
 
 
@@ -63,3 +63,72 @@ async def test_logout_clears_cookie(client: AsyncClient) -> None:
     response = await client.post("/auth/logout")
     assert response.status_code == 200
     assert response.json()["status"] == "logged_out"
+
+
+@pytest.mark.asyncio
+async def test_api_v1_auth_me_and_dev_login(client: AsyncClient) -> None:
+    """Verifies that /api/v1/auth routes work identically to /auth."""
+    login_payload = {
+        "github_user_id": 112233,
+        "display_name": "V1 User",
+        "workspace_name": "V1 Workspace",
+        "role": "admin",
+    }
+    login_res = await client.post("/api/v1/auth/login/dev", json=login_payload)
+    assert login_res.status_code == 200
+    assert "orion_session" in login_res.cookies
+
+    client.cookies.update(login_res.cookies)
+    me_res = await client.get("/api/v1/auth/me")
+    assert me_res.status_code == 200
+    assert me_res.json()["display_name"] == "V1 User"
+
+
+@pytest.mark.asyncio
+async def test_github_health_unauthenticated_clean_status(client: AsyncClient) -> None:
+    """Public diagnostics never claim that an anonymous caller is connected."""
+    response = await client.get("/api/v1/github/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] in {"not_authenticated", "not_configured"}
+    assert data["account_connected"] is False
+    assert data["app_verified"] is False
+    assert data["installations_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_supabase_config_and_sync_flow(client: AsyncClient) -> None:
+    """Tests Supabase public config endpoint and session sync flow."""
+    # 1. Config endpoint
+    config_res = await client.get("/auth/supabase/config")
+    assert config_res.status_code == 200
+    assert "configured" in config_res.json()
+
+    # 2. Sync session with mock Supabase token
+    sync_res = await client.post("/auth/supabase/sync", json={"access_token": "sb_mock_supabase_user_7788"})
+    assert sync_res.status_code == 200
+    sync_data = sync_res.json()
+    assert sync_data["user"]["display_name"] == "Mock Supabase User (supabase_user_7788)"
+    assert sync_data["user"]["supabase_user_id"] == "supabase_user_7788"
+    assert len(sync_data["user"]["workspaces"]) >= 1
+    assert "orion_session" in sync_res.cookies
+
+    # 3. Direct Bearer header with Supabase token resolves /auth/me cleanly
+    me_res = await client.get("/auth/me", headers={"Authorization": "Bearer sb_mock_supabase_bearer_9900"})
+    assert me_res.status_code == 200
+    me_data = me_res.json()
+    assert me_data["supabase_user_id"] == "supabase_bearer_9900"
+    assert len(me_data["workspaces"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_supabase_sync_with_existing_session_cookie_bypasses_csrf(client: AsyncClient) -> None:
+    """Verifies that an existing session cookie without X-CSRF-Token does not block /auth/supabase/sync."""
+    client.cookies.set("orion_session", "stale_session_token_without_csrf")
+    sync_res = await client.post(
+        "/auth/supabase/sync",
+        json={"access_token": "sb_mock_supabase_csrf_bypass_user"},
+    )
+    assert sync_res.status_code == 200, f"Expected 200 but got {sync_res.status_code}: {sync_res.text}"
+    data = sync_res.json()
+    assert data["user"]["supabase_user_id"] == "supabase_csrf_bypass_user"

@@ -56,7 +56,9 @@ async def _resolve_sandbox_id(
         if min_role != UserRole.VIEWER and (
             session.mode in ("read_only", "plan_only") or session.permission_profile == "read_only"
         ):
-            raise HTTPException(status_code=403, detail="Session mode prohibits file writes and command execution")
+            raise HTTPException(
+                status_code=403, detail="Session mode prohibits file writes and command execution"
+            )
         if session.sandbox_id:
             return session.sandbox_id
         sandbox_service = get_sandbox_service()

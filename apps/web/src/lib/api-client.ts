@@ -8,6 +8,7 @@ import {
   CurrentUser,
   ExecCommandResult,
   GitHubConnection,
+  GitHubHealth,
   GitHubInstallation,
   HealthResponse,
   InstallationSetup,
@@ -21,13 +22,35 @@ import {
   WorkspaceFileNode,
 } from "../types/contracts";
 
+import { getSupabaseAccessToken } from "./supabase";
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+import { AUTH_ME_PATH, AUTH_LOGOUT_PATH, GITHUB_HEALTH_PATH, GITHUB_SETUP_START_PATH, GITHUB_SETUP_IMPORT_PATH, GitHubSetupRequest, GitHubSetupResponse, GitHubImportRequest, GitHubImportResponse } from "../types/api-generated";
+
+class ApiError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
 
 export class OrionApiClient {
   private baseUrl: string;
 
   constructor(baseUrl: string = API_BASE_URL) {
     this.baseUrl = baseUrl;
+  }
+
+  async startGitHubAppSetup(body: GitHubSetupRequest): Promise<GitHubSetupResponse> {
+    const response = await this.fetchAuth(`${this.baseUrl}${GITHUB_SETUP_START_PATH}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return response.json();
+  }
+
+  async importGitHubApp(body: GitHubImportRequest): Promise<GitHubImportResponse> {
+    const response = await this.fetchAuth(`${this.baseUrl}${GITHUB_SETUP_IMPORT_PATH}`, {
+      method: "POST", body: JSON.stringify(body),
+    });
+    return response.json();
   }
 
   async getHealth(): Promise<HealthResponse> {
@@ -153,6 +176,13 @@ export class OrionApiClient {
       ...(init?.headers as Record<string, string> || {}),
     };
 
+    if (!headers["Authorization"]) {
+      const sbToken = getSupabaseAccessToken();
+      if (sbToken) {
+        headers["Authorization"] = `Bearer ${sbToken}`;
+      }
+    }
+
     const method = (init?.method || "GET").toUpperCase();
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
       if (typeof document !== "undefined") {
@@ -166,9 +196,15 @@ export class OrionApiClient {
     const opts: RequestInit = {
       ...init,
       credentials: "include",
+      signal: init?.signal ?? AbortSignal.timeout(20000),
       headers,
     };
-    return fetch(url, opts);
+    const response = await fetch(url, { ...opts, cache: "no-store" });
+    if (!response.ok) {
+      const body = await response.clone().json().catch(() => null);
+      throw new ApiError(typeof body?.detail === "string" ? body.detail : `API request failed (HTTP ${response.status})`, response.status);
+    }
+    return response;
   }
 
   async listSessions(repoId?: string, search?: string): Promise<SessionSummary[]> {
@@ -283,11 +319,12 @@ export class OrionApiClient {
   async testProvider(
     provider: string,
     model?: string,
-    apiKey?: string
+    apiKey?: string,
+    accountId?: string
   ): Promise<{ provider: string; success: boolean; message: string }> {
     const res = await this.fetchAuth(`${this.baseUrl}/api/v1/models/test`, {
       method: "POST",
-      body: JSON.stringify({ provider, model, api_key: apiKey }),
+      body: JSON.stringify({ provider, model, api_key: apiKey, account_id: accountId }),
     });
     if (!res.ok) throw new Error(`Failed to test provider: ${res.statusText}`);
     return res.json();
@@ -296,29 +333,31 @@ export class OrionApiClient {
   async configureProvider(
     provider: string,
     apiKey: string,
-    baseUrl?: string
+    baseUrl?: string,
+    accountId?: string
   ): Promise<{ provider: string; status: string }> {
     const res = await this.fetchAuth(`${this.baseUrl}/api/v1/models/configure`, {
       method: "POST",
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl, account_id: accountId }),
     });
     if (!res.ok) throw new Error(`Failed to configure provider: ${res.statusText}`);
     return res.json();
   }
 
-  async getGithubHealth(): Promise<{
-    status: "connected" | "error" | "not_configured";
-    auth_type: string;
-    app_id?: string;
-    app_name?: string;
-    app_slug?: string;
-    installations_count?: number;
-    login?: string;
-    message: string;
-  }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/health`);
-    if (!res.ok) throw new Error(`Failed to check GitHub status: ${res.statusText}`);
-    return res.json();
+  async getGithubHealth(): Promise<GitHubHealth> {
+    try {
+      const res = await this.fetchAuth(`${this.baseUrl}${GITHUB_HEALTH_PATH}`);
+      const health: GitHubHealth = await res.json();
+      if (health.contract_version !== "github-v1") {
+        throw new Error("The running API is out of date. Restart the API and web services from this ORION checkout with start.bat.");
+      }
+      return health;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        throw new Error("The running API is missing the GitHub health endpoint. Restart the API and web services from this ORION checkout with start.bat.");
+      }
+      throw error;
+    }
   }
 
   async startGitHubOAuth(redirectUri?: string): Promise<{ authorization_url: string; state: string }> {
@@ -350,9 +389,46 @@ export class OrionApiClient {
   }
 
   async getCurrentUser(): Promise<CurrentUser> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/auth/me`);
+    const res = await this.fetchAuth(`${this.baseUrl}${AUTH_ME_PATH}`);
     if (!res.ok) throw new Error(`Failed to load current user: ${res.statusText}`);
     return res.json();
+  }
+
+  async logout(): Promise<void> {
+    const res = await this.fetchAuth(`${this.baseUrl}${AUTH_LOGOUT_PATH}`, {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error(`Logout failed: ${res.statusText}`);
+  }
+
+  async getSupabaseConfig(): Promise<import("../types/contracts").SupabaseConfig> {
+    const res = await this.fetchAuth(`${this.baseUrl}/auth/supabase/config`);
+    if (!res.ok) throw new Error(`Failed to get Supabase config: ${res.statusText}`);
+    return res.json();
+  }
+
+  async configureSupabase(
+    payload: import("../types/contracts").ConfigureSupabasePayload
+  ): Promise<{ status: string; supabase_url: string }> {
+    const res = await this.fetchAuth(`${this.baseUrl}/auth/supabase/configure`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`Failed to configure Supabase: ${res.statusText}`);
+    return res.json();
+  }
+
+  async syncSupabaseSession(accessToken: string): Promise<CurrentUser> {
+    const res = await this.fetchAuth(`${this.baseUrl}/auth/supabase/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ access_token: accessToken }),
+    });
+    if (!res.ok) throw new Error(`Failed to sync Supabase session: ${res.statusText}`);
+    const data = await res.json();
+    return data.user;
   }
 
   async startInstallationSetup(

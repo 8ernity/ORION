@@ -143,11 +143,12 @@ class RealGitHubBroker:
         installation_id: int | None = None,
     ) -> None:
         self.auth_token = auth_token or os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN") or ""
-        self.app_id = app_id or os.getenv("GITHUB_APP_ID")
-        self.private_key_pem = private_key_pem or os.getenv("GITHUB_APP_PRIVATE_KEY")
+        settings = get_settings()
+        self.app_id = app_id or settings.github_app_id
+        self.private_key_pem = private_key_pem or settings.github_app_private_key
         self.installation_id = installation_id
-        if not self.private_key_pem and os.getenv("GITHUB_PRIVATE_KEY_PATH"):
-            key_path = os.getenv("GITHUB_PRIVATE_KEY_PATH")
+        if not self.private_key_pem and settings.github_private_key_path:
+            key_path = settings.github_private_key_path
             if key_path and os.path.exists(key_path):
                 try:
                     with open(key_path, "r", encoding="utf-8") as f:
@@ -187,10 +188,7 @@ class RealGitHubBroker:
                 if inst_id_env and str(inst_id_env).isdigit():
                     installation_id = int(inst_id_env)
             if installation_id is not None and self.app_id and self.private_key_pem:
-                if (
-                    self.auth_token
-                    and self._token_installation_id == int(installation_id)
-                ):
+                if self.auth_token and self._token_installation_id == int(installation_id):
                     return
                 await self.authenticate_as_installation(int(installation_id))
 
@@ -463,18 +461,26 @@ class RealGitHubBroker:
             return cast(dict[str, Any], res.json())
 
     async def list_repositories(self) -> list[dict[str, Any]]:
-        """Lists repositories accessible to this token / installation."""
+        """Read the complete installation list; failures must never mean an empty list."""
         await self._ensure_token()
+        repositories: list[dict[str, Any]] = []
         async with httpx.AsyncClient(timeout=30.0) as client:
-            res = await client.get(f"{self.base_url}/installation/repositories", headers=self._headers())
-            if res.status_code == 200:
+            page = 1
+            while True:
+                res = await client.get(
+                    f"{self.base_url}/installation/repositories",
+                    params={"per_page": 100, "page": page},
+                    headers=self._headers(),
+                )
+                res.raise_for_status()
                 data = res.json()
-                return cast(list[dict[str, Any]], data.get("repositories", []))
-            # Fallback to /user/repos
-            res = await client.get(f"{self.base_url}/user/repos", headers=self._headers())
-            if res.status_code == 200:
-                return cast(list[dict[str, Any]], res.json())
-        return []
+                batch = data["repositories"]
+                repositories.extend(batch)
+                if len(batch) < 100:
+                    if len(repositories) < data.get("total_count", len(repositories)):
+                        raise ValueError("Incomplete GitHub repository listing; retry synchronization")
+                    return repositories
+                page += 1
 
     async def get_file_contents(
         self,

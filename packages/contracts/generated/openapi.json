@@ -28,6 +28,72 @@
         }
       }
     },
+    "/api/v1/github/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Github App Health",
+        "description": "Report configuration separately from live App and caller authentication.",
+        "operationId": "github_app_health_api_v1_github_health_get",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubHealth"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health/ready": {
       "get": {
         "tags": [
@@ -50,14 +116,14 @@
         }
       }
     },
-    "/auth/me": {
+    "/api/v1/auth/me": {
       "get": {
         "tags": [
           "auth"
         ],
         "summary": "Get Me",
         "description": "Returns authenticated user profile and accessible workspaces with roles.",
-        "operationId": "get_me_auth_me_get",
+        "operationId": "get_me_api_v1_auth_me_get",
         "parameters": [
           {
             "name": "Authorization",
@@ -116,14 +182,124 @@
         }
       }
     },
-    "/auth/login/dev": {
+    "/api/v1/auth/supabase/config": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Get Supabase Config",
+        "description": "Returns public Supabase client configuration.",
+        "operationId": "get_supabase_config_api_v1_auth_supabase_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupabaseConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/supabase/configure": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Configure Supabase",
+        "description": "Persists Supabase credentials into the environment.",
+        "operationId": "configure_supabase_api_v1_auth_supabase_configure_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigureSupabaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Configure Supabase Api V1 Auth Supabase Configure Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/supabase/sync": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sync Supabase Session",
+        "description": "Synchronizes Supabase session with ORION, creating user, workspace, and server session.",
+        "operationId": "sync_supabase_session_api_v1_auth_supabase_sync_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupabaseSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login/dev": {
       "post": {
         "tags": [
           "auth"
         ],
         "summary": "Dev Login",
-        "description": "Issues a signed session token and CSRF token for dev/testing.",
-        "operationId": "dev_login_auth_login_dev_post",
+        "description": "Issues a signed session token and CSRF token for dev/testing only via loopback.",
+        "operationId": "dev_login_api_v1_auth_login_dev_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -158,25 +334,1539 @@
         }
       }
     },
-    "/auth/logout": {
+    "/api/v1/auth/logout": {
       "post": {
         "tags": [
           "auth"
         ],
         "summary": "Logout",
-        "description": "Clears the session cookie.",
-        "operationId": "logout_auth_logout_post",
+        "description": "Revokes the server-side session and clears cookies.",
+        "operationId": "logout_api_v1_auth_logout_post",
+        "parameters": [
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "object",
                   "additionalProperties": {
                     "type": "string"
                   },
+                  "title": "Response Logout Api V1 Auth Logout Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/github/start": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Github Oauth Start",
+        "description": "Initiates GitHub OAuth flow with server-side state and PKCE code challenge.",
+        "operationId": "github_oauth_start_api_v1_auth_github_start_get",
+        "parameters": [
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Redirect Uri"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubOAuthStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/github/callback": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Github Oauth Callback",
+        "description": "Exchanges authorization code with GitHub and links GitHub account to ORION user.",
+        "operationId": "github_oauth_callback_api_v1_auth_github_callback_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "State"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_oauth_state",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Oauth State"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Github Oauth Callback Api V1 Auth Github Callback Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/connections": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "List Github Connections",
+        "description": "Lists GitHub account connections for the authenticated user.",
+        "operationId": "list_github_connections_api_v1_github_connections_get",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GitHubConnectionSummary"
+                  },
+                  "title": "Response List Github Connections Api V1 Github Connections Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/connections/{connection_id}/disconnect": {
+      "post": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Disconnect Github Connection",
+        "description": "Revokes a linked GitHub account, purges its token, and revokes live sessions.",
+        "operationId": "disconnect_github_connection_api_v1_github_connections__connection_id__disconnect_post",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Connection Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
                   "type": "object",
-                  "title": "Response Logout Auth Logout Post"
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Disconnect Github Connection Api V1 Github Connections  Connection Id  Disconnect Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/installations": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "List Github Installations",
+        "description": "Lists GitHub App installations accessible to the user's workspaces.",
+        "operationId": "list_github_installations_api_v1_github_installations_get",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InstallationSummary"
+                  },
+                  "title": "Response List Github Installations Api V1 Github Installations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/automation/repositories": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "List Automation Repositories",
+        "description": "Lists repositories with their full automation consent configuration.\n\nThis is the read model for the Repository Automation operator screen; it never\nexposes installation tokens or account credentials.",
+        "operationId": "list_automation_repositories_api_v1_automation_repositories_get",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepositoryConsentInfo"
+                  },
+                  "title": "Response List Automation Repositories Api V1 Automation Repositories Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/installations/{installation_id}/repositories": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "List Installation Repositories",
+        "description": "Lists repositories accessible under a specific authorized installation.",
+        "operationId": "list_installation_repositories_api_v1_github_installations__installation_id__repositories_get",
+        "parameters": [
+          {
+            "name": "installation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Installation Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepositoryConsentInfo"
+                  },
+                  "title": "Response List Installation Repositories Api V1 Github Installations  Installation Id  Repositories Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo_id}/enroll": {
+      "post": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Enroll Repository",
+        "description": "Enrolls a repository with explicit, separate consent for CI monitoring and Draft PR automation (Maintainer+).",
+        "operationId": "enroll_repository_api_v1_repos__repo_id__enroll_post",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollRepositoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryConsentInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo_id}/automation": {
+      "patch": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Update Repository Automation",
+        "description": "Toggles CI monitoring and Draft PR automation consent separately (Admin+).",
+        "operationId": "update_repository_automation_api_v1_repos__repo_id__automation_patch",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAutomationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryConsentInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/installations/start": {
+      "post": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Start Installation Setup",
+        "description": "Starts a stateful GitHub App installation flow for one workspace.",
+        "operationId": "start_installation_setup_api_v1_github_installations_start_post",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartInstallationSetupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartInstallationSetupResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/installations/callback": {
+      "get": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Installation Setup Callback",
+        "description": "GitHub App setup callback: prove ownership, then bind the installation.",
+        "operationId": "installation_setup_callback_api_v1_github_installations_callback_get",
+        "parameters": [
+          {
+            "name": "installation_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Installation Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "State"
+            }
+          },
+          {
+            "name": "setup_action",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Setup Action"
+            }
+          },
+          {
+            "name": "redirect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Redirect"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Installation Setup Callback Api V1 Github Installations Callback Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/installations/{github_installation_id}/bind": {
+      "post": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Bind Installation",
+        "description": "Binds a GitHub App installation after proving ownership with a setup state.",
+        "operationId": "bind_installation_api_v1_github_installations__github_installation_id__bind_post",
+        "parameters": [
+          {
+            "name": "github_installation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Github Installation Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindInstallationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Bind Installation Api V1 Github Installations  Github Installation Id  Bind Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/github/installations/{installation_id}/sync": {
+      "post": {
+        "tags": [
+          "github-auth"
+        ],
+        "summary": "Sync Installation Repositories",
+        "description": "Reconciles tracked repositories with GitHub's installation repository list.\n\nUses a short-lived installation token; no long-lived PAT is accepted for this\noperation. Repositories that disappear from the installation are disabled,\nnever silently deleted.",
+        "operationId": "sync_installation_repositories_api_v1_github_installations__installation_id__sync_post",
+        "parameters": [
+          {
+            "name": "installation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Installation Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepositoryConsentInfo"
+                  },
+                  "title": "Response Sync Installation Repositories Api V1 Github Installations  Installation Id  Sync Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/github/setup/start": {
+      "post": {
+        "tags": [
+          "github-setup"
+        ],
+        "summary": "Start Setup",
+        "operationId": "start_setup_api_v1_admin_github_setup_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHubSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubSetupResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/github/setup/import": {
+      "post": {
+        "tags": [
+          "github-setup"
+        ],
+        "summary": "Import Existing App",
+        "description": "Recover an existing App after a failed manifest exchange, without recreating it.",
+        "operationId": "import_existing_app_api_v1_admin_github_setup_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHubImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubImportResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/github/setup/callback": {
+      "get": {
+        "tags": [
+          "github-setup"
+        ],
+        "summary": "Complete Setup",
+        "operationId": "complete_setup_api_v1_admin_github_setup_callback_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[a-zA-Z0-9_\\-]+$",
+              "title": "Code"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 40,
+              "maxLength": 128,
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo_id}/ci-runs": {
+      "get": {
+        "tags": [
+          "ci-runs"
+        ],
+        "summary": "List Repo Ci Runs",
+        "description": "Lists recent CI workflow runs for the specified repository.",
+        "operationId": "list_repo_ci_runs_api_v1_repos__repo_id__ci_runs_get",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CIRunSummary"
+                  },
+                  "title": "Response List Repo Ci Runs Api V1 Repos  Repo Id  Ci Runs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo_id}/ci-runs/{run_id}/repair": {
+      "post": {
+        "tags": [
+          "ci-runs"
+        ],
+        "summary": "Trigger Ci Run Repair",
+        "description": "Manually triggers an autonomous CI repair pipeline for a failed CI run (Maintainer+).",
+        "operationId": "trigger_ci_run_repair_api_v1_repos__repo_id__ci_runs__run_id__repair_post",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TriggerRepairRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/repos": {
+      "get": {
+        "tags": [
+          "repositories"
+        ],
+        "summary": "List Workspace Repositories",
+        "description": "Lists repositories enrolled within a workspace.",
+        "operationId": "list_workspace_repositories_api_v1_workspaces__workspace_id__repos_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepoSummary"
+                  },
+                  "title": "Response List Workspace Repositories Api V1 Workspaces  Workspace Id  Repos Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -270,19 +1960,139 @@
           "repositories"
         ],
         "summary": "List All Repositories",
-        "description": "Lists all enrolled repositories for dashboard and CLI overview.",
+        "description": "Lists enrolled repositories accessible to the authenticated user's workspaces.",
         "operationId": "list_all_repositories_api_v1_repos_get",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/RepoSummary"
                   },
-                  "type": "array",
                   "title": "Response List All Repositories Api V1 Repos Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo_id}/enable": {
+      "post": {
+        "tags": [
+          "repositories"
+        ],
+        "summary": "Enable Repository",
+        "description": "Enables automation workflows for a repository (Admin+).",
+        "operationId": "enable_repository_api_v1_repos__repo_id__enable_post",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -298,6 +2108,82 @@
         "summary": "Enable Repository",
         "description": "Enables automation workflows for a repository (Admin+).",
         "operationId": "enable_repository_repos__repo_id__enable_post",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Repo Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo_id}/disable": {
+      "post": {
+        "tags": [
+          "repositories"
+        ],
+        "summary": "Emergency Disable Repository",
+        "description": "Emergency disables automation for a repository, immediately cancelling active tasks and revoking approvals.",
+        "operationId": "emergency_disable_repository_api_v1_repos__repo_id__disable_post",
         "parameters": [
           {
             "name": "repo_id",
@@ -612,7 +2498,7 @@
           "tasks"
         ],
         "summary": "List Tasks",
-        "description": "Lists engineering tasks with optional filters.",
+        "description": "Lists engineering tasks accessible to the authenticated user's workspaces.",
         "operationId": "list_tasks_api_v1_tasks_get",
         "parameters": [
           {
@@ -674,6 +2560,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
             }
           }
         ],
@@ -801,7 +2719,7 @@
           "tasks"
         ],
         "summary": "Get Task Detail",
-        "description": "Fetches full task detail including current run and checks.",
+        "description": "Fetches full task detail including current run and checks for authorized workspace members.",
         "operationId": "get_task_detail_api_v1_tasks__task_id__get",
         "parameters": [
           {
@@ -812,6 +2730,38 @@
               "type": "string",
               "format": "uuid",
               "title": "Task Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
             }
           }
         ],
@@ -839,13 +2789,101 @@
         }
       }
     },
+    "/api/v1/tasks/{task_id}/artifacts/{artifact_id}": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Get Task Artifact",
+        "description": "Returns decrypted, integrity-checked evidence for an authorized workspace member.\n\nEvidence is only useful when it is retrievable. The stored SHA-256 is\nre-verified against the decrypted bytes so a tampered row cannot be presented\nas authentic evidence.",
+        "operationId": "get_task_artifact_api_v1_tasks__task_id__artifacts__artifact_id__get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Task Artifact Api V1 Tasks  Task Id  Artifacts  Artifact Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tasks/{task_id}/cancel": {
       "post": {
         "tags": [
           "tasks"
         ],
         "summary": "Cancel Task",
-        "description": "Marks task and its active run as CANCELLED.",
+        "description": "Marks task and its active run as CANCELLED (Requires maintainer role or creator).",
         "operationId": "cancel_task_api_v1_tasks__task_id__cancel_post",
         "parameters": [
           {
@@ -925,7 +2963,7 @@
           "tasks"
         ],
         "summary": "Stream Task Events",
-        "description": "Streams task execution events via Server-Sent Events (SSE).",
+        "description": "Streams task execution events via Server-Sent Events (SSE) for authorized workspace members.",
         "operationId": "stream_task_events_api_v1_tasks__task_id__events_get",
         "parameters": [
           {
@@ -937,6 +2975,18 @@
               "format": "uuid",
               "title": "Task Id"
             }
+          },
+          {
+            "name": "follow",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Poll for new events until the task reaches a terminal state",
+              "default": false,
+              "title": "Follow"
+            },
+            "description": "Poll for new events until the task reaches a terminal state"
           },
           {
             "name": "Last-Event-ID",
@@ -952,6 +3002,38 @@
                 }
               ],
               "title": "Last-Event-Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
             }
           }
         ],
@@ -983,7 +3065,7 @@
           "approvals"
         ],
         "summary": "List Pending Approvals",
-        "description": "Lists pending human approval requests.",
+        "description": "Lists pending human approval requests for workspaces the user has access to.",
         "operationId": "list_pending_approvals_api_v1_approvals_get",
         "parameters": [
           {
@@ -1148,8 +3230,39 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Repo Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
             }
           }
         ],
@@ -1190,8 +3303,39 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Repo Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
             }
           }
         ],
@@ -1235,7 +3379,7 @@
           "sessions"
         ],
         "summary": "List Sessions",
-        "description": "Lists conversation sessions ordered by most recently updated.",
+        "description": "Lists conversation sessions ordered by most recently updated for user's authorized workspaces.",
         "operationId": "list_sessions_api_v1_sessions_get",
         "parameters": [
           {
@@ -1423,7 +3567,7 @@
           "sessions"
         ],
         "summary": "Get Session",
-        "description": "Retrieves session details.",
+        "description": "Retrieves session details for authorized user.",
         "operationId": "get_session_api_v1_sessions__session_id__get",
         "parameters": [
           {
@@ -1496,7 +3640,7 @@
           "sessions"
         ],
         "summary": "Update Session",
-        "description": "Updates session metadata.",
+        "description": "Updates session metadata (owner or maintainer).",
         "operationId": "update_session_api_v1_sessions__session_id__patch",
         "parameters": [
           {
@@ -1579,7 +3723,7 @@
           "sessions"
         ],
         "summary": "Delete Session",
-        "description": "Deletes session and associated messages.",
+        "description": "Deletes session and associated messages (owner or admin).",
         "operationId": "delete_session_api_v1_sessions__session_id__delete",
         "parameters": [
           {
@@ -1647,7 +3791,7 @@
           "sessions"
         ],
         "summary": "Get Messages",
-        "description": "Retrieves chronological message history for a session.",
+        "description": "Retrieves chronological message history for an authorized session.",
         "operationId": "get_messages_api_v1_sessions__session_id__messages_get",
         "parameters": [
           {
@@ -1809,7 +3953,7 @@
           "sessions"
         ],
         "summary": "Stream Session",
-        "description": "Server-Sent Events (SSE) stream for interactive session progress.",
+        "description": "Server-Sent Events (SSE) stream for interactive session progress with reconnection support.",
         "operationId": "stream_session_api_v1_sessions__session_id__stream_get",
         "parameters": [
           {
@@ -1819,6 +3963,22 @@
             "schema": {
               "type": "string",
               "title": "Session Id"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
             }
           },
           {
@@ -2045,7 +4205,7 @@
           "workspaces"
         ],
         "summary": "Save File Content",
-        "description": "Writes or saves a file directly into the workspace sandbox.",
+        "description": "Writes or saves a file directly into the workspace sandbox (Requires maintainer role).",
         "operationId": "save_file_content_api_v1_workspaces__workspace_id__files_content_put",
         "parameters": [
           {
@@ -2209,7 +4369,7 @@
           "workspaces"
         ],
         "summary": "Exec Terminal Command",
-        "description": "Executes a command inside the workspace sandbox and logs execution.",
+        "description": "Executes a command inside the workspace sandbox and logs execution (Requires maintainer role).",
         "operationId": "exec_terminal_command_api_v1_workspaces__workspace_id__terminal_exec_post",
         "parameters": [
           {
@@ -2364,7 +4524,6 @@
           "models"
         ],
         "summary": "Test Provider Connection",
-        "description": "Tests live connection to a model provider.",
         "operationId": "test_provider_connection_api_v1_models_test_post",
         "parameters": [
           {
@@ -2442,7 +4601,7 @@
           "models"
         ],
         "summary": "Configure Provider",
-        "description": "Dynamically registers or updates an API key for a provider in the active registry.",
+        "description": "Dynamically registers, updates, and encrypts API credentials for a provider (Admin only).",
         "operationId": "configure_provider_api_v1_models_configure_post",
         "parameters": [
           {
@@ -2654,6 +4813,143 @@
         "title": "ApprovalStatus",
         "description": "Status of human approval gates."
       },
+      "ArtifactEvidence": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "storage_key": {
+            "type": "string",
+            "title": "Storage Key"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "redaction_level": {
+            "type": "string",
+            "title": "Redaction Level"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "storage_key",
+          "sha256",
+          "redaction_level",
+          "created_at"
+        ],
+        "title": "ArtifactEvidence",
+        "description": "Immutable, hashed evidence artifact persisted for a run."
+      },
+      "BindInstallationRequest": {
+        "properties": {
+          "setup_state": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "Setup State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "setup_state"
+        ],
+        "title": "BindInstallationRequest"
+      },
+      "CIRunSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "repo_id": {
+            "type": "string",
+            "title": "Repo Id"
+          },
+          "github_run_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Run Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "head_sha": {
+            "type": "string",
+            "title": "Head Sha"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "html_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Html Url"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "can_repair": {
+            "type": "boolean",
+            "title": "Can Repair",
+            "default": true
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "github"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "repo_id",
+          "name",
+          "head_sha",
+          "status",
+          "created_at"
+        ],
+        "title": "CIRunSummary"
+      },
       "CheckEvidence": {
         "properties": {
           "name": {
@@ -2747,6 +5043,17 @@
             "minLength": 1,
             "title": "Api Key"
           },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
           "base_url": {
             "anyOf": [
               {
@@ -2757,6 +5064,17 @@
               }
             ],
             "title": "Base Url"
+          },
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
           }
         },
         "type": "object",
@@ -2765,6 +5083,35 @@
           "api_key"
         ],
         "title": "ConfigureProviderRequest"
+      },
+      "ConfigureSupabaseRequest": {
+        "properties": {
+          "supabase_url": {
+            "type": "string",
+            "title": "Supabase Url"
+          },
+          "supabase_anon_key": {
+            "type": "string",
+            "title": "Supabase Anon Key"
+          },
+          "supabase_jwt_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supabase Jwt Secret"
+          }
+        },
+        "type": "object",
+        "required": [
+          "supabase_url",
+          "supabase_anon_key"
+        ],
+        "title": "ConfigureSupabaseRequest"
       },
       "CreateMessageRequest": {
         "properties": {
@@ -2855,8 +5202,48 @@
             "title": "Id"
           },
           "github_user_id": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Github User Id"
+          },
+          "supabase_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supabase User Id"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
           },
           "display_name": {
             "type": "string",
@@ -2873,7 +5260,6 @@
         "type": "object",
         "required": [
           "id",
-          "github_user_id",
           "display_name"
         ],
         "title": "CurrentUserResponse"
@@ -2940,6 +5326,105 @@
           "display_name"
         ],
         "title": "DevLoginRequest"
+      },
+      "EnrollRepositoryRequest": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "enable_monitoring": {
+            "type": "boolean",
+            "title": "Enable Monitoring",
+            "default": true
+          },
+          "enable_diagnosis": {
+            "type": "boolean",
+            "title": "Enable Diagnosis",
+            "default": true
+          },
+          "enable_repair": {
+            "type": "boolean",
+            "title": "Enable Repair",
+            "default": true
+          },
+          "enable_draft_pr": {
+            "type": "boolean",
+            "title": "Enable Draft Pr",
+            "default": false
+          },
+          "require_approval": {
+            "type": "boolean",
+            "title": "Require Approval",
+            "default": true
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "max_runtime_minutes": {
+            "type": "integer",
+            "maximum": 240.0,
+            "minimum": 1.0,
+            "title": "Max Runtime Minutes",
+            "default": 45
+          },
+          "max_cost_usd": {
+            "type": "number",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Max Cost Usd",
+            "default": 5.0
+          },
+          "max_repair_attempts": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Repair Attempts",
+            "default": 3
+          },
+          "allowed_workflows": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Workflows"
+          },
+          "allowed_branches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Branches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "workspace_id"
+        ],
+        "title": "EnrollRepositoryRequest"
       },
       "ExecCommandRequest": {
         "properties": {
@@ -3096,6 +5581,272 @@
         ],
         "title": "FileContentResponse"
       },
+      "GitHubConnectionSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "github_user_id": {
+            "type": "integer",
+            "title": "Github User Id"
+          },
+          "github_username": {
+            "type": "string",
+            "title": "Github Username"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "connected_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Connected At"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "github_user_id",
+          "github_username",
+          "scope",
+          "connected_at",
+          "active"
+        ],
+        "title": "GitHubConnectionSummary"
+      },
+      "GitHubHealth": {
+        "properties": {
+          "contract_version": {
+            "type": "string",
+            "title": "Contract Version",
+            "default": "github-v1"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "auth_type": {
+            "type": "string",
+            "title": "Auth Type",
+            "default": "app"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "app_configured": {
+            "type": "boolean",
+            "title": "App Configured",
+            "default": false
+          },
+          "oauth_configured": {
+            "type": "boolean",
+            "title": "Oauth Configured",
+            "default": false
+          },
+          "app_verified": {
+            "type": "boolean",
+            "title": "App Verified",
+            "default": false
+          },
+          "account_connected": {
+            "type": "boolean",
+            "title": "Account Connected",
+            "default": false
+          },
+          "installations_count": {
+            "type": "integer",
+            "title": "Installations Count",
+            "default": 0
+          },
+          "app_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Slug"
+          },
+          "app_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Name"
+          },
+          "diagnostics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          },
+          "homepage_url": {
+            "type": "string",
+            "title": "Homepage Url"
+          },
+          "callback_url": {
+            "type": "string",
+            "title": "Callback Url"
+          },
+          "setup_url": {
+            "type": "string",
+            "title": "Setup Url"
+          },
+          "webhook_url": {
+            "type": "string",
+            "title": "Webhook Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "message",
+          "homepage_url",
+          "callback_url",
+          "setup_url",
+          "webhook_url"
+        ],
+        "title": "GitHubHealth"
+      },
+      "GitHubImportRequest": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 40,
+            "title": "Token"
+          },
+          "app_id": {
+            "type": "string",
+            "maxLength": 30,
+            "pattern": "^[0-9]+$",
+            "title": "App Id"
+          },
+          "client_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Client Id"
+          },
+          "client_secret": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "format": "password",
+            "title": "Client Secret",
+            "writeOnly": true
+          },
+          "private_key": {
+            "type": "string",
+            "maxLength": 32768,
+            "minLength": 100,
+            "format": "password",
+            "title": "Private Key",
+            "writeOnly": true
+          },
+          "webhook_secret": {
+            "type": "string",
+            "maxLength": 256,
+            "format": "password",
+            "title": "Webhook Secret",
+            "default": "",
+            "writeOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "token",
+          "app_id",
+          "client_id",
+          "client_secret",
+          "private_key"
+        ],
+        "title": "GitHubImportRequest"
+      },
+      "GitHubImportResponse": {
+        "properties": {
+          "app_slug": {
+            "type": "string",
+            "title": "App Slug"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_slug"
+        ],
+        "title": "GitHubImportResponse"
+      },
+      "GitHubOAuthStartResponse": {
+        "properties": {
+          "authorization_url": {
+            "type": "string",
+            "title": "Authorization Url"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "authorization_url",
+          "state"
+        ],
+        "title": "GitHubOAuthStartResponse"
+      },
+      "GitHubSetupRequest": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 40,
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "title": "GitHubSetupRequest"
+      },
+      "GitHubSetupResponse": {
+        "properties": {
+          "registration_url": {
+            "type": "string",
+            "title": "Registration Url"
+          },
+          "manifest": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Manifest"
+          },
+          "webhook_active": {
+            "type": "boolean",
+            "title": "Webhook Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "registration_url",
+          "manifest",
+          "webhook_active"
+        ],
+        "title": "GitHubSetupResponse"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -3136,12 +5887,63 @@
         "title": "HealthResponse",
         "description": "Liveness probe response (publicly safe, no secrets)."
       },
+      "InstallationSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "workspace_id": {
+            "type": "string",
+            "title": "Workspace Id"
+          },
+          "github_installation_id": {
+            "type": "integer",
+            "title": "Github Installation Id"
+          },
+          "installation_owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installation Owner"
+          },
+          "account_type": {
+            "type": "string",
+            "title": "Account Type"
+          },
+          "permissions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Permissions"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "workspace_id",
+          "github_installation_id",
+          "installation_owner",
+          "account_type",
+          "active"
+        ],
+        "title": "InstallationSummary"
+      },
       "LoginResponse": {
         "properties": {
-          "token": {
-            "type": "string",
-            "title": "Token"
-          },
           "csrf_token": {
             "type": "string",
             "title": "Csrf Token"
@@ -3152,7 +5954,6 @@
         },
         "type": "object",
         "required": [
-          "token",
           "csrf_token",
           "user"
         ],
@@ -3475,6 +6276,131 @@
         ],
         "title": "RepoSummary"
       },
+      "RepositoryConsentInfo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "installation_id": {
+            "type": "string",
+            "title": "Installation Id"
+          },
+          "workspace_id": {
+            "type": "string",
+            "title": "Workspace Id"
+          },
+          "github_repo_id": {
+            "type": "integer",
+            "title": "Github Repo Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "default_branch": {
+            "type": "string",
+            "title": "Default Branch"
+          },
+          "is_private": {
+            "type": "boolean",
+            "title": "Is Private"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "enable_monitoring": {
+            "type": "boolean",
+            "title": "Enable Monitoring"
+          },
+          "enable_diagnosis": {
+            "type": "boolean",
+            "title": "Enable Diagnosis"
+          },
+          "enable_repair": {
+            "type": "boolean",
+            "title": "Enable Repair"
+          },
+          "enable_draft_pr": {
+            "type": "boolean",
+            "title": "Enable Draft Pr"
+          },
+          "require_approval": {
+            "type": "boolean",
+            "title": "Require Approval"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "max_runtime_minutes": {
+            "type": "integer",
+            "title": "Max Runtime Minutes"
+          },
+          "max_cost_usd": {
+            "type": "number",
+            "title": "Max Cost Usd"
+          },
+          "max_repair_attempts": {
+            "type": "integer",
+            "title": "Max Repair Attempts"
+          },
+          "allowed_workflows": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Workflows"
+          },
+          "allowed_branches": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Branches"
+          },
+          "last_synced_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Synced At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "installation_id",
+          "workspace_id",
+          "github_repo_id",
+          "full_name",
+          "default_branch",
+          "is_private",
+          "enabled",
+          "enable_monitoring",
+          "enable_diagnosis",
+          "enable_repair",
+          "enable_draft_pr",
+          "require_approval",
+          "max_runtime_minutes",
+          "max_cost_usd",
+          "max_repair_attempts"
+        ],
+        "title": "RepositoryConsentInfo"
+      },
       "RiskClass": {
         "type": "string",
         "enum": [
@@ -3675,6 +6601,92 @@
         ],
         "title": "SessionResponse"
       },
+      "StartInstallationSetupRequest": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Workspace Id"
+          },
+          "expected_account_login": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Account Login"
+          }
+        },
+        "type": "object",
+        "required": [
+          "workspace_id"
+        ],
+        "title": "StartInstallationSetupRequest"
+      },
+      "StartInstallationSetupResponse": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "install_url": {
+            "type": "string",
+            "title": "Install Url"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "install_url",
+          "expires_at"
+        ],
+        "title": "StartInstallationSetupResponse"
+      },
+      "SupabaseConfigResponse": {
+        "properties": {
+          "supabase_url": {
+            "type": "string",
+            "title": "Supabase Url"
+          },
+          "supabase_anon_key": {
+            "type": "string",
+            "title": "Supabase Anon Key"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          }
+        },
+        "type": "object",
+        "required": [
+          "supabase_url",
+          "supabase_anon_key",
+          "configured"
+        ],
+        "title": "SupabaseConfigResponse"
+      },
+      "SupabaseSyncRequest": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token"
+        ],
+        "title": "SupabaseSyncRequest"
+      },
       "TaskCreateRequest": {
         "properties": {
           "repo_id": {
@@ -3757,6 +6769,13 @@
             },
             "type": "array",
             "title": "Checks"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactEvidence"
+            },
+            "type": "array",
+            "title": "Artifacts"
           },
           "plan": {
             "anyOf": [
@@ -3906,6 +6925,28 @@
       },
       "TestConnectionRequest": {
         "properties": {
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
           "provider": {
             "type": "string",
             "title": "Provider"
@@ -3949,6 +6990,173 @@
           "provider"
         ],
         "title": "TestConnectionRequest"
+      },
+      "TriggerRepairRequest": {
+        "properties": {
+          "head_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Sha"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          }
+        },
+        "type": "object",
+        "title": "TriggerRepairRequest"
+      },
+      "UpdateAutomationRequest": {
+        "properties": {
+          "enable_monitoring": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Monitoring"
+          },
+          "enable_diagnosis": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Diagnosis"
+          },
+          "enable_repair": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Repair"
+          },
+          "enable_draft_pr": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Draft Pr"
+          },
+          "require_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Require Approval"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "max_runtime_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 240.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Runtime Minutes"
+          },
+          "max_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Usd"
+          },
+          "max_repair_attempts": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Repair Attempts"
+          },
+          "allowed_workflows": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Workflows"
+          },
+          "allowed_branches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Branches"
+          }
+        },
+        "type": "object",
+        "title": "UpdateAutomationRequest"
       },
       "UpdateSessionRequest": {
         "properties": {

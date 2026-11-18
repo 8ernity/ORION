@@ -24,9 +24,28 @@ class WorkspaceMembershipInfo(BaseModel):
 
 class CurrentUserResponse(BaseModel):
     id: str
-    github_user_id: int
+    github_user_id: int | None = None
+    supabase_user_id: str | None = None
+    email: str | None = None
+    avatar_url: str | None = None
     display_name: str
     workspaces: list[WorkspaceMembershipInfo] = Field(default_factory=list)
+
+
+class SupabaseConfigResponse(BaseModel):
+    supabase_url: str
+    supabase_anon_key: str
+    configured: bool
+
+
+class ConfigureSupabaseRequest(BaseModel):
+    supabase_url: str
+    supabase_anon_key: str
+    supabase_jwt_secret: str | None = None
+
+
+class SupabaseSyncRequest(BaseModel):
+    access_token: str
 
 
 class DevLoginRequest(BaseModel):
@@ -67,8 +86,117 @@ async def get_me(
     return CurrentUserResponse(
         id=current_user.id,
         github_user_id=current_user.github_user_id,
+        supabase_user_id=current_user.supabase_user_id,
+        email=current_user.email,
+        avatar_url=current_user.avatar_url,
         display_name=current_user.display_name,
         workspaces=workspaces,
+    )
+
+
+@router.get("/supabase/config", response_model=SupabaseConfigResponse)
+async def get_supabase_config() -> SupabaseConfigResponse:
+    """Returns public Supabase client configuration."""
+    settings = get_settings()
+    url = settings.supabase_url or ""
+    key = settings.supabase_anon_key or ""
+    return SupabaseConfigResponse(
+        supabase_url=url,
+        supabase_anon_key=key,
+        configured=bool(url and key),
+    )
+
+
+@router.post("/supabase/configure")
+async def configure_supabase(
+    body: ConfigureSupabaseRequest,
+) -> dict[str, str]:
+    """Persists Supabase credentials into the environment."""
+    from orion_api.services.env_manager import update_env_file
+
+    updates = {
+        "SUPABASE_URL": body.supabase_url.strip(),
+        "SUPABASE_ANON_KEY": body.supabase_anon_key.strip(),
+    }
+    if body.supabase_jwt_secret:
+        updates["SUPABASE_JWT_SECRET"] = body.supabase_jwt_secret.strip()
+
+    update_env_file(updates)
+    return {"status": "configured", "supabase_url": body.supabase_url}
+
+
+@router.post("/supabase/sync", response_model=LoginResponse)
+async def sync_supabase_session(
+    body: SupabaseSyncRequest,
+    response: Response,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> LoginResponse:
+    """Synchronizes Supabase session with ORION, creating user, workspace, and server session."""
+    from orion_api.auth.supabase import get_or_create_supabase_user, verify_supabase_token
+
+    settings = get_settings()
+    supabase_data = await verify_supabase_token(body.access_token, settings)
+    if not supabase_data:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="INVALID_SUPABASE_TOKEN: Unable to verify Supabase session token.",
+        )
+
+    user = await get_or_create_supabase_user(db, supabase_data)
+
+    auth_session = await create_auth_session(
+        db,
+        user_id=user.id,
+        method="supabase",
+        user_agent=request.headers.get("user-agent"),
+        ip_address=request.client.host if request.client else None,
+    )
+    token = sign_token({"user_id": user.id, "sid": auth_session.id}, settings.session_secret)
+    csrf_token = generate_csrf_token(auth_session.id, settings.csrf_secret)
+    await db.commit()
+
+    response.set_cookie(
+        key="orion_session",
+        value=token,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+    )
+    response.set_cookie(
+        key="orion_csrf",
+        value=csrf_token,
+        httponly=False,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+    )
+
+    stmt = (
+        select(WorkspaceMember, Workspace)
+        .join(Workspace, WorkspaceMember.workspace_id == Workspace.id)
+        .where(WorkspaceMember.user_id == user.id)
+    )
+    rows = (await db.execute(stmt)).all()
+    workspaces = [
+        WorkspaceMembershipInfo(
+            workspace_id=ws.id,
+            workspace_name=ws.name,
+            role=member.role,
+        )
+        for member, ws in rows
+    ]
+
+    return LoginResponse(
+        csrf_token=csrf_token,
+        user=CurrentUserResponse(
+            id=user.id,
+            github_user_id=user.github_user_id,
+            supabase_user_id=user.supabase_user_id,
+            email=user.email,
+            avatar_url=user.avatar_url,
+            display_name=user.display_name,
+            workspaces=workspaces,
+        ),
     )
 
 
@@ -79,15 +207,15 @@ async def dev_login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Issues a signed session token and CSRF token for dev/testing only in test mode."""
+    """Issues a signed session token and CSRF token for dev/testing only via loopback."""
     settings = get_settings()
     client_host = request.client.host if request.client else "unknown"
     is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "testclient", "testserver")
 
-    if settings.app_env != "test" or not is_loopback:
+    if settings.app_env not in ("development", "test") or not is_loopback:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="DEV_AUTH_DISABLED: Dev login is only permitted in test environment via loopback.",
+            detail="DEV_AUTH_DISABLED: Dev login is only permitted in development and test environments via loopback.",
         )
 
     # Find or create user

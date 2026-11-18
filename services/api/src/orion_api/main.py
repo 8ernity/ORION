@@ -17,6 +17,7 @@ from orion_api.routes.approvals import router as approvals_router
 from orion_api.routes.auth import router as auth_router
 from orion_api.routes.ci_runs import router as ci_runs_router
 from orion_api.routes.github_auth import router as github_auth_router
+from orion_api.routes.github_setup import router as github_setup_router
 from orion_api.routes.health import router as health_router
 from orion_api.routes.models import router as models_router
 from orion_api.routes.policies import router as policies_router
@@ -55,9 +56,20 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return await call_next(request)
 
-        # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login
+        # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login, and auth handshake
         path = request.url.path
-        if path.startswith("/webhooks/") or path in ("/auth/login/dev", "/auth/login"):
+        if path.startswith("/webhooks/") or path in (
+            "/auth/login/dev",
+            "/auth/login",
+            "/api/v1/auth/login/dev",
+            "/api/v1/auth/login",
+            "/auth/supabase/sync",
+            "/api/v1/auth/supabase/sync",
+            "/auth/supabase/configure",
+            "/api/v1/auth/supabase/configure",
+            "/auth/logout",
+            "/api/v1/auth/logout",
+        ):
             return await call_next(request)
 
         session_token = request.cookies.get("orion_session")
@@ -123,8 +135,10 @@ def create_app() -> FastAPI:
 
     # Mount routers
     app.include_router(health_router)
-    app.include_router(auth_router)
+    app.include_router(auth_router, include_in_schema=False)
+    app.include_router(auth_router, prefix="/api/v1")
     app.include_router(github_auth_router)
+    app.include_router(github_setup_router)
     app.include_router(ci_runs_router)
     app.include_router(repos_router)
     app.include_router(webhooks_router)  # Mounted at /webhooks/github

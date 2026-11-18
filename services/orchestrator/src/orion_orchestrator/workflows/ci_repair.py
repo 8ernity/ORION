@@ -48,9 +48,7 @@ class CIRepairSpecialist:
         self.broker = broker
         self.sandbox = sandbox
 
-    async def discover_test_command(
-        self, sandbox_id: str, supplied: object
-    ) -> list[str]:
+    async def discover_test_command(self, sandbox_id: str, supplied: object) -> list[str]:
         """Discovers a genuine verification command from the checked-out repository."""
         return await discover_test_command(self.sandbox, sandbox_id, supplied)
 
@@ -71,13 +69,9 @@ class CIRepairSpecialist:
         settings = get_settings()
         failure_context = state.untrusted_input.get("failure_context") or {}
         check_name = str(
-            state.untrusted_input.get("check_name")
-            or failure_context.get("workflow_name")
-            or "ci_check"
+            state.untrusted_input.get("check_name") or failure_context.get("workflow_name") or "ci_check"
         )
-        test_cmd = await self.discover_test_command(
-            sandbox_id, state.untrusted_input.get("test_cmd")
-        )
+        test_cmd = await self.discover_test_command(sandbox_id, state.untrusted_input.get("test_cmd"))
 
         if not test_cmd:
             state.status = RunStatus.BLOCKED
@@ -139,8 +133,7 @@ class CIRepairSpecialist:
                 try:
                     proposal_obj, telemetry = await self.gateway.complete_structured(
                         purpose=(
-                            f"Synthesize repair patch for CI check {check_name} failure "
-                            f"in cycle {cycle + 1}"
+                            f"Synthesize repair patch for CI check {check_name} failure in cycle {cycle + 1}"
                         ),
                         schema_cls=PatchProposal,
                         trusted_instructions=(
@@ -178,9 +171,7 @@ class CIRepairSpecialist:
 
             if not patch_path or patch_content is None or patch_content == "":
                 state.status = RunStatus.BLOCKED
-                state.error = (
-                    "MODEL_SYNTHESIS_FAILED: Model proposal returned empty patch path or content."
-                )
+                state.error = "MODEL_SYNTHESIS_FAILED: Model proposal returned empty patch path or content."
                 return state
             if is_prohibited_patch_path(patch_path):
                 state.status = RunStatus.BLOCKED

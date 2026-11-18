@@ -34,9 +34,7 @@ class SandboxService:
         sandbox_id = await self.adapter.create(session_id, get_settings().sandbox_image_digest, {})
         try:
             if repo_ref is None:
-                await self.adapter.edit(
-                    sandbox_id, "README.md", f"# Workspace Session {session_id}\n"
-                )
+                await self.adapter.edit(sandbox_id, "README.md", f"# Workspace Session {session_id}\n")
             await self.adapter.checkout(sandbox_id, str(repo_ref) if repo_ref else "", "head-baseline")
         except BaseException:
             await self.adapter.destroy(sandbox_id)

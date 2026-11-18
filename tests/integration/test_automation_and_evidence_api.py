@@ -34,9 +34,7 @@ async def automation_env(test_session: AsyncSession) -> dict[str, Any]:
         user = User(id=str(uuid4()), github_user_id=12345678, display_name="Test Engineer")
         test_session.add(user)
         await test_session.flush()
-    test_session.add(
-        WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=UserRole.ADMIN.value)
-    )
+    test_session.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role=UserRole.ADMIN.value))
 
     inst = Installation(
         id=str(uuid4()),
@@ -173,9 +171,7 @@ async def test_update_repository_automation_controls(
         "allowed_workflows": ["CI_REPAIR"],
         "allowed_branches": ["orion/*", "fix/*"],
     }
-    res = await auth_client.patch(
-        f"/api/v1/repos/{automation_env['repo_id']}/automation", json=payload
-    )
+    res = await auth_client.patch(f"/api/v1/repos/{automation_env['repo_id']}/automation", json=payload)
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["enable_monitoring"] is False

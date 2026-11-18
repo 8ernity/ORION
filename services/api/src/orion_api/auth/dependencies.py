@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from orion_api.auth.server_sessions import validate_auth_session
 from orion_api.auth.session import verify_csrf_token, verify_token
+from orion_api.auth.supabase import get_or_create_supabase_user, is_supabase_jwt, verify_supabase_token
 from orion_api.config import get_settings
 from orion_api.db.models import User, WorkspaceMember
 from orion_api.db.session import get_db
@@ -40,10 +41,10 @@ async def get_current_user(
     settings = get_settings()
 
     token: str | None = None
-    if orion_session:
-        token = orion_session
-    elif authorization and authorization.startswith("Bearer "):
+    if authorization and authorization.startswith("Bearer "):
         token = authorization[len("Bearer ") :].strip()
+    elif orion_session:
+        token = orion_session
 
     if not token:
         raise HTTPException(
@@ -51,15 +52,48 @@ async def get_current_user(
             detail="Authentication credentials were not provided",
         )
 
-    payload = verify_token(token, settings.session_secret)
-    user_id = payload.get("user_id")
+    # Strip surrounding quotes if cookie value was double-quoted
+    clean_token = token.strip('"') if token.startswith('"') and token.endswith('"') else token
+
+    # 1. If explicit Supabase JWT or mock token, verify via Supabase Auth
+    if is_supabase_jwt(clean_token) or clean_token.startswith("sb_mock_"):
+        try:
+            supabase_data = await verify_supabase_token(clean_token, settings)
+            if supabase_data:
+                return await get_or_create_supabase_user(db, supabase_data)
+        except Exception:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired Supabase authentication credentials",
+            ) from None
+
+    # 2. Try native ORION server session verification
+    user_id = None
+    sid = None
+    try:
+        payload = verify_token(clean_token, settings.session_secret)
+        user_id = payload.get("user_id")
+        sid = payload.get("sid")
+    except Exception:
+        # 3. Fallback: if configured with Supabase and token verification failed, try Supabase once
+        if settings.supabase_url:
+            try:
+                supabase_data = await verify_supabase_token(clean_token, settings)
+                if supabase_data:
+                    return await get_or_create_supabase_user(db, supabase_data)
+            except Exception:
+                pass
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session token or authentication expired",
+        ) from None
+
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session payload missing user identifier",
         )
 
-    sid = payload.get("sid")
     if sid:
         # Server-side session lookup enables immediate revocation.
         await validate_auth_session(db, session_id=str(sid), user_id=str(user_id))
@@ -80,6 +114,21 @@ async def get_current_user(
         )
 
     return user
+
+
+async def get_current_user_optional(
+    request: Request,
+    authorization: str | None = Header(None, alias="Authorization"),
+    orion_session: str | None = Cookie(None),
+    db: AsyncSession = Depends(get_db),
+) -> User | None:
+    """Resolves authenticated user if valid credentials are provided; returns None otherwise."""
+    try:
+        return await get_current_user(request, authorization, orion_session, db)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            return None
+        raise
 
 
 async def get_user_workspace_ids(user_id: str, db: AsyncSession) -> set[str]:

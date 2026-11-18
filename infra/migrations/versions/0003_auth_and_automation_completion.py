@@ -213,9 +213,7 @@ def upgrade() -> None:
             ],
         )
         # Backfill available_at for pre-existing pending events.
-        op.execute(
-            "UPDATE outbox_events SET available_at = created_at WHERE available_at IS NULL"
-        )
+        op.execute("UPDATE outbox_events SET available_at = created_at WHERE available_at IS NULL")
         _create_index("outbox_events", "ix_outbox_events_available_at", ["available_at"])
         _create_index("outbox_events", "ix_outbox_events_locked_at", ["locked_at"])
 
@@ -254,6 +252,13 @@ def downgrade() -> None:
                 if name in _columns("repositories"):
                     batch_op.drop_column(name)
 
-    for table in ("terminal_commands", "messages", "sessions", "provider_credentials", "oauth_states", "auth_sessions"):
+    for table in (
+        "terminal_commands",
+        "messages",
+        "sessions",
+        "provider_credentials",
+        "oauth_states",
+        "auth_sessions",
+    ):
         if table in _tables():
             op.drop_table(table)

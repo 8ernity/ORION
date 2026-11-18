@@ -112,7 +112,10 @@ def downgrade() -> None:
     tables = set(inspector.get_table_names())
     for table, names in (
         ("repositories", ("last_synced_at", "enable_draft_pr", "enable_monitoring", "is_private")),
-        ("installations", ("suspended_at", "target_type", "permissions_json", "account_type", "installation_owner")),
+        (
+            "installations",
+            ("suspended_at", "target_type", "permissions_json", "account_type", "installation_owner"),
+        ),
     ):
         if table not in tables:
             continue

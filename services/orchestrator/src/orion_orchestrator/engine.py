@@ -75,6 +75,7 @@ class OrchestrationEngine:
         self.github = github
         if lock_manager is None and get_settings().app_env == "production":
             from redis.asyncio import Redis
+
             lock_manager = BranchLockManager(Redis.from_url(get_settings().redis_url))
         self.lock_manager = lock_manager or BranchLockManager()
         self.delivery_guard = delivery_guard
@@ -291,19 +292,36 @@ class OrchestrationEngine:
             await self.sandbox.destroy(sandbox_id)
 
     async def _deliver(
-        self, state: GraphState, policy: RepoPolicySpec, db: AsyncSession,
-        repo_full_name: str, changed_files: dict[str, str], deleted_files: list[str], diff_output: str,
+        self,
+        state: GraphState,
+        policy: RepoPolicySpec,
+        db: AsyncSession,
+        repo_full_name: str,
+        changed_files: dict[str, str],
+        deleted_files: list[str],
+        diff_output: str,
     ) -> GraphState:
         assert state.plan is not None and state.target_branch is not None
         plan = state.plan
         target_branch = state.target_branch
-        policy_row = (await db.execute(select(RepoPolicy).where(
-            RepoPolicy.repo_id == str(state.repo_id)
-        ).order_by(RepoPolicy.version.desc()).execution_options(populate_existing=True))).scalars().first()
+        policy_row = (
+            (
+                await db.execute(
+                    select(RepoPolicy)
+                    .where(RepoPolicy.repo_id == str(state.repo_id))
+                    .order_by(RepoPolicy.version.desc())
+                    .execution_options(populate_existing=True)
+                )
+            )
+            .scalars()
+            .first()
+        )
         if policy_row:
             policy = RepoPolicySpec.model_validate(policy_row.policy_json)
         for path in list(changed_files) + deleted_files:
-            if _path_is_prohibited(path, policy) or not any(fnmatch.fnmatch(path, p) for p in policy.allowed_paths):
+            if _path_is_prohibited(path, policy) or not any(
+                fnmatch.fnmatch(path, p) for p in policy.allowed_paths
+            ):
                 raise PermissionError(f"PROHIBITED_DELIVERY_PATH: {path}")
         if len(changed_files) + len(deleted_files) > policy.max_changed_files:
             raise PermissionError("CHANGE_BUDGET_EXCEEDED")
@@ -322,16 +340,21 @@ class OrchestrationEngine:
             action_id=uuid5(state.run_id, "draft-pr-delivery"),
             tool="pr.create_draft",
             arguments={
-                    "branch": target_branch, "title": pr_title,
-                    "repo_id": str(state.repo_id), "base_commit_sha": state.base_commit_sha,
-                    "files": {path: hashlib.sha256(content.encode()).hexdigest() for path, content in changed_files.items()},
-                    "deleted_files": sorted(deleted_files),
-                    "diff_sha256": hashlib.sha256(diff_output.encode()).hexdigest(),
-                    "checks": [check.model_dump(mode="json") for check in state.executed_checks],
+                "branch": target_branch,
+                "title": pr_title,
+                "repo_id": str(state.repo_id),
+                "base_commit_sha": state.base_commit_sha,
+                "files": {
+                    path: hashlib.sha256(content.encode()).hexdigest()
+                    for path, content in changed_files.items()
                 },
+                "deleted_files": sorted(deleted_files),
+                "diff_sha256": hashlib.sha256(diff_output.encode()).hexdigest(),
+                "checks": [check.model_dump(mode="json") for check in state.executed_checks],
+            },
             target_repo_id=state.repo_id,
             target_branch=target_branch,
-                target_paths=list(changed_files) + deleted_files,
+            target_paths=list(changed_files) + deleted_files,
         )
 
         async def authorize_delivery() -> Repository:
@@ -342,7 +365,11 @@ class OrchestrationEngine:
             # 1. Revalidate consent, installation status and permissions immediately
             #    before any external GitHub write. Values cached earlier in the run
             #    are never trusted (Finding OR-07, OR-14).
-            repo_check_stmt = select(Repository).where(Repository.id == str(state.repo_id)).execution_options(populate_existing=True)
+            repo_check_stmt = (
+                select(Repository)
+                .where(Repository.id == str(state.repo_id))
+                .execution_options(populate_existing=True)
+            )
             repo_res = await db.execute(repo_check_stmt)
             repo_entity = repo_res.scalar_one_or_none()
             if not repo_entity or not repo_entity.enabled:
@@ -358,7 +385,11 @@ class OrchestrationEngine:
             if not policy.enabled:
                 raise PermissionError("POLICY_DISABLED: Repository policy is disabled.")
 
-            inst_stmt = select(Installation).where(Installation.id == repo_entity.installation_id).execution_options(populate_existing=True)
+            inst_stmt = (
+                select(Installation)
+                .where(Installation.id == repo_entity.installation_id)
+                .execution_options(populate_existing=True)
+            )
             inst_res = await db.execute(inst_stmt)
             installation = inst_res.scalar_one_or_none()
             if not installation or not installation.active or installation.suspended_at:
@@ -376,9 +407,9 @@ class OrchestrationEngine:
                     f"{', '.join(missing_permissions)}."
                 )
 
-            if (
-                target_branch.lower() == repo_entity.default_branch.lower()
-                or any(fnmatch.fnmatch(target_branch.lower(), pattern.lower()) for pattern in policy.protected_branches)
+            if target_branch.lower() == repo_entity.default_branch.lower() or any(
+                fnmatch.fnmatch(target_branch.lower(), pattern.lower())
+                for pattern in policy.protected_branches
             ):
                 raise PermissionError(
                     f"PROTECTED_BRANCH: Refusing to write to protected branch '{target_branch}'."
@@ -426,10 +457,17 @@ class OrchestrationEngine:
 
         run_row = await db.get(Run, str(state.run_id))
         if run_row:
-            run_row.delivery_checkpoint_encrypted = encrypt_token(json.dumps({
-                "state": state.model_dump(mode="json"), "repo_full_name": repo_full_name,
-                "changed_files": changed_files, "deleted_files": deleted_files, "diff": diff_output,
-            }))
+            run_row.delivery_checkpoint_encrypted = encrypt_token(
+                json.dumps(
+                    {
+                        "state": state.model_dump(mode="json"),
+                        "repo_full_name": repo_full_name,
+                        "changed_files": changed_files,
+                        "deleted_files": deleted_files,
+                        "diff": diff_output,
+                    }
+                )
+            )
             await db.commit()
 
         try:
@@ -483,8 +521,13 @@ class OrchestrationEngine:
         if not state.executed_checks or any(c.status != CheckStatus.PASSED for c in state.executed_checks):
             raise PermissionError("Checkpoint has no passing verification evidence")
         return await self._deliver(
-            state, policy, db, checkpoint["repo_full_name"], checkpoint["changed_files"],
-            checkpoint["deleted_files"], checkpoint["diff"],
+            state,
+            policy,
+            db,
+            checkpoint["repo_full_name"],
+            checkpoint["changed_files"],
+            checkpoint["deleted_files"],
+            checkpoint["diff"],
         )
 
     async def _collect_staged_changes(

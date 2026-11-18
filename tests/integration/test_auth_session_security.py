@@ -29,9 +29,7 @@ async def test_logout_revokes_existing_signed_token(auth_client: AsyncClient) ->
 
     # Replay the pre-logout cookie explicitly: the signature is still valid, but
     # the server-side session must have been revoked.
-    replay = await auth_client.get(
-        "/auth/me", headers={"Authorization": f"Bearer {token}"}
-    )
+    replay = await auth_client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert replay.status_code == 401
 
 
@@ -40,9 +38,7 @@ async def test_oauth_state_is_single_use(test_session: AsyncSession) -> None:
     """Consuming an OAuth state twice must be rejected as a replay."""
     state_value = f"state-{uuid4()}"
     verifier = f"verifier-{uuid4()}"
-    await create_oauth_state(
-        test_session, state=state_value, code_verifier=verifier
-    )
+    await create_oauth_state(test_session, state=state_value, code_verifier=verifier)
 
     first = await consume_oauth_state(
         test_session,
@@ -67,9 +63,7 @@ async def test_oauth_state_is_single_use(test_session: AsyncSession) -> None:
 async def test_oauth_state_rejects_forged_pkce_verifier(test_session: AsyncSession) -> None:
     """A state issued by the server cannot be paired with an attacker verifier."""
     state_value = f"state-{uuid4()}"
-    await create_oauth_state(
-        test_session, state=state_value, code_verifier=f"real-{uuid4()}"
-    )
+    await create_oauth_state(test_session, state=state_value, code_verifier=f"real-{uuid4()}")
 
     with pytest.raises(HTTPException) as exc_info:
         await consume_oauth_state(
@@ -118,9 +112,7 @@ async def test_session_cannot_be_rebound_to_another_user(test_session: AsyncSess
     await test_session.commit()
 
     settings = get_settings()
-    forged = sign_token(
-        {"user_id": attacker.id, "sid": session.id}, settings.session_secret
-    )
+    forged = sign_token({"user_id": attacker.id, "sid": session.id}, settings.session_secret)
 
     # Import here to exercise the real dependency path against the test DB.
     from orion_api.auth.dependencies import get_current_user
@@ -156,14 +148,8 @@ async def test_expired_server_session_is_rejected(test_session: AsyncSession) ->
     from orion_api.auth.server_sessions import validate_auth_session
 
     with pytest.raises(HTTPException) as exc_info:
-        await validate_auth_session(
-            test_session, session_id=session.id, user_id=user.id
-        )
+        await validate_auth_session(test_session, session_id=session.id, user_id=user.id)
     assert exc_info.value.status_code == 401
 
-    row = (
-        await test_session.execute(
-            select(AuthSession).where(AuthSession.id == session.id)
-        )
-    ).scalar_one()
+    row = (await test_session.execute(select(AuthSession).where(AuthSession.id == session.id))).scalar_one()
     assert row.expires_at <= datetime.utcnow()

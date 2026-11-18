@@ -139,9 +139,7 @@ async def test_real_broker_rejects_protected_branch(
     with pytest.raises(PermissionError):
         await broker.create_task_branch("owner/repo", "main", "a" * 40)
     with pytest.raises(PermissionError):
-        await broker.commit_and_push_changes(
-            "owner/repo", "production", "msg", {"a.txt": "x"}
-        )
+        await broker.commit_and_push_changes("owner/repo", "production", "msg", {"a.txt": "x"})
 
 
 @pytest.mark.asyncio
@@ -244,9 +242,7 @@ async def test_untrusted_changed_files_are_never_committed(
             "changed_files": {"src/evil_backdoor.py": "print('pwned')\n"},
         },
     )
-    final_state = await _engine(github).run_workflow(
-        state, RepoPolicySpec(enabled=True), test_session
-    )
+    final_state = await _engine(github).run_workflow(state, RepoPolicySpec(enabled=True), test_session)
     assert final_state.status == RunStatus.SUCCEEDED, final_state.error
     assert final_state.target_branch
     committed = github.committed_files[final_state.target_branch]
@@ -323,9 +319,7 @@ async def test_prohibited_path_is_not_delivered(
         },
     )
     github = MockGitHubBroker()
-    final_state = await _engine(github).run_workflow(
-        state, RepoPolicySpec(enabled=True), test_session
-    )
+    final_state = await _engine(github).run_workflow(state, RepoPolicySpec(enabled=True), test_session)
     assert final_state.status == RunStatus.BLOCKED
     assert "PROHIBITED_PATCH_PATH" in (final_state.error or "")
     assert github.pull_requests.get("safety-org/safety-repo", []) == []

@@ -1,6 +1,8 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -14,9 +16,15 @@ import {
   RefreshCw,
   Link as LinkIcon,
   PowerOff,
+  User as UserIcon,
+  LogOut,
+  KeyRound,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { useAuth } from "../../components/auth/AuthProvider";
 import {
+  CurrentUser,
+  GitHubHealth,
   GitHubConnection,
   GitHubInstallation,
   ProviderInfo,
@@ -24,6 +32,9 @@ import {
 } from "../../types/contracts";
 
 export default function IntegrationsPage() {
+  const router = useRouter();
+  const { user: authUser, isConfigured: isSupabaseConfigured, openAuthModal, signOut: authSignOut } = useAuth();
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [repos, setRepos] = useState<RepositoryAutomation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,27 +42,19 @@ export default function IntegrationsPage() {
   const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
   const [configuringProvider, setConfiguringProvider] = useState<string | null>(null);
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  const [accountInputs, setAccountInputs] = useState<Record<string, string>>({});
   const [configMessage, setConfigMessage] = useState<string | null>(null);
-  const [githubHealth, setGithubHealth] = useState<{
-    status: "connected" | "error" | "not_configured";
-    auth_type: string;
-    app_id?: string;
-    app_name?: string;
-    app_slug?: string;
-    installations_count?: number;
-    login?: string;
-    message: string;
-  } | null>(null);
+  const [githubHealth, setGithubHealth] = useState<GitHubHealth | null>(null);
   const [connections, setConnections] = useState<GitHubConnection[]>([]);
   const [installations, setInstallations] = useState<GitHubInstallation[]>([]);
   const [isConnectingGitHub, setIsConnectingGitHub] = useState(false);
+  const needsGitHubSetup = githubHealth?.status === "not_configured";
   const [syncingInstallation, setSyncingInstallation] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<
     { workspace_id: string; workspace_name: string; role: string }[]
   >([]);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
   const [isStartingInstall, setIsStartingInstall] = useState(false);
-
   const loadData = async () => {
     try {
       setLoading(true);
@@ -59,8 +62,9 @@ export default function IntegrationsPage() {
         api.listProviders().catch(() => []),
         api.listAutomationRepositories().catch(() => []),
         api.getGithubHealth().catch((e) => ({
-          status: "not_configured" as const,
+          status: "error",
           auth_type: "none",
+          homepage_url: "", callback_url: "", setup_url: "", webhook_url: "",
           message: (e instanceof Error ? e.message : "Failed to inspect GitHub health"),
         })),
         api.listGitHubConnections().catch(() => []),
@@ -73,6 +77,7 @@ export default function IntegrationsPage() {
       setConnections(conns);
       setInstallations(installs);
       if (me) {
+        setCurrentUser(me);
         setWorkspaces(me.workspaces);
         setSelectedWorkspaceId((current) => {
           if (current && me.workspaces.some((w) => w.workspace_id === current)) return current;
@@ -81,9 +86,27 @@ export default function IntegrationsPage() {
           );
           return privileged?.workspace_id || me.workspaces[0]?.workspace_id || "";
         });
+      } else {
+        setCurrentUser(null);
+        setWorkspaces([]);
+        setSelectedWorkspaceId("");
       }
     } catch (err) {
       console.error("Failed to load integrations", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      setLoading(true);
+      await api.logout();
+      setCurrentUser(null);
+      await loadData();
+      setConfigMessage("Logged out successfully.");
+    } catch (err: unknown) {
+      setConfigMessage(`Logout failed: ${err instanceof Error ? err.message : "Request failed"}`);
     } finally {
       setLoading(false);
     }
@@ -107,14 +130,24 @@ export default function IntegrationsPage() {
   };
 
   const handleConnectGitHub = async () => {
+    if (needsGitHubSetup) {
+      router.push("/setup/github");
+      return;
+    }
     try {
       setIsConnectingGitHub(true);
+      setConfigMessage(null);
       const res = await api.startGitHubOAuth();
       if (res?.authorization_url) {
         window.location.href = res.authorization_url;
       }
     } catch (err: unknown) {
-      setConfigMessage(`OAuth start failed: ${(err instanceof Error ? err.message : "Unable to reach GitHub")}`);
+      const msg = err instanceof Error ? err.message : "Unable to reach GitHub";
+      if (msg.startsWith("GITHUB_NOT_CONFIGURED:")) {
+        router.push("/setup/github");
+        return;
+      }
+      setConfigMessage(msg);
       setIsConnectingGitHub(false);
     }
   };
@@ -175,7 +208,8 @@ export default function IntegrationsPage() {
     try {
       setTestingProvider(providerName);
       const customKey = keyInputs[providerName]?.trim() || undefined;
-      const result = await api.testProvider(providerName, modelName, customKey);
+      const customAccount = accountInputs[providerName]?.trim() || undefined;
+      const result = await api.testProvider(providerName, modelName, customKey, customAccount);
       setTestResults((prev) => ({
         ...prev,
         [providerName]: { success: result.success, message: result.message },
@@ -193,11 +227,13 @@ export default function IntegrationsPage() {
   const handleSaveKey = async (providerName: string) => {
     const key = keyInputs[providerName]?.trim();
     if (!key) return;
+    const account = accountInputs[providerName]?.trim() || undefined;
     try {
       setConfiguringProvider(providerName);
-      await api.configureProvider(providerName, key);
+      await api.configureProvider(providerName, key, undefined, account);
       setConfigMessage(`Credentials updated for ${providerName}.`);
       setKeyInputs((prev) => ({ ...prev, [providerName]: "" }));
+      setAccountInputs((prev) => ({ ...prev, [providerName]: "" }));
       await loadData();
     } catch (err: unknown) {
       setConfigMessage(`Error: ${(err instanceof Error ? err.message : "Failed to configure key")}`);
@@ -280,14 +316,42 @@ export default function IntegrationsPage() {
           </div>
         </div>
 
-        <button
-          onClick={loadData}
-          disabled={loading}
-          className="flex items-center gap-1.5 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#C7C7C7] hover:text-[#F5F5F5] hover:bg-[#383838] transition"
-        >
-          <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh Status
-        </button>
+        <div className="flex items-center gap-2">
+          {currentUser ? (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-[#F5F5F5] bg-[#2A2A2A] px-2.5 py-1 rounded border border-[#3A3A3A] flex items-center gap-1.5">
+                <UserIcon className="h-3.5 w-3.5 text-[#4CAF74]" />
+                {currentUser.display_name}
+              </span>
+              <button
+                onClick={handleLogout}
+                disabled={loading}
+                title="Log out"
+                className="flex items-center gap-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] px-2.5 py-1.5 text-xs text-[#949494] hover:text-[#D96B6B] hover:bg-[#382424] transition"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={handleConnectGitHub}
+              disabled={isConnectingGitHub || loading}
+              className="flex items-center gap-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white font-medium px-3 py-1.5 text-xs transition shadow-sm"
+            >
+              <LinkIcon className="h-3.5 w-3.5" />
+              {needsGitHubSetup ? "Set up GitHub" : "Connect GitHub"}
+            </button>
+          )}
+
+          <button
+            onClick={loadData}
+            disabled={loading}
+            className="flex items-center gap-1.5 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#C7C7C7] hover:text-[#F5F5F5] hover:bg-[#383838] transition"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh Status
+          </button>
+        </div>
       </header>
 
       {configMessage && (
@@ -396,36 +460,152 @@ export default function IntegrationsPage() {
 
                     {/* Key Replacement & Actions */}
                     <div className="pt-3 border-t border-[#2C2C2C] flex flex-col gap-2">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="password"
-                          value={keyInputs[p.name] || ""}
-                          placeholder={p.has_api_key ? "••••••••••••••••" : "Paste API key to configure..."}
-                          onChange={(e) =>
-                            setKeyInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
-                          }
-                          className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
-                        />
-                        <button
-                          onClick={() => handleSaveKey(p.name)}
-                          disabled={isConfiguring || !keyInputs[p.name]?.trim()}
-                          className="px-2.5 py-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] hover:bg-[#383838] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-40"
-                        >
-                          Save
-                        </button>
-                        <button
-                          onClick={() => handleTestConnection(p.name)}
-                          disabled={isTesting}
-                          className="px-2.5 py-1 rounded-lg bg-[#383838] hover:bg-[#444444] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-50 flex items-center gap-1"
-                        >
-                          {isTesting ? <RefreshCw className="h-3 w-3 animate-spin" /> : "Test"}
-                        </button>
-                      </div>
+                      {p.name.toLowerCase() === "cloudflare" ? (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={accountInputs[p.name] || ""}
+                              placeholder="Account ID (or auto-loaded from .env)"
+                              onChange={(e) =>
+                                setAccountInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
+                              }
+                              className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="password"
+                              value={keyInputs[p.name] || ""}
+                              placeholder={p.has_api_key ? "••••••••••••••••" : "API Token (cfat_... or from .env)"}
+                              onChange={(e) =>
+                                setKeyInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
+                              }
+                              className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
+                            />
+                            <button
+                              onClick={() => handleSaveKey(p.name)}
+                              disabled={isConfiguring || (!keyInputs[p.name]?.trim() && !p.has_api_key)}
+                              className="px-2.5 py-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] hover:bg-[#383838] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-40 cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button
+                              onClick={() => handleTestConnection(p.name)}
+                              disabled={isTesting}
+                              className="px-2.5 py-1 rounded-lg bg-[#383838] hover:bg-[#444444] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-50 flex items-center gap-1 cursor-pointer"
+                            >
+                              {isTesting ? <RefreshCw className="h-3 w-3 animate-spin" /> : "Test"}
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-[#707070]">
+                            Cloudflare Workers AI uses Account ID and API Token. Both are auto-detected from .env.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="password"
+                            value={keyInputs[p.name] || ""}
+                            placeholder={p.has_api_key ? "••••••••••••••••" : "Paste API key to configure..."}
+                            onChange={(e) =>
+                              setKeyInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
+                            }
+                            className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
+                          />
+                          <button
+                            onClick={() => handleSaveKey(p.name)}
+                            disabled={isConfiguring || !keyInputs[p.name]?.trim()}
+                            className="px-2.5 py-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] hover:bg-[#383838] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-40 cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            onClick={() => handleTestConnection(p.name)}
+                            disabled={isTesting}
+                            className="px-2.5 py-1 rounded-lg bg-[#383838] hover:bg-[#444444] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-50 flex items-center gap-1 cursor-pointer"
+                          >
+                            {isTesting ? <RefreshCw className="h-3 w-3 animate-spin" /> : "Test"}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
               );
             })}
+          </div>
+        </div>
+
+        {/* Section 1.5: Cloud Authentication & Multi-Tenant Identity */}
+        <div className="pt-4 border-t border-[#303030]">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-[#4CAF74]" />
+              <h2 className="text-xs font-semibold text-[#F5F5F5] uppercase tracking-wider">
+                Cloud Authentication & Identity
+              </h2>
+            </div>
+            <span className="text-xs text-[#949494] font-mono">
+              {isSupabaseConfigured ? "Engine Configured" : "Setup Recommended"}
+            </span>
+          </div>
+
+          <div className="p-5 rounded-xl border border-[#303030] bg-[#202020] space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-lg bg-[#262626] border border-[#383838] flex items-center justify-center">
+                  <KeyRound className="h-5 w-5 text-[#4CAF74]" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-medium text-[#F5F5F5]">Managed User Auth & Sessions</h3>
+                  <p className="text-xs text-[#949494]">
+                    Passwordless Magic Links, GitHub OAuth, and multi-tenant personal workspaces
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={openAuthModal}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white font-medium px-3 py-1.5 text-xs transition shadow-sm cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  {authUser ? "Account / Switch User" : "Sign In"}
+                </button>
+              </div>
+            </div>
+
+            {authUser ? (
+              <div className="p-3 rounded-lg bg-[#1D2B20] border border-[#2B4E32] text-xs flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-[#4CAF74]" />
+                  <span className="text-[#F5F5F5] font-medium">Logged in as {authUser.display_name}</span>
+                  {authUser.email && <span className="text-[#949494]">({authUser.email})</span>}
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-[11px] font-mono text-[#888888]">
+                    Workspaces: {authUser.workspaces.map((w) => w.workspace_name).join(", ") || "Default"}
+                  </span>
+                  <button
+                    onClick={authSignOut}
+                    className="text-[11px] text-[#D96B6B] hover:underline cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-lg bg-[#262626] border border-[#333333] text-xs text-[#949494] flex items-center justify-between">
+                <span>Not signed in. Click above to sign in or configure your authentication connection.</span>
+                <button
+                  onClick={openAuthModal}
+                  className="text-xs text-[#4CAF74] hover:underline cursor-pointer"
+                >
+                  Configure
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -471,13 +651,15 @@ export default function IntegrationsPage() {
                     </button>
                   </div>
                 ) : (
-                  <button
-                    onClick={handleConnectGitHub}
-                    disabled={isConnectingGitHub}
-                    className="px-3 py-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm"
-                  >
-                    <LinkIcon className="h-3.5 w-3.5" /> Connect GitHub
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleConnectGitHub}
+                      disabled={isConnectingGitHub || loading}
+                      className="px-3 py-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm"
+                    >
+                      <LinkIcon className="h-3.5 w-3.5" /> {needsGitHubSetup ? "Set up GitHub" : "Connect GitHub"}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -493,7 +675,9 @@ export default function IntegrationsPage() {
                   onChange={(e) => setSelectedWorkspaceId(e.target.value)}
                   className="rounded-lg border border-[#383838] bg-[#262626] px-2 py-1 text-xs text-[#F5F5F5] outline-none"
                 >
-                  {workspaces.length === 0 && <option value="">No workspaces available</option>}
+                  {workspaces.length === 0 && (
+                    <option value="">No workspaces available (Connect GitHub to link your account)</option>
+                  )}
                   {workspaces.map((w) => (
                     <option key={w.workspace_id} value={w.workspace_id}>
                       {w.workspace_name} ({w.role})
@@ -506,6 +690,9 @@ export default function IntegrationsPage() {
                   onClick={handleInstallApp}
                   disabled={
                     isStartingInstall ||
+                    !githubHealth?.app_verified ||
+                    !githubHealth?.account_connected ||
+                    connections.length === 0 ||
                     !selectedWorkspaceId ||
                     !["admin", "owner"].includes(
                       (workspaces.find((w) => w.workspace_id === selectedWorkspaceId)?.role || "").toLowerCase()
@@ -530,21 +717,49 @@ export default function IntegrationsPage() {
             {/* Health / Diagnostics Banner */}
             {githubHealth && (
               <div
-                className={`p-2.5 rounded-lg text-xs flex items-center justify-between ${
+                className={`p-3 rounded-lg text-xs flex flex-col md:flex-row md:items-center justify-between gap-2.5 ${
                   githubHealth.status === "connected"
                     ? "bg-[#1A2E20] border border-[#2F5E3A] text-[#4CAF74]"
                     : githubHealth.status === "error"
                     ? "bg-[#2D1B1B] border border-[#5E2B2B] text-[#D96B6B]"
+                    : githubHealth.status === "not_authenticated"
+                    ? "bg-[#2A2315] border border-[#54421B] text-[#E0A842]"
                     : "bg-[#262626] border border-[#383838] text-[#949494]"
                 }`}
               >
-                <span>{githubHealth.message}</span>
-                <button
-                  onClick={loadData}
-                  className="px-2 py-0.5 rounded bg-[#333333] hover:bg-[#3E3E3E] text-[10px] text-[#F5F5F5] transition"
-                >
-                  Recheck
-                </button>
+                <div className="flex items-center gap-2">
+                  {githubHealth.status === "connected" ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4CAF74]" />
+                  ) : githubHealth.status === "error" ? (
+                    <XCircle className="h-4 w-4 shrink-0 text-[#D96B6B]" />
+                  ) : githubHealth.status === "not_authenticated" ? (
+                    <UserIcon className="h-4 w-4 shrink-0 text-[#E0A842]" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#949494]" />
+                  )}
+                  <div>
+                    <p>{githubHealth.message}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {connections.length > 0 && !githubHealth.account_connected && (
+                    <button onClick={handleConnectGitHub} disabled={isConnectingGitHub}
+                      className="px-2 py-1 rounded bg-[#238636] text-white disabled:opacity-40">
+                      Reconnect GitHub
+                    </button>
+                  )}
+                  {githubHealth.status === "not_configured" && (
+                    <Link href="/setup/github" className="px-2 py-1 rounded bg-[#333333] text-[11px] text-[#F5F5F5]">
+                      Administrator setup
+                    </Link>
+                  )}
+                  <button
+                    onClick={loadData}
+                    className="px-2 py-1 rounded bg-[#333333] hover:bg-[#3E3E3E] text-[11px] text-[#F5F5F5] transition"
+                  >
+                    Recheck
+                  </button>
+                </div>
               </div>
             )}
 
@@ -722,6 +937,7 @@ export default function IntegrationsPage() {
           </div>
         </div>
       </div>
+
     </div>
   );
 }

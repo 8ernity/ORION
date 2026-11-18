@@ -65,9 +65,7 @@ class DependencyUpdateSpecialist:
             existing_manifest = await self.sandbox.collect_artifact(sandbox_id, manifest_path)
         except FileNotFoundError:
             existing_manifest = ""
-        new_manifest_content = replace_requirement(
-            existing_manifest, package_name, target_version
-        )
+        new_manifest_content = replace_requirement(existing_manifest, package_name, target_version)
 
         test_cmd = await discover_test_command(
             self.sandbox, sandbox_id, state.untrusted_input.get("test_cmd")

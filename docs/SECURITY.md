@@ -209,7 +209,7 @@ Following a comprehensive audit of ORION's execution plane, the following mandat
 ### Authentication Architecture
 1. **User Sign-In:** GitHub OAuth 2.0 with PKCE (RFC 7636).
    - S256 code challenge with secure HttpOnly `orion_oauth_state` cookie.
-   - Scopes: `read:user user:email`.
+   - Uses the existing GitHub App's client ID and permissions; separate OAuth App scopes are not used.
    - Server-side exchange verifies authentic GitHub identity (`GET https://api.github.com/user`).
    - User tokens encrypted at rest via Fernet cipher derived from `CREDENTIAL_ENCRYPTION_KEY`.
 2. **Repository Automation:** GitHub App Server-to-Server Private Key Authentication.
@@ -235,7 +235,7 @@ Following a comprehensive audit of ORION's execution plane, the following mandat
 ### Local Development vs Secure Production Setup
 - **Local Development:**
   - `APP_ENV=development`
-  - `ENABLE_GITHUB_WRITE_ACTIONS=false` (mock broker active; real credentials optional)
+  - `ENABLE_GITHUB_WRITE_ACTIONS=false` blocks external writes. GitHub OAuth and repository discovery still require real App credentials; there is no development sign-in substitute for GitHub acceptance testing.
   - `ENABLE_SANDBOX_EXECUTION=true` with `LocalIsolatedSandboxAdapter`
   - `dev-session-secret-change-in-prod` permitted with warnings
 - **Secure Production:**

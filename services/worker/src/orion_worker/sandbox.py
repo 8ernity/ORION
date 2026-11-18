@@ -21,11 +21,16 @@ logger = logging.getLogger(__name__)
 def _git_environment() -> dict[str, str]:
     """No ambient credentials, host hooks, templates, or global Git filters."""
     return {
-        "PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.hooksPath",
-        "GIT_CONFIG_VALUE_0": os.devnull, "GIT_CONFIG_KEY_1": "init.templateDir",
-        "GIT_CONFIG_VALUE_1": "", "GIT_TERMINAL_PROMPT": "0",
+        "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": os.devnull,
+        "GIT_CONFIG_KEY_1": "init.templateDir",
+        "GIT_CONFIG_VALUE_1": "",
+        "GIT_TERMINAL_PROMPT": "0",
     }
 
 
@@ -40,8 +45,10 @@ async def _bounded_communicate(proc: asyncio.subprocess.Process) -> tuple[bytes,
             captured.extend(chunk[:remaining])
             truncated = truncated or len(chunk) > remaining
         return bytes(captured) + (b"\n[OUTPUT_TRUNCATED]" if truncated else b"")
+
     stdout, stderr, _ = await asyncio.gather(drain(proc.stdout), drain(proc.stderr), proc.wait())
     return stdout, stderr
+
 
 # A production runner image must be content-addressed. Tags like ``latest`` or
 # the old ``sha256:dummy`` defaults are rejected outright.
@@ -262,7 +269,9 @@ class LocalIsolatedSandboxAdapter:
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=sys.platform != "win32",
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(_bounded_communicate(proc), timeout=effective_timeout)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                _bounded_communicate(proc), timeout=effective_timeout
+            )
             exit_code = proc.returncode or 0
             stdout_str = _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000])
             stderr_str = _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000])
@@ -478,7 +487,9 @@ class DockerIsolatedSandboxAdapter:
                 stderr=asyncio.subprocess.PIPE,
             )
             self.containers[sandbox_id] = safe_name
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(_bounded_communicate(proc), timeout=effective_timeout)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                _bounded_communicate(proc), timeout=effective_timeout
+            )
             return {
                 "exit_code": proc.returncode or 0,
                 "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
@@ -512,8 +523,12 @@ class DockerIsolatedSandboxAdapter:
             if sandbox_id in self.containers:
                 with contextlib.suppress(Exception):
                     cleanup = await asyncio.create_subprocess_exec(
-                        docker_exe, "rm", "-f", safe_name,
-                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                        docker_exe,
+                        "rm",
+                        "-f",
+                        safe_name,
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
                     )
                     await asyncio.wait_for(cleanup.wait(), timeout=10)
             self.containers.pop(sandbox_id, None)
@@ -600,7 +615,9 @@ def get_default_sandbox_adapter() -> SandboxAdapter:
     if settings.sandbox_adapter == "docker":
         return DockerIsolatedSandboxAdapter()
 
-    if settings.app_env == "test":
+    if settings.app_env in ("test", "development") and (
+        settings.sandbox_allow_local or settings.sandbox_adapter in ("local", "local_isolated")
+    ):
         return LocalIsolatedSandboxAdapter()
 
     if settings.sandbox_allow_local:

@@ -77,7 +77,7 @@ jobs:
         run: npm run build
 
       - name: Export OpenAPI Schema Check
-        run: uv run python scripts/export_openapi.py
+        run: uv run python scripts/export_openapi.py --check
 
   test:
     name: Test Suite

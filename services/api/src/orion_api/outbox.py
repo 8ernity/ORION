@@ -21,7 +21,6 @@ from uuid import uuid4
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from orion_api.config import get_settings
 from orion_api.db.models import OutboxEvent
 
 logger = logging.getLogger(__name__)
@@ -125,18 +124,10 @@ async def dispatch_pending_outbox_events(
             if event.event_type not in KNOWN_EVENT_TYPES:
                 raise RuntimeError(f"UNKNOWN_OUTBOX_EVENT: '{event.event_type}' has no registered consumer.")
             if broker_callable is None:
-                if get_settings().app_env != "test":
-                    raise RuntimeError(
-                        "OUTBOX_BROKER_UNAVAILABLE: No broker acknowledgement callable is configured."
-                    )
-                # Development/test no-op broker: still treated as an explicit ack.
-                logger.debug(
-                    "Outbox test broker acknowledged event %s [%s]",
-                    event.id,
-                    event.event_type,
+                raise RuntimeError(
+                    "OUTBOX_BROKER_UNAVAILABLE: No broker acknowledgement callable is configured."
                 )
-            else:
-                await broker_callable(event.event_type, event.payload_json)
+            await broker_callable(event.event_type, event.payload_json)
 
             ack = (
                 update(OutboxEvent)

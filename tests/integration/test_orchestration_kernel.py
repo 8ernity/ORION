@@ -156,9 +156,7 @@ async def test_orchestration_engine_full_run_succeeds(
     assert run.result_json.get("draft") is True
 
     event_stmt = (
-        select(TaskEvent)
-        .where(TaskEvent.run_id == setup_kernel_env["run_id"])
-        .order_by(TaskEvent.id)
+        select(TaskEvent).where(TaskEvent.run_id == setup_kernel_env["run_id"]).order_by(TaskEvent.id)
     )
     events = (await test_session.execute(event_stmt)).scalars().all()
     assert any(ev.event_type == "run.status" for ev in events)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from orion_api.auth.crypto import decrypt_token
 from orion_api.db.models import ProviderCredential
@@ -41,12 +42,15 @@ async def load_workspace_provider_credentials(
             continue
         if not api_key:
             continue
+        account_id = row.account_id
+        if row.provider == "cloudflare" and not account_id:
+            account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
         credentials.append(
             WorkspaceProviderCredential(
                 provider=row.provider,
                 api_key=api_key,
                 base_url=row.base_url,
-                account_id=row.account_id,
+                account_id=account_id,
             )
         )
     return credentials

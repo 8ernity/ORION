@@ -8,6 +8,7 @@ environment credentials or another workspace's adapters.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from orion_orchestrator.gateway import ProductionModelGateway
@@ -57,8 +58,11 @@ def _build_adapter(credential: WorkspaceProviderCredential) -> ProviderAdapter:
     if provider == "anthropic":
         return AnthropicAdapter(api_key=credential.api_key)
     if provider == "cloudflare":
+        cf_account = credential.account_id or os.getenv("CLOUDFLARE_ACCOUNT_ID")
+        if not cf_account and credential.base_url and not credential.base_url.startswith("http"):
+            cf_account = credential.base_url
         return CloudflareWorkersAIAdapter(
-            account_id=credential.account_id or credential.base_url or "default",
+            account_id=cf_account,
             api_token=credential.api_key,
         )
     return OpenAICompatibleAdapter(

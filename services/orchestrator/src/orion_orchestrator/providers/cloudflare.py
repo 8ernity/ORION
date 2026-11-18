@@ -34,8 +34,15 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
         timeout_s: float = 60.0,
     ) -> None:
         self.name = name
-        self.account_id = account_id or os.getenv("CLOUDFLARE_ACCOUNT_ID")
-        self.api_token = api_token or os.getenv("CLOUDFLARE_API_TOKEN")
+        raw_acct = account_id.strip() if account_id else None
+        if not raw_acct or raw_acct == "default":
+            raw_acct = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+        self.account_id = raw_acct
+        self.api_token = (
+            (api_token.strip() if api_token else None)
+            or os.getenv("CLOUDFLARE_API_TOKEN")
+            or os.getenv("CLOUDFLARE_API_KEY")
+        )
         self.default_model = default_model
         self.timeout_s = timeout_s
 
@@ -260,6 +267,7 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
     async def test_connection(self, model: str | None = None) -> bool:
         """Tests live connectivity to Cloudflare Workers AI."""
         if not self.api_token or not self.account_id:
+            logger.warning("Cloudflare connection test failed: api_token or account_id missing")
             return False
         try:
             resp = await self.complete(
@@ -269,7 +277,8 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
                 timeout_s=10.0,
             )
             return bool(resp.content or resp.finish_reason)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Cloudflare connection test failed: %s", exc)
             return False
 
     def discover_models(self) -> list[str]:

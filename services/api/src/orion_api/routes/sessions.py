@@ -16,6 +16,7 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     verify_workspace_access,
 )
+from orion_api.config import get_settings
 from orion_api.db.models import Installation, Message, Repository, Session, User
 from orion_api.db.session import get_db
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
@@ -32,8 +33,17 @@ router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
 
 async def _workspace_runtime(workspace_id: str, db: AsyncSession) -> AgentExecutionRuntime:
     credentials = await load_workspace_provider_credentials(db, workspace_id)
+    settings = get_settings()
+    allow_env = settings.app_env in ("development", "test")
+    if not credentials and allow_env:
+        from orion_orchestrator.providers.registry import get_provider_registry
+
+        reg = get_provider_registry()
+    else:
+        reg = build_workspace_registry(credentials)
     return AgentExecutionRuntime(
-        registry=build_workspace_registry(credentials), allow_env_fallback=False,
+        registry=reg,
+        allow_env_fallback=allow_env,
     )
 
 
@@ -236,43 +246,55 @@ async def create_session(
         await db.flush()
 
         # Run real multi-turn agent reasoning and LLM completion
-        runtime = await _workspace_runtime(session.workspace_id, db)
-        turn_res = await runtime.run_turn(
-            session_id=session_id,
-            user_prompt=body.initial_prompt,
-            history=[],
-            model=session.model,
-            mode=session.mode,
-        )
-
-        tool_calls_payload = None
-        if turn_res.tool_calls:
-            first_call = turn_res.tool_calls[0]
-            tool_name = (
-                first_call.get("tool") if isinstance(first_call, dict) else getattr(first_call, "tool", "")
+        try:
+            runtime = await _workspace_runtime(session.workspace_id, db)
+            turn_res = await runtime.run_turn(
+                session_id=session_id,
+                user_prompt=body.initial_prompt,
+                history=[],
+                model=session.model,
+                mode=session.mode,
             )
-            tool_args = (
-                first_call.get("arguments")
-                if isinstance(first_call, dict)
-                else getattr(first_call, "arguments", {})
-            )
-            tool_calls_payload = {
-                "tool": tool_name,
-                "arguments": tool_args,
-                "calls": turn_res.tool_calls,
-                "count": len(turn_res.tool_calls),
-            }
 
-        agent_msg = Message(
-            id=str(uuid4()),
-            session_id=session_id,
-            role="assistant",
-            content=turn_res.content,
-            reasoning_content=turn_res.reasoning,
-            tool_call_json=tool_calls_payload,
-            verification_json=turn_res.verification,
-        )
-        db.add(agent_msg)
+            tool_calls_payload = None
+            if turn_res.tool_calls:
+                first_call = turn_res.tool_calls[0]
+                tool_name = (
+                    first_call.get("tool") if isinstance(first_call, dict) else getattr(first_call, "tool", "")
+                )
+                tool_args = (
+                    first_call.get("arguments")
+                    if isinstance(first_call, dict)
+                    else getattr(first_call, "arguments", {})
+                )
+                tool_calls_payload = {
+                    "tool": tool_name,
+                    "arguments": tool_args,
+                    "calls": turn_res.tool_calls,
+                    "count": len(turn_res.tool_calls),
+                }
+
+            agent_msg = Message(
+                id=str(uuid4()),
+                session_id=session_id,
+                role="assistant",
+                content=turn_res.content,
+                reasoning_content=turn_res.reasoning,
+                tool_call_json=tool_calls_payload,
+                verification_json=turn_res.verification,
+            )
+            db.add(agent_msg)
+        except Exception as exc:
+            import logging
+
+            logging.getLogger("orion_api.sessions").error("Session agent error: %s", exc)
+            agent_msg = Message(
+                id=str(uuid4()),
+                session_id=session_id,
+                role="assistant",
+                content=f"Agent response failed: {exc}. Please verify provider credentials in Integrations.",
+            )
+            db.add(agent_msg)
 
     await db.commit()
     await db.refresh(session)
@@ -469,43 +491,55 @@ async def post_message(
     ]
 
     # Execute multi-turn agent reasoning and sandbox tools
-    runtime = await _workspace_runtime(session.workspace_id, db)
-    turn_res = await runtime.run_turn(
-        session_id=session_id,
-        user_prompt=body.content,
-        history=history,
-        model=session.model,
-        mode=session.mode,
-    )
-
-    # Persist complete tool-call history
-    tool_calls_payload = None
-    if turn_res.tool_calls:
-        first_call = turn_res.tool_calls[0]
-        tool_name = (
-            first_call.get("tool") if isinstance(first_call, dict) else getattr(first_call, "tool", "")
+    try:
+        runtime = await _workspace_runtime(session.workspace_id, db)
+        turn_res = await runtime.run_turn(
+            session_id=session_id,
+            user_prompt=body.content,
+            history=history,
+            model=session.model,
+            mode=session.mode,
         )
-        tool_args = (
-            first_call.get("arguments")
-            if isinstance(first_call, dict)
-            else getattr(first_call, "arguments", {})
-        )
-        tool_calls_payload = {
-            "tool": tool_name,
-            "arguments": tool_args,
-            "calls": turn_res.tool_calls,
-            "count": len(turn_res.tool_calls),
-        }
 
-    assistant_msg = Message(
-        id=str(uuid4()),
-        session_id=session_id,
-        role="assistant",
-        content=turn_res.content,
-        reasoning_content=turn_res.reasoning,
-        tool_call_json=tool_calls_payload,
-        verification_json=turn_res.verification,
-    )
+        # Persist complete tool-call history
+        tool_calls_payload = None
+        if turn_res.tool_calls:
+            first_call = turn_res.tool_calls[0]
+            tool_name = (
+                first_call.get("tool") if isinstance(first_call, dict) else getattr(first_call, "tool", "")
+            )
+            tool_args = (
+                first_call.get("arguments")
+                if isinstance(first_call, dict)
+                else getattr(first_call, "arguments", {})
+            )
+            tool_calls_payload = {
+                "tool": tool_name,
+                "arguments": tool_args,
+                "calls": turn_res.tool_calls,
+                "count": len(turn_res.tool_calls),
+            }
+
+        assistant_msg = Message(
+            id=str(uuid4()),
+            session_id=session_id,
+            role="assistant",
+            content=turn_res.content,
+            reasoning_content=turn_res.reasoning,
+            tool_call_json=tool_calls_payload,
+            verification_json=turn_res.verification,
+        )
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("orion_api.sessions").error("Post message agent error: %s", exc)
+        assistant_msg = Message(
+            id=str(uuid4()),
+            session_id=session_id,
+            role="assistant",
+            content=f"Agent response failed: {exc}. Please verify provider credentials in Integrations.",
+        )
+    db.add(assistant_msg)
     db.add(assistant_msg)
     await db.commit()
     await db.refresh(assistant_msg)

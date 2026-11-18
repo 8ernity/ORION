@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orion_api.db.models import AuthSession, OAuthState
@@ -90,9 +90,7 @@ async def revoke_auth_session(db: AsyncSession, session_id: str) -> bool:
 
 async def revoke_user_sessions(db: AsyncSession, user_id: str) -> int:
     """Revokes every live session for a user (used on GitHub disconnect)."""
-    stmt = select(AuthSession).where(
-        AuthSession.user_id == str(user_id), AuthSession.revoked_at.is_(None)
-    )
+    stmt = select(AuthSession).where(AuthSession.user_id == str(user_id), AuthSession.revoked_at.is_(None))
     result = await db.execute(stmt)
     sessions = result.scalars().all()
     now = _utcnow()
@@ -109,6 +107,7 @@ async def create_oauth_state(
     state: str,
     code_verifier: str,
     redirect_uri: str | None = None,
+    initiating_user_id: str | None = None,
     ttl_seconds: int = OAUTH_STATE_TTL_SECONDS,
 ) -> OAuthState:
     """Persists a single-use OAuth state with its PKCE verifier."""
@@ -117,6 +116,7 @@ async def create_oauth_state(
         state=state,
         code_verifier=code_verifier,
         redirect_uri=redirect_uri,
+        initiating_user_id=initiating_user_id,
         created_at=now,
         expires_at=now + timedelta(seconds=ttl_seconds),
     )
@@ -178,6 +178,18 @@ async def consume_oauth_state(
             detail="OAUTH_STATE_MISMATCH: Forged or expired OAuth state parameter.",
         )
 
-    record.consumed_at = now
+    consumed = await db.execute(
+        update(OAuthState)
+        .where(
+            OAuthState.id == record.id,
+            OAuthState.consumed_at.is_(None),
+            OAuthState.expires_at > now,
+        )
+        .values(consumed_at=now)
+        .returning(OAuthState.id)
+    )
+    if consumed.scalar_one_or_none() is None:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="OAUTH_STATE_REPLAY: OAuth state has already been used.")
     await db.commit()
     return record

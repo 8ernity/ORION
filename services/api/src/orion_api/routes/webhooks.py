@@ -21,6 +21,7 @@ from orion_api.db.models import (
     WebhookDelivery,
 )
 from orion_api.db.session import get_db
+from orion_api.services.ci_repair_service import create_ci_repair_task
 from orion_contracts.models import RunStatus, WorkflowType
 from orion_contracts.webhooks import WebhookIntakeResult
 from sqlalchemy import select
@@ -181,6 +182,13 @@ async def github_webhook_endpoint(
         )
 
     # 2. Verify HMAC signature
+    if (
+        not settings.github_webhook_secret
+        or settings.github_webhook_secret == "test-webhook-secret-do-not-use-in-prod"
+    ):
+        raise HTTPException(
+            status_code=503, detail="GitHub webhooks are unavailable until administrator setup is complete."
+        )
     if not verify_github_signature(raw_body, x_hub_signature_256, settings.github_webhook_secret):
         logger.warning(
             "Webhook signature verification failed",
@@ -480,71 +488,70 @@ async def github_webhook_endpoint(
         )
 
     # 11. Transactionally Create Task, Initial Run, and OutboxEvent (Finding OR-18)
-    task_id = str(uuid4())
-    run_id = str(uuid4())
-
-    failure_context: dict[str, Any] = {}
     if workflow_type == WorkflowType.CI_REPAIR:
-        failure_context = {
-            "workflow_run_id": wf_run.get("id"),
-            "workflow_name": wf_run.get("name"),
-            "head_sha": head_sha,
-            "head_branch": wf_run.get("head_branch"),
-            "html_url": wf_run.get("html_url"),
-            "conclusion": wf_run.get("conclusion"),
-            "event": wf_run.get("event"),
-            "run_attempt": wf_run.get("run_attempt"),
-            "repository_full_name": repo_full_name,
-            "github_delivery_id": x_github_delivery,
-        }
+        new_task, new_run, outbox_event = await create_ci_repair_task(
+            db,
+            repo=repo,
+            workflow_run=wf_run,
+            head_sha=head_sha,
+            source_kind=source_kind,
+            source_id=source_id,
+            semantic_key=semantic_key,
+            objective=objective,
+            github_delivery_id=x_github_delivery,
+        )
+        task_id = new_task.id
+        run_id = new_run.id
+    else:
+        task_id = str(uuid4())
+        run_id = str(uuid4())
 
-    new_task = Task(
-        id=task_id,
-        workspace_id=repo.workspace_id,
-        repo_id=repo.id,
-        workflow_type=workflow_type.value,
-        source_kind=source_kind,
-        source_id=source_id,
-        semantic_key=semantic_key,
-        objective=objective,
-        status=RunStatus.QUEUED.value,
-    )
-    db.add(new_task)
+        failure_context: dict[str, Any] = {}
 
-    new_run = Run(
-        id=run_id,
-        task_id=task_id,
-        attempt=1,
-        status=RunStatus.PLANNING.value,
-        base_commit_sha=head_sha,
-        started_at=datetime.utcnow(),
-        github_run_id=failure_context.get("workflow_run_id"),
-        head_branch=failure_context.get("head_branch"),
-        workflow_name=failure_context.get("workflow_name"),
-        failure_context_json=failure_context,
-    )
-    db.add(new_run)
+        new_task = Task(
+            id=task_id,
+            workspace_id=repo.workspace_id,
+            repo_id=repo.id,
+            workflow_type=workflow_type.value,
+            source_kind=source_kind,
+            source_id=source_id,
+            semantic_key=semantic_key,
+            objective=objective,
+            status=RunStatus.QUEUED.value,
+        )
+        db.add(new_task)
 
-    outbox_event = OutboxEvent(
-        id=str(uuid4()),
-        event_type="task.dispatched",
-        aggregate_type="task",
-        aggregate_id=task_id,
-        payload_json={
-            "task_id": task_id,
-            "run_id": run_id,
-            "repo_id": repo.id,
-            "workspace_id": repo.workspace_id,
-            "workflow_type": workflow_type.value,
-            "base_commit_sha": head_sha,
-            "source_kind": source_kind,
-            "source_id": source_id,
-            "objective": objective,
-            "failure_context": failure_context,
-        },
-        status="PENDING",
-    )
-    db.add(outbox_event)
+        new_run = Run(
+            id=run_id,
+            task_id=task_id,
+            attempt=1,
+            status=RunStatus.PLANNING.value,
+            base_commit_sha=head_sha,
+            started_at=datetime.utcnow(),
+            failure_context_json=failure_context,
+        )
+        db.add(new_run)
+
+        outbox_event = OutboxEvent(
+            id=str(uuid4()),
+            event_type="task.dispatched",
+            aggregate_type="task",
+            aggregate_id=task_id,
+            payload_json={
+                "task_id": task_id,
+                "run_id": run_id,
+                "repo_id": repo.id,
+                "workspace_id": repo.workspace_id,
+                "workflow_type": workflow_type.value,
+                "base_commit_sha": head_sha,
+                "source_kind": source_kind,
+                "source_id": source_id,
+                "objective": objective,
+                "failure_context": failure_context,
+            },
+            status="PENDING",
+        )
+        db.add(outbox_event)
 
     new_delivery.task_id = task_id
     await db.commit()

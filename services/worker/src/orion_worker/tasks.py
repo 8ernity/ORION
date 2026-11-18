@@ -97,7 +97,7 @@ async def _build_untrusted_input(
             jobs = await github.get_workflow_jobs(repo.full_name, int(run.github_run_id))
             failed_logs: list[dict[str, Any]] = []
             for job in jobs:
-                if job.get("conclusion") != "failure":
+                if job.get("conclusion") not in ("failure", "timed_out"):
                     continue
                 log_text = ""
                 if job.get("id"):
@@ -112,7 +112,7 @@ async def _build_untrusted_input(
                         "steps": [
                             step.get("name")
                             for step in job.get("steps", [])
-                            if step.get("conclusion") == "failure"
+                            if step.get("conclusion") in ("failure", "timed_out")
                         ],
                         "logs": safe_log,
                     }
@@ -214,7 +214,10 @@ async def run_task_async(task_id_str: str, run_id_str: str) -> dict[str, Any]:
                 if not RunStatus(run.status).is_terminal or run.finished_at is None:
                     run.status = task.status if RunStatus(task.status).is_terminal else terminal.value
                     run.finished_at = datetime.utcnow()
-                run.result_json = {**(run.result_json or {}), "error": redact_string(str(outcome.get("reason", "Execution failed")))}
+                run.result_json = {
+                    **(run.result_json or {}),
+                    "error": redact_string(str(outcome.get("reason", "Execution failed"))),
+                }
                 await db.commit()
             return outcome
         except Exception as exc:
@@ -350,9 +353,13 @@ async def _execute_leased_run(
 
     policy = RepoPolicySpec.model_validate(policy_row.policy_json)
     policy.require_approval_for_draft_pr = policy.require_approval_for_draft_pr or repo.require_approval
-    policy.max_runtime_minutes = min(policy.max_runtime_minutes, repo.max_runtime_minutes, settings.max_runtime_minutes)
+    policy.max_runtime_minutes = min(
+        policy.max_runtime_minutes, repo.max_runtime_minutes, settings.max_runtime_minutes
+    )
     policy.max_model_cost_usd = min(policy.max_model_cost_usd, repo.max_cost_usd, settings.max_model_cost_usd)
-    policy.max_repair_cycles = min(policy.max_repair_cycles, repo.max_repair_attempts, settings.max_repair_cycles)
+    policy.max_repair_cycles = min(
+        policy.max_repair_cycles, repo.max_repair_attempts, settings.max_repair_cycles
+    )
     if not policy.enabled:
         logger.warning("Repository policy is disabled; failing closed", extra={"repo_id": task.repo_id})
         run.status = RunStatus.FAILED.value
@@ -372,7 +379,10 @@ async def _execute_leased_run(
         from orion_orchestrator.engine import OrchestrationEngine
 
         delivery_engine = OrchestrationEngine(
-            gateway=MockModelGateway(), broker=ToolBroker(), sandbox=get_default_sandbox_adapter(), github=github,
+            gateway=MockModelGateway(),
+            broker=ToolBroker(),
+            sandbox=get_default_sandbox_adapter(),
+            github=github,
             delivery_guard=lambda: _check_delivery_lease(task.id, run.id, int(run.attempt or 1), owner),
         )
         final = await delivery_engine.resume_delivery(run, policy, db)
@@ -384,13 +394,28 @@ async def _execute_leased_run(
     # the same commit recorded on this run.
     if workflow_type == WorkflowType.CI_REPAIR:
         wf = untrusted_input.get("failure_context", {}).get("workflow_run") or {}
-        if not wf or wf.get("conclusion") != "failure":
+        conclusion = str(wf.get("conclusion") or "").lower()
+        if not wf or conclusion not in ("failure", "timed_out"):
             run.status = RunStatus.BLOCKED.value
             await db.commit()
             return {
                 "status": "blocked",
-                "reason": "GitHub workflow run is missing or is not a genuine failure",
+                "reason": "GitHub workflow run is missing or is not a genuine failure or test timeout",
             }
+        # For timed_out workflows, distinguish reproducible test timeouts from runner/infrastructure drops
+        if conclusion == "timed_out":
+            failed_jobs = untrusted_input.get("failure_context", {}).get("failed_jobs") or []
+            has_test_evidence = any(
+                bool(j.get("steps") or (j.get("logs") and len(str(j.get("logs", ""))) > 50))
+                for j in failed_jobs
+            )
+            if not has_test_evidence:
+                run.status = RunStatus.BLOCKED.value
+                await db.commit()
+                return {
+                    "status": "blocked",
+                    "reason": "Timed-out workflow lacks job or test execution evidence (unreproducible infrastructure/runner timeout)",
+                }
         if str(wf.get("head_sha") or "") != run.base_commit_sha:
             run.status = RunStatus.BLOCKED.value
             await db.commit()

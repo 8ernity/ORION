@@ -2,6 +2,8 @@
  * Strongly-typed domain models matching ORION OpenAPI contracts.
  */
 
+export type { GitHubHealth } from "./api-generated";
+
 export type WorkflowType =
   | "ISSUE_TO_PR"
   | "CI_REPAIR"
@@ -105,9 +107,24 @@ export interface WorkspaceMembership {
 
 export interface CurrentUser {
   id: string;
-  github_user_id: number;
+  github_user_id?: number | null;
+  supabase_user_id?: string | null;
+  email?: string | null;
+  avatar_url?: string | null;
   display_name: string;
   workspaces: WorkspaceMembership[];
+}
+
+export interface SupabaseConfig {
+  supabase_url: string;
+  supabase_anon_key: string;
+  configured: boolean;
+}
+
+export interface ConfigureSupabasePayload {
+  supabase_url: string;
+  supabase_anon_key: string;
+  supabase_jwt_secret?: string;
 }
 
 export interface InstallationSetup {
@@ -173,11 +190,14 @@ export interface ApprovalRequest {
   action_id: string;
   argument_hash: string;
   proposed_tool: string;
+  arguments?: Record<string, unknown>;
   risk_class: RiskClass;
   required_role: string;
   status: "pending" | "approved" | "rejected" | "expired" | "revoked" | "consumed";
   reason: string;
   expires_at: string;
+  decided_by?: string | null;
+  decided_at?: string | null;
 }
 
 export interface HealthResponse {

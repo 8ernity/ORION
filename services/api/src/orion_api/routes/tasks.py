@@ -105,6 +105,40 @@ async def create_task(
             detail=f"Creating engineering tasks requires editor or maintainer role; user has '{member.role}'.",
         )
 
+    # 1.1 Verify repository consent and workflow allowlist
+    if not repo.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="REPOSITORY_DISABLED: Repository is disabled for automation.",
+        )
+    allowed_workflows = [str(item) for item in (repo.allowed_workflows_json or [])]
+    if allowed_workflows and request.workflow_type.value not in allowed_workflows:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"WORKFLOW_NOT_ALLOWED: Workflow '{request.workflow_type.value}' is not in the repository allowlist.",
+        )
+    if request.workflow_type == WorkflowType.CI_REPAIR and not (
+        repo.enable_monitoring and repo.enable_diagnosis and repo.enable_repair
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CONSENT_REQUIRED: CI monitoring, diagnosis, and repair consent are required.",
+        )
+    if (
+        request.workflow_type
+        in (
+            WorkflowType.CI_REPAIR,
+            WorkflowType.ISSUE_TO_PR,
+            WorkflowType.DEPENDENCY_UPDATE,
+            WorkflowType.SECURITY_REMEDIATION,
+        )
+        and not repo.enable_repair
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="REPAIR_NOT_CONSENTED: Repair is disabled for this repository.",
+        )
+
     # 2. Check for existing task with same repo_id and semantic_key (Idempotency)
     semantic_key = idempotency_key or str(uuid4())
     stmt = select(Task).where(
@@ -150,12 +184,24 @@ async def create_task(
         started_at=datetime.utcnow(),
     )
     db.add(new_run)
-    db.add(OutboxEvent(
-        event_type="task.dispatched",
-        aggregate_type="task",
-        aggregate_id=task_id,
-        payload_json={"task_id": task_id, "run_id": run_id},
-    ))
+    db.add(
+        OutboxEvent(
+            event_type="task.dispatched",
+            aggregate_type="task",
+            aggregate_id=task_id,
+            payload_json={
+                "task_id": task_id,
+                "run_id": run_id,
+                "repo_id": str(request.repo_id),
+                "workspace_id": repo.workspace_id,
+                "workflow_type": request.workflow_type.value,
+                "base_commit_sha": request.requested_base_sha or "0" * 40,
+                "source_kind": request.source.kind,
+                "source_id": str(request.source.github_id) if request.source.github_id else None,
+                "objective": request.objective,
+            },
+        )
+    )
     await db.commit()
 
     return TaskSummary(

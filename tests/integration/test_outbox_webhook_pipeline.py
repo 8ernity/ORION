@@ -5,6 +5,7 @@ import hmac
 import json
 from collections.abc import AsyncGenerator
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -126,8 +127,11 @@ async def test_webhook_outbox_transaction_and_dispatch(test_session: AsyncSessio
         assert event is not None
         assert event.status == "PENDING"
 
-        # Dispatch pending outbox events
-        dispatched_count = await dispatch_pending_outbox_events(test_session)
+        # Dispatch pending outbox events using an explicit test publisher
+        async def test_broker_ack(event_type: str, payload: dict[str, Any]) -> None:
+            pass
+
+        dispatched_count = await dispatch_pending_outbox_events(test_session, broker_callable=test_broker_ack)
         assert dispatched_count >= 1
 
         await test_session.refresh(event)

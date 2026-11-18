@@ -6,15 +6,16 @@ import logging
 import re
 from datetime import datetime
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from orion_api.auth.dependencies import (
     get_current_user,
     verify_workspace_access,
 )
-from orion_api.db.models import Installation, OutboxEvent, Repository, Run, Task, User
+from orion_api.db.models import Installation, Repository, Run, Task, User
 from orion_api.db.session import get_db
+from orion_api.services.ci_repair_service import create_ci_repair_task
 from orion_contracts.models import RunStatus, UserRole, WorkflowType
 from orion_contracts.tasks import TaskSummary
 from orion_worker.github_broker import get_github_broker_for_installation
@@ -258,62 +259,23 @@ async def trigger_ci_run_repair(
                 detail="BRANCH_NOT_ALLOWED: The failed branch is not in the repository allowlist.",
             )
 
-    task_id = str(uuid4())
-    execution_run_id = str(uuid4())
-    workflow_name = str(workflow_run.get("name") or "CI workflow")
-    objective = (body and body.objective) or (f"Repair failing workflow '{workflow_name}' at {head_sha[:12]}")
-    semantic_key = f"manual_ci_repair:{repo.id}:{github_run_id}:{head_sha}"
-
-    new_task = Task(
-        id=task_id,
-        workspace_id=repo.workspace_id,
-        repo_id=repo.id,
-        workflow_type=WorkflowType.CI_REPAIR.value,
+    new_task, new_run, _outbox_event = await create_ci_repair_task(
+        db,
+        repo=repo,
+        workflow_run=workflow_run,
+        head_sha=head_sha,
         source_kind="manual_trigger",
         source_id=run_id,
-        semantic_key=semantic_key,
-        objective=objective,
-        status=RunStatus.QUEUED.value,
-        created_by=current_user.id,
+        created_by_user_id=current_user.id,
+        objective=body.objective if body and body.objective else None,
     )
-    db.add(new_task)
-
-    new_run = Run(
-        id=execution_run_id,
-        task_id=task_id,
-        attempt=1,
-        status=RunStatus.PLANNING.value,
-        base_commit_sha=head_sha,
-        started_at=datetime.utcnow(),
-    )
-    db.add(new_run)
-
-    outbox_event = OutboxEvent(
-        id=str(uuid4()),
-        event_type="task.dispatched",
-        aggregate_type="task",
-        aggregate_id=task_id,
-        payload_json={
-            "task_id": task_id,
-            "run_id": execution_run_id,
-            "repo_id": repo.id,
-            "workspace_id": repo.workspace_id,
-            "workflow_type": WorkflowType.CI_REPAIR.value,
-            "base_commit_sha": head_sha,
-            "source_kind": "manual_trigger",
-            "source_id": run_id,
-            "objective": objective,
-        },
-        status="PENDING",
-    )
-    db.add(outbox_event)
     await db.commit()
 
     return TaskSummary(
-        task_id=UUID(task_id),
+        task_id=UUID(new_task.id),
         repo_id=UUID(repo.id),
         workflow_type=WorkflowType.CI_REPAIR,
         status=RunStatus.QUEUED,
-        objective=objective,
+        objective=new_task.objective,
         created_at=new_task.created_at,
     )

@@ -26,14 +26,19 @@ import {
   Terminal,
   Globe,
   Workflow,
+  LogIn,
+  LogOut,
+  User as UserIcon,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
 import { SettingsModal } from "./settings-modal";
+import { useAuth } from "../auth/AuthProvider";
 
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
+  const { user, openAuthModal, signOut } = useAuth();
 
   // Collapsible state (persisted in localStorage)
   const [collapsed, setCollapsed] = useState<boolean>(false);
@@ -179,12 +184,26 @@ export function Sidebar() {
             {/* User Avatar */}
             <div className="relative group">
               <button
-                onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#262626] border border-[#383838] text-[11px] font-medium text-[#F5F5F5] hover:ring-1 hover:ring-[#4CAF74] transition"
+                onClick={() => {
+                  if (user) {
+                    setShowWorkspaceMenu(!showWorkspaceMenu);
+                  } else {
+                    openAuthModal();
+                  }
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#262626] border border-[#383838] text-[11px] font-medium text-[#F5F5F5] hover:ring-1 hover:ring-[#4CAF74] transition overflow-hidden"
+                title={user ? `${user.display_name} (${user.email || "Online"})` : "Sign In"}
               >
-                OR
+                {user?.avatar_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={user.avatar_url} alt={user.display_name} className="h-full w-full object-cover" />
+                ) : user ? (
+                  user.display_name.slice(0, 2).toUpperCase()
+                ) : (
+                  <UserIcon className="h-3.5 w-3.5 text-[#949494]" />
+                )}
               </button>
-              <span className="absolute bottom-0 right-0 h-2 w-2 rounded-full bg-[#4CAF74] ring-1 ring-[#1D1D1D]" />
+              <span className={`absolute bottom-0 right-0 h-2 w-2 rounded-full ring-1 ring-[#1D1D1D] ${user ? "bg-[#4CAF74]" : "bg-[#888888]"}`} />
             </div>
           </div>
         </aside>
@@ -205,23 +224,58 @@ export function Sidebar() {
                 onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
                 className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold text-[#F5F5F5] hover:bg-[#2D2D2D] transition"
               >
-                <span>ORION</span>
-                <ChevronDown className="h-3.5 w-3.5 text-[#949494]" />
+                <span className="truncate max-w-[130px]">{user?.workspaces[0]?.workspace_name || "ORION"}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#949494] shrink-0" />
               </button>
 
               {/* Dropdown Menu */}
               {showWorkspaceMenu && (
                 <div
-                  className="absolute left-0 top-9 w-48 rounded-lg border border-[#303030] bg-[#262626] py-1 text-xs text-[#C7C7C7] shadow-xl z-50"
+                  className="absolute left-0 top-9 w-56 rounded-lg border border-[#303030] bg-[#262626] py-1 text-xs text-[#C7C7C7] shadow-xl z-50"
                   onClick={() => setShowWorkspaceMenu(false)}
                 >
-                  <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#949494] font-medium">
-                    Workspace
-                  </div>
-                  <div className="flex items-center justify-between px-3 py-1.5 text-[#F5F5F5] bg-[#333333]">
-                    <span>Default Workspace</span>
-                    <Circle className="h-2 w-2 fill-[#4CAF74] text-[#4CAF74]" />
-                  </div>
+                  {user ? (
+                    <>
+                      <div className="px-3 py-2 border-b border-[#303030]">
+                        <div className="font-semibold text-[#F5F5F5] truncate">{user.display_name}</div>
+                        <div className="text-[10px] text-[#949494] truncate">{user.email || "Authenticated User"}</div>
+                      </div>
+                      <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#949494] font-medium">
+                        Workspaces
+                      </div>
+                      {user.workspaces.map((ws) => (
+                        <div
+                          key={ws.workspace_id}
+                          className="flex items-center justify-between px-3 py-1.5 text-[#F5F5F5] hover:bg-[#333333] transition cursor-pointer"
+                        >
+                          <span className="truncate">{ws.workspace_name}</span>
+                          <span className="text-[10px] text-[#4CAF74] uppercase">{ws.role}</span>
+                        </div>
+                      ))}
+                      <div className="my-1 border-t border-[#303030]" />
+                      <button
+                        onClick={signOut}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-[#D96B6B] hover:bg-[#2D2D2D] transition cursor-pointer"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Sign Out</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="px-3 py-2 border-b border-[#303030]">
+                        <div className="font-medium text-[#949494]">Not Signed In</div>
+                        <div className="text-[10px] text-[#666666]">Sign in to access your workspaces & repos</div>
+                      </div>
+                      <button
+                        onClick={openAuthModal}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-[#4CAF74] font-medium hover:bg-[#2D2D2D] transition cursor-pointer"
+                      >
+                        <LogIn className="h-3.5 w-3.5" />
+                        <span>Sign In</span>
+                      </button>
+                    </>
+                  )}
                   <div className="my-1 border-t border-[#303030]" />
                   <Link
                     href="/integrations"

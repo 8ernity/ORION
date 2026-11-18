@@ -1,6 +1,7 @@
 import React from "react";
 import "./globals.css";
-import { Sidebar } from "../components/layout/sidebar";
+import { AuthProvider } from "../components/auth/AuthProvider";
+import { AuthGate } from "../components/auth/AuthGate";
 
 export const metadata = {
   title: "ORION — Autonomous AI Software Engineering Platform",
@@ -37,12 +38,9 @@ export default function RootLayout({
           padding: 0,
         }}
       >
-        <div className="flex h-screen w-screen overflow-hidden">
-          <Sidebar />
-          <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden bg-[#171717]">
-            {children}
-          </main>
-        </div>
+        <AuthProvider>
+          <AuthGate>{children}</AuthGate>
+        </AuthProvider>
       </body>
     </html>
   );

@@ -20,19 +20,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 
 
-async def _approval_response(approval: Approval, db: AsyncSession, reason: str = "Human approval required") -> ApprovalRequest:
-    action = (await db.execute(select(ToolAction).where(
-        ToolAction.run_id == approval.run_id, ToolAction.action_id == approval.action_id,
-        ToolAction.argument_hash == approval.argument_hash,
-    ))).scalar_one_or_none()
+async def _approval_response(
+    approval: Approval, db: AsyncSession, reason: str = "Human approval required"
+) -> ApprovalRequest:
+    action = (
+        await db.execute(
+            select(ToolAction).where(
+                ToolAction.run_id == approval.run_id,
+                ToolAction.action_id == approval.action_id,
+                ToolAction.argument_hash == approval.argument_hash,
+            )
+        )
+    ).scalar_one_or_none()
     proposal = action.proposal_json if action else {}
     return ApprovalRequest(
-        id=UUID(approval.id), run_id=UUID(approval.run_id), action_id=UUID(approval.action_id),
-        argument_hash=approval.argument_hash, proposed_tool=action.tool if action else "unavailable",
+        id=UUID(approval.id),
+        run_id=UUID(approval.run_id),
+        action_id=UUID(approval.action_id),
+        argument_hash=approval.argument_hash,
+        proposed_tool=action.tool if action else "unavailable",
         arguments=proposal.get("arguments", {}),
         risk_class=RiskClass(action.risk_class) if action else RiskClass.R2_EXTERNAL_REVERSIBLE,
-        required_role=approval.required_role, status=ApprovalStatus(approval.status), reason=reason,
-        expires_at=approval.expires_at, decided_by=approval.decided_by, decided_at=approval.decided_at,
+        required_role=approval.required_role,
+        status=ApprovalStatus(approval.status),
+        reason=reason,
+        expires_at=approval.expires_at,
+        decided_by=approval.decided_by,
+        decided_at=approval.decided_at,
     )
 
 
@@ -136,19 +150,28 @@ async def submit_approval_decision(
 
     if RunStatus(task.status).is_terminal or RunStatus(run.status).is_terminal:
         raise HTTPException(status_code=409, detail="The run is already terminal")
-    result = await db.execute(update(Approval).where(
-        Approval.id == approval.id, Approval.status == ApprovalStatus.PENDING.value,
-        Approval.expires_at > datetime.utcnow(),
-    ).values(status=decision_req.decision, decided_at=datetime.utcnow(), decided_by=current_user.id))
+    result = await db.execute(
+        update(Approval)
+        .where(
+            Approval.id == approval.id,
+            Approval.status == ApprovalStatus.PENDING.value,
+            Approval.expires_at > datetime.utcnow(),
+        )
+        .values(status=decision_req.decision, decided_at=datetime.utcnow(), decided_by=current_user.id)
+    )
     if not getattr(result, "rowcount", 0):
         raise HTTPException(status_code=409, detail="Approval was already decided or expired")
     if run.delivery_checkpoint_encrypted and run.status == RunStatus.AWAITING_APPROVAL.value:
         if decision_req.decision == "approved":
             run.status = task.status = RunStatus.QUEUED.value
-            db.add(OutboxEvent(
-                event_type="task.dispatched", aggregate_type="task", aggregate_id=task.id,
-                payload_json={"task_id": task.id, "run_id": run.id},
-            ))
+            db.add(
+                OutboxEvent(
+                    event_type="task.dispatched",
+                    aggregate_type="task",
+                    aggregate_id=task.id,
+                    payload_json={"task_id": task.id, "run_id": run.id},
+                )
+            )
         else:
             run.status = task.status = RunStatus.BLOCKED.value
             run.finished_at = datetime.utcnow()

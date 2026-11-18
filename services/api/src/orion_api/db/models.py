@@ -31,7 +31,10 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    github_user_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    supabase_user_id: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    github_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, index=True, nullable=True)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -172,6 +175,9 @@ class OAuthState(Base):
     state: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     code_verifier: Mapped[str] = mapped_column(String(255), nullable=False)
     redirect_uri: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    initiating_user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

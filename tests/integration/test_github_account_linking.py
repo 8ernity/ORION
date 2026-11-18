@@ -50,6 +50,44 @@ async def test_github_oauth_start_and_pkce(test_session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
+async def test_github_oauth_start_unconfigured_in_dev_fails(
+    test_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verifies that GET /api/v1/auth/github/start raises 503 in development if GITHUB_CLIENT_ID is unconfigured."""
+    from orion_api.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "github_client_id", None)
+    monkeypatch.setattr(settings, "github_oauth_client_id", "dummy-client-id")
+
+    app = create_app()
+
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        yield test_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.get("/api/v1/auth/github/start")
+        assert resp.status_code == 503
+        assert "GITHUB_NOT_CONFIGURED" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_unsupported_registration_endpoints_removed(client: AsyncClient) -> None:
+    """Global credentials cannot be rewritten through an unauthenticated HTTP route."""
+    assert (await client.get("/api/v1/auth/github/manifest-form")).status_code == 404
+    assert (await client.get("/api/v1/auth/github/manifest-callback?code=x")).status_code == 404
+    assert (
+        await client.post(
+            "/api/v1/auth/github/configure", json={"client_id": "unexpected", "client_secret": "unexpected"}
+        )
+    ).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_github_oauth_callback_validation(test_session: AsyncSession) -> None:
     """Verifies OAuth callback validates state cookie against query parameter."""
     app = create_app()

@@ -46,39 +46,74 @@ from sqlalchemy.ext.asyncio import AsyncSession
 async def seed(db: AsyncSession) -> tuple[Repository, Task, Run]:
     user = (await db.execute(select(User).where(User.github_user_id == 12345678))).scalar_one()
     ws = Workspace(id=str(uuid4()), name="Regression workspace")
-    inst = Installation(id=str(uuid4()), workspace_id=ws.id, github_installation_id=987987,
-                        active=True, permissions_json={"contents": "write", "pull_requests": "write"})
-    repo = Repository(id=str(uuid4()), workspace_id=ws.id, installation_id=inst.id,
-                      github_repo_id=987987, full_name="regression/repo", enabled=True,
-                      enable_repair=True, enable_draft_pr=True)
-    task = Task(id=str(uuid4()), workspace_id=ws.id, repo_id=repo.id, workflow_type="ISSUE_TO_PR",
-                source_kind="manual", semantic_key=str(uuid4()), objective="Fix regression", status="QUEUED")
+    inst = Installation(
+        id=str(uuid4()),
+        workspace_id=ws.id,
+        github_installation_id=987987,
+        active=True,
+        permissions_json={"contents": "write", "pull_requests": "write"},
+    )
+    repo = Repository(
+        id=str(uuid4()),
+        workspace_id=ws.id,
+        installation_id=inst.id,
+        github_repo_id=987987,
+        full_name="regression/repo",
+        enabled=True,
+        enable_repair=True,
+        enable_draft_pr=True,
+    )
+    task = Task(
+        id=str(uuid4()),
+        workspace_id=ws.id,
+        repo_id=repo.id,
+        workflow_type="ISSUE_TO_PR",
+        source_kind="manual",
+        semantic_key=str(uuid4()),
+        objective="Fix regression",
+        status="QUEUED",
+    )
     run = Run(id=str(uuid4()), task_id=task.id, base_commit_sha="a" * 40, status="QUEUED")
-    db.add_all([ws, inst, repo, task, run, WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="admin")])
+    db.add_all(
+        [ws, inst, repo, task, run, WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="admin")]
+    )
     await db.commit()
     return repo, task, run
 
 
-async def test_approval_resumes_exact_verified_delivery(auth_client: AsyncClient, test_session: AsyncSession, enable_github_writes: None) -> None:
+async def test_approval_resumes_exact_verified_delivery(
+    auth_client: AsyncClient, test_session: AsyncSession, enable_github_writes: None
+) -> None:
     repo, task, run = await seed(test_session)
     gateway = MockModelGateway()
     sandbox = AsyncMock()
     github = MockGitHubBroker()
     engine = OrchestrationEngine(gateway, ToolBroker(), sandbox, github)
     policy = RepoPolicySpec(enabled=True, require_approval_for_draft_pr=True)
-    state = GraphState(task_id=UUID(task.id), run_id=UUID(run.id), repo_id=UUID(repo.id),
-                       workflow_type=WorkflowType.ISSUE_TO_PR, status=RunStatus.REVIEWING,
-                       base_commit_sha=run.base_commit_sha, target_branch="orion/regression",
-                       plan=ExecutionPlan(objective="Reviewed change", base_commit_sha=run.base_commit_sha),
-                       executed_checks=[CheckEvidence(name="unit", status=CheckStatus.PASSED, exit_code=0)])
-    await engine._deliver(state, policy, test_session, repo.full_name, {"fix.py": "x = 1\n"}, [], "verified diff")
+    state = GraphState(
+        task_id=UUID(task.id),
+        run_id=UUID(run.id),
+        repo_id=UUID(repo.id),
+        workflow_type=WorkflowType.ISSUE_TO_PR,
+        status=RunStatus.REVIEWING,
+        base_commit_sha=run.base_commit_sha,
+        target_branch="orion/regression",
+        plan=ExecutionPlan(objective="Reviewed change", base_commit_sha=run.base_commit_sha),
+        executed_checks=[CheckEvidence(name="unit", status=CheckStatus.PASSED, exit_code=0)],
+    )
+    await engine._deliver(
+        state, policy, test_session, repo.full_name, {"fix.py": "x = 1\n"}, [], "verified diff"
+    )
     assert state.status == RunStatus.AWAITING_APPROVAL
     assert not github.pull_requests
     approvals = (await auth_client.get("/api/v1/approvals")).json()
     assert len(approvals) == 1
     assert approvals[0]["proposed_tool"] == "pr.create_draft"
     assert "fix.py" in approvals[0]["arguments"]["files"]
-    response = await auth_client.post(f"/api/v1/approvals/{approvals[0]['id']}/decision", json={"decision": "approved", "argument_hash": approvals[0]["argument_hash"]})
+    response = await auth_client.post(
+        f"/api/v1/approvals/{approvals[0]['id']}/decision",
+        json={"decision": "approved", "argument_hash": approvals[0]["argument_hash"]},
+    )
     assert response.status_code == 200
     events = (await test_session.execute(select(OutboxEvent))).scalars().all()
     assert len(events) == 1 and events[0].payload_json["run_id"] == run.id
@@ -87,27 +122,47 @@ async def test_approval_resumes_exact_verified_delivery(auth_client: AsyncClient
     assert result.status == RunStatus.SUCCEEDED
     assert len(github.pull_requests[repo.full_name]) == 1
     sandbox.create.assert_not_called()
-    replay = await auth_client.post(f"/api/v1/approvals/{approvals[0]['id']}/decision", json={"decision": "approved"})
+    replay = await auth_client.post(
+        f"/api/v1/approvals/{approvals[0]['id']}/decision", json={"decision": "approved"}
+    )
     assert replay.status_code == 409
 
 
 def test_expired_approval_and_mutated_arguments_are_denied() -> None:
-    proposal = ActionProposal(run_id=uuid4(), target_repo_id=uuid4(), tool="pr.create_draft", arguments={"branch": "orion/fix"})
+    proposal = ActionProposal(
+        run_id=uuid4(), target_repo_id=uuid4(), tool="pr.create_draft", arguments={"branch": "orion/fix"}
+    )
     policy = RepoPolicySpec(enabled=True, require_approval_for_draft_pr=True)
-    approval = ApprovalRequest(run_id=proposal.run_id, action_id=proposal.action_id,
-        argument_hash=proposal.argument_hash or "", proposed_tool=proposal.tool, arguments=proposal.arguments,
-        risk_class=RiskClass.R2_EXTERNAL_REVERSIBLE, required_role="maintainer", status=ApprovalStatus.APPROVED,
-        reason="reviewed", expires_at=datetime.utcnow() - timedelta(seconds=1))
+    approval = ApprovalRequest(
+        run_id=proposal.run_id,
+        action_id=proposal.action_id,
+        argument_hash=proposal.argument_hash or "",
+        proposed_tool=proposal.tool,
+        arguments=proposal.arguments,
+        risk_class=RiskClass.R2_EXTERNAL_REVERSIBLE,
+        required_role="maintainer",
+        status=ApprovalStatus.APPROVED,
+        reason="reviewed",
+        expires_at=datetime.utcnow() - timedelta(seconds=1),
+    )
     assert PolicyEvaluator().evaluate(proposal, policy, approval).status == ToolActionStatus.DENIED
     proposal.arguments["branch"] = "orion/other"
     assert PolicyEvaluator().evaluate(proposal, policy).status == ToolActionStatus.DENIED
 
 
 async def test_expired_lease_cannot_be_revived(test_session: AsyncSession) -> None:
-    lease = RunLease(task_id=str(uuid4()), run_id=str(uuid4()), attempt=1, owner="expired", expires_at=datetime.utcnow() - timedelta(seconds=1))
+    lease = RunLease(
+        task_id=str(uuid4()),
+        run_id=str(uuid4()),
+        attempt=1,
+        owner="expired",
+        expires_at=datetime.utcnow() - timedelta(seconds=1),
+    )
     test_session.add(lease)
     await test_session.commit()
-    assert not await heartbeat_run_lease(test_session, task_id=lease.task_id, run_id=lease.run_id, attempt=1, owner="expired")
+    assert not await heartbeat_run_lease(
+        test_session, task_id=lease.task_id, run_id=lease.run_id, attempt=1, owner="expired"
+    )
 
 
 async def test_session_uses_adapter_id_and_pinned_image(tmp_path: Path) -> None:
@@ -124,7 +179,9 @@ async def test_session_uses_adapter_id_and_pinned_image(tmp_path: Path) -> None:
 async def test_offline_read_only_mode_does_not_execute() -> None:
     service = AsyncMock()
     service.ensure_session_sandbox.return_value = "sandbox"
-    runtime = AgentExecutionRuntime(service, registry=ProviderRegistry(include_environment_defaults=False), allow_env_fallback=False)
+    runtime = AgentExecutionRuntime(
+        service, registry=ProviderRegistry(include_environment_defaults=False), allow_env_fallback=False
+    )
     result = await runtime.run_turn("session", "run tests", mode="read_only")
     service.exec_command.assert_not_called()
     assert "NOT_RUN" in result.content
@@ -139,10 +196,20 @@ async def test_all_real_comment_writes_respect_kill_switch(monkeypatch: pytest.M
         await broker.post_pr_review("org/repo", 1, "a" * 40, [], "review")
 
 
-async def test_manual_task_is_transactionally_enqueued(auth_client: AsyncClient, test_session: AsyncSession) -> None:
+async def test_manual_task_is_transactionally_enqueued(
+    auth_client: AsyncClient, test_session: AsyncSession
+) -> None:
     repo, _, _ = await seed(test_session)
-    response = await auth_client.post("/api/v1/tasks", json={"repo_id": repo.id, "workflow_type": "ISSUE_TO_PR",
-        "objective": "Fix issue", "source": {"kind": "manual"}, "requested_base_sha": "a" * 40})
+    response = await auth_client.post(
+        "/api/v1/tasks",
+        json={
+            "repo_id": repo.id,
+            "workflow_type": "ISSUE_TO_PR",
+            "objective": "Fix issue",
+            "source": {"kind": "manual"},
+            "requested_base_sha": "a" * 40,
+        },
+    )
     assert response.status_code == 202
     event = (await test_session.execute(select(OutboxEvent))).scalar_one()
     assert event.status == "PENDING"
