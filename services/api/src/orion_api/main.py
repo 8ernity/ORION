@@ -22,6 +22,7 @@ from orion_api.routes.health import router as health_router
 from orion_api.routes.models import router as models_router
 from orion_api.routes.policies import router as policies_router
 from orion_api.routes.repos import router as repos_router
+from orion_api.routes.security import router as security_router
 from orion_api.routes.sessions import router as sessions_router
 from orion_api.routes.tasks import router as tasks_router
 from orion_api.routes.webhooks import router as webhooks_router
@@ -56,6 +57,12 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return await call_next(request)
 
+        # Requests carrying explicit Bearer token authentication bypass CSRF checks
+        # because Authorization headers cannot be automatically attached cross-site by browsers
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            return await call_next(request)
+
         # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login, and auth handshake
         path = request.url.path
         if path.startswith("/webhooks/") or path in (
@@ -67,8 +74,6 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             "/api/v1/auth/supabase/sync",
             "/auth/supabase/configure",
             "/api/v1/auth/supabase/configure",
-            "/auth/logout",
-            "/api/v1/auth/logout",
         ):
             return await call_next(request)
 
@@ -145,6 +150,7 @@ def create_app() -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(approvals_router)
     app.include_router(policies_router)
+    app.include_router(security_router)
     app.include_router(sessions_router)
     app.include_router(workspaces_router)
     app.include_router(models_router)

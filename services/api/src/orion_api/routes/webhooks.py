@@ -316,6 +316,21 @@ async def github_webhook_endpoint(
             head_sha = candidate_sha
             objective = f"Review pull request #{pr.get('number')} at commit {head_sha[:7]}"
 
+    elif x_github_event == "push":
+        after_sha = str(payload.get("after") or "").lower()
+        if _is_valid_sha(after_sha):
+            workflow_type = WorkflowType.SECURITY_REMEDIATION
+            source_id = after_sha[:7]
+            head_sha = after_sha
+            objective = f"Security vulnerability monitoring scan on push {head_sha[:7]}"
+
+    elif x_github_event in ("dependabot_alert", "code_scanning_alert", "secret_scanning_alert"):
+        workflow_type = WorkflowType.SECURITY_REMEDIATION
+        alert_info = payload.get("alert", {})
+        source_id = str(alert_info.get("number", "alert"))
+        head_sha = "0" * 40
+        objective = f"Synchronize GitHub {x_github_event} #{source_id}"
+
     # If event does not map to an enabled workflow, acknowledge safely
     if not workflow_type or not github_repo_id:
         return WebhookIntakeResult(
@@ -425,12 +440,43 @@ async def github_webhook_endpoint(
             delivery_id=x_github_delivery,
             duplicate=False,
         )
+    if workflow_type == WorkflowType.SECURITY_REMEDIATION:
+        if not repo.enable_monitoring:
+            return WebhookIntakeResult(
+                accepted=True,
+                status_code=202,
+                reason=f"Security monitoring consent is disabled on repository {repo_full_name}",
+                delivery_id=x_github_delivery,
+                duplicate=False,
+            )
+        try:
+            from orion_api.services.security_service import get_security_service
+
+            sec_service = get_security_service()
+            scan = await sec_service.execute_scan(
+                repo.id,
+                db,
+                scan_type="push" if x_github_event == "push" else "event",
+                custom_commit_sha=head_sha if head_sha != "0" * 40 else None,
+            )
+            return WebhookIntakeResult(
+                accepted=True,
+                status_code=200,
+                reason=(
+                    f"Continuous security scan completed for {repo_full_name}: "
+                    f"{scan.findings_count} findings ({scan.critical_count} critical, {scan.high_count} high)"
+                ),
+                delivery_id=x_github_delivery,
+                duplicate=False,
+            )
+        except Exception as exc:
+            logger.warning("Automated webhook security scan failed on %s: %s", repo_full_name, exc)
+
     if (
         workflow_type
         in (
             WorkflowType.ISSUE_TO_PR,
             WorkflowType.DEPENDENCY_UPDATE,
-            WorkflowType.SECURITY_REMEDIATION,
         )
         and not repo.enable_repair
     ):

@@ -7,15 +7,20 @@ import {
   CIRun,
   CurrentUser,
   ExecCommandResult,
+  FindingResponse,
   GitHubConnection,
   GitHubHealth,
   GitHubInstallation,
   HealthResponse,
   InstallationSetup,
   MessageRecord,
+  RemediationProposalResponse,
   RepoPolicySpec,
+  RepoSecurityOverview,
   RepositoryAutomation,
   RepositorySummary,
+  ScanResponse,
+  SecurityOverview,
   SessionSummary,
   TaskDetail,
   TaskSummary,
@@ -24,7 +29,7 @@ import {
 
 import { getSupabaseAccessToken } from "./supabase";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
 import { AUTH_ME_PATH, AUTH_LOGOUT_PATH, GITHUB_HEALTH_PATH, GITHUB_SETUP_START_PATH, GITHUB_SETUP_IMPORT_PATH, GitHubSetupRequest, GitHubSetupResponse, GitHubImportRequest, GitHubImportResponse } from "../types/api-generated";
 
 class ApiError extends Error {
@@ -39,7 +44,7 @@ export class OrionApiClient {
   }
 
   async startGitHubAppSetup(body: GitHubSetupRequest): Promise<GitHubSetupResponse> {
-    const response = await this.fetchAuth(`${this.baseUrl}${GITHUB_SETUP_START_PATH}`, {
+    const response = await this.fetchAuth(this.resolveUrl(GITHUB_SETUP_START_PATH), {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -47,14 +52,14 @@ export class OrionApiClient {
   }
 
   async importGitHubApp(body: GitHubImportRequest): Promise<GitHubImportResponse> {
-    const response = await this.fetchAuth(`${this.baseUrl}${GITHUB_SETUP_IMPORT_PATH}`, {
+    const response = await this.fetchAuth(this.resolveUrl(GITHUB_SETUP_IMPORT_PATH), {
       method: "POST", body: JSON.stringify(body),
     });
     return response.json();
   }
 
   async getHealth(): Promise<HealthResponse> {
-    const res = await this.fetchAuth(`${this.baseUrl}/health/live`);
+    const res = await this.fetchAuth(this.resolveUrl("/health/live"));
     if (!res.ok) {
       throw new Error(`Health check failed with status ${res.status}`);
     }
@@ -62,11 +67,8 @@ export class OrionApiClient {
   }
 
   async listTasks(repoId?: string, status?: string): Promise<TaskSummary[]> {
-    const url = new URL(`${this.baseUrl}/api/v1/tasks`);
-    if (repoId) url.searchParams.append("repo_id", repoId);
-    if (status) url.searchParams.append("status", status);
-
-    const res = await this.fetchAuth(url.toString());
+    const url = this.resolveUrl("/api/v1/tasks", { repo_id: repoId, status });
+    const res = await this.fetchAuth(url);
     if (!res.ok) {
       throw new Error(`Failed to list tasks: ${res.statusText}`);
     }
@@ -74,7 +76,7 @@ export class OrionApiClient {
   }
 
   async getTask(taskId: string): Promise<TaskDetail> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/tasks/${taskId}`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/tasks/${taskId}`));
     if (!res.ok) {
       throw new Error(`Failed to get task ${taskId}: ${res.statusText}`);
     }
@@ -82,7 +84,7 @@ export class OrionApiClient {
   }
 
   async cancelTask(taskId: string): Promise<{ status: string; task_id: string }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/tasks/${taskId}/cancel`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/tasks/${taskId}/cancel`), {
       method: "POST",
     });
     if (!res.ok) {
@@ -92,7 +94,7 @@ export class OrionApiClient {
   }
 
   async listApprovals(): Promise<ApprovalRequest[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/approvals`);
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/approvals"));
     if (!res.ok) {
       throw new Error(`Failed to list approvals: ${res.statusText}`);
     }
@@ -104,7 +106,7 @@ export class OrionApiClient {
     decision: "approved" | "rejected",
     reason?: string
   ): Promise<ApprovalRequest> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/approvals/${approvalId}/decision`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/approvals/${approvalId}/decision`), {
       method: "POST",
       body: JSON.stringify({ decision, reason }),
     });
@@ -115,10 +117,10 @@ export class OrionApiClient {
   }
 
   async listRepos(workspaceId?: string): Promise<RepositorySummary[]> {
-    const url = workspaceId && workspaceId !== "default-workspace"
-      ? `${this.baseUrl}/api/v1/workspaces/${workspaceId}/repos`
-      : `${this.baseUrl}/api/v1/repos`;
-    const res = await this.fetchAuth(url);
+    const path = workspaceId && workspaceId !== "default-workspace"
+      ? `/api/v1/workspaces/${workspaceId}/repos`
+      : `/api/v1/repos`;
+    const res = await this.fetchAuth(this.resolveUrl(path));
     if (!res.ok) {
       throw new Error(`Failed to list repositories: ${res.statusText}`);
     }
@@ -126,7 +128,7 @@ export class OrionApiClient {
   }
 
   async enableRepo(repoId: string): Promise<RepositorySummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/enable`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/enable`), {
       method: "POST",
     });
     if (!res.ok) {
@@ -136,7 +138,7 @@ export class OrionApiClient {
   }
 
   async disableRepo(repoId: string): Promise<RepositorySummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/disable`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/disable`), {
       method: "POST",
     });
     if (!res.ok) {
@@ -146,7 +148,7 @@ export class OrionApiClient {
   }
 
   async getRepoPolicy(repoId: string): Promise<RepoPolicySpec> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/policy`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/policy`));
     if (!res.ok) {
       throw new Error(`Failed to get policy: ${res.statusText}`);
     }
@@ -154,7 +156,7 @@ export class OrionApiClient {
   }
 
   async updateRepoPolicy(repoId: string, policy: RepoPolicySpec): Promise<RepoPolicySpec> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/policy`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/policy`), {
       method: "PUT",
       body: JSON.stringify(policy),
     });
@@ -165,7 +167,23 @@ export class OrionApiClient {
   }
 
   getTaskEventsUrl(taskId: string): string {
-    return `${this.baseUrl}/api/v1/tasks/${taskId}/events?follow=true`;
+    return this.resolveUrl(`/api/v1/tasks/${taskId}/events`, { follow: "true" });
+  }
+
+  private resolveUrl(path: string, params?: Record<string, string | undefined>): string {
+    const base = this.baseUrl || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000");
+    const full = path.startsWith("http://") || path.startsWith("https://")
+      ? path
+      : `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+    const url = new URL(full, typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000");
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null && v !== "") {
+          url.searchParams.append(k, v);
+        }
+      }
+    }
+    return url.toString();
   }
 
   // --- Interactive Sessions & Workspace APIs ---
@@ -185,21 +203,53 @@ export class OrionApiClient {
 
     const method = (init?.method || "GET").toUpperCase();
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+      let csrfToken: string | null = null;
       if (typeof document !== "undefined") {
         const match = document.cookie.match(/(?:^|;\s*)orion_csrf=([^;]+)/);
         if (match) {
-          headers["X-CSRF-Token"] = decodeURIComponent(match[1]);
+          csrfToken = decodeURIComponent(match[1]);
         }
+      }
+      if (!csrfToken && typeof localStorage !== "undefined") {
+        csrfToken = localStorage.getItem("orion_csrf_token");
+      }
+      if (csrfToken) {
+        headers["X-CSRF-Token"] = csrfToken;
       }
     }
 
     const opts: RequestInit = {
       ...init,
       credentials: "include",
-      signal: init?.signal ?? AbortSignal.timeout(20000),
+      signal: init?.signal ?? AbortSignal.timeout(90000),
       headers,
     };
-    const response = await fetch(url, { ...opts, cache: "no-store" });
+    let response: Response;
+    try {
+      response = await fetch(url, { ...opts, cache: "no-store" });
+    } catch (err: unknown) {
+      if (err instanceof Error) {
+        const isTimeout =
+          err.name === "TimeoutError" ||
+          err.name === "AbortError" ||
+          opts.signal?.aborted ||
+          (err as { cause?: Error })?.cause?.name === "TimeoutError" ||
+          (err as { cause?: Error })?.cause?.name === "AbortError";
+
+        if (isTimeout) {
+          throw new Error(
+            "Request timed out waiting for AI model response. Please check model provider latency or select another model in the dropdown."
+          );
+        }
+
+        if (err.name === "TypeError" || err.message.toLowerCase().includes("fetch")) {
+          throw new Error(
+            `Cannot connect to ORION API server. Please verify the backend service is running on ${this.baseUrl} (run start.bat or uv run uvicorn orion_api.main:app).`
+          );
+        }
+      }
+      throw err;
+    }
     if (!response.ok) {
       const body = await response.clone().json().catch(() => null);
       throw new ApiError(typeof body?.detail === "string" ? body.detail : `API request failed (HTTP ${response.status})`, response.status);
@@ -208,11 +258,8 @@ export class OrionApiClient {
   }
 
   async listSessions(repoId?: string, search?: string): Promise<SessionSummary[]> {
-    const url = new URL(`${this.baseUrl}/api/v1/sessions`);
-    if (repoId) url.searchParams.append("repo_id", repoId);
-    if (search) url.searchParams.append("search", search);
-
-    const res = await this.fetchAuth(url.toString());
+    const url = this.resolveUrl("/api/v1/sessions", { repo_id: repoId, search });
+    const res = await this.fetchAuth(url);
     if (!res.ok) throw new Error(`Failed to list sessions: ${res.statusText}`);
     return res.json();
   }
@@ -225,7 +272,7 @@ export class OrionApiClient {
     permission_profile?: string;
     initial_prompt?: string;
   }): Promise<SessionSummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/sessions`, {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/sessions"), {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -234,13 +281,13 @@ export class OrionApiClient {
   }
 
   async getSession(sessionId: string): Promise<SessionSummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/sessions/${sessionId}`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}`));
     if (!res.ok) throw new Error(`Failed to get session: ${res.statusText}`);
     return res.json();
   }
 
   async updateSession(sessionId: string, data: { title?: string; mode?: string }): Promise<SessionSummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/sessions/${sessionId}`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}`), {
       method: "PATCH",
       body: JSON.stringify(data),
     });
@@ -249,20 +296,20 @@ export class OrionApiClient {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/sessions/${sessionId}`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}`), {
       method: "DELETE",
     });
     if (!res.ok && res.status !== 204) throw new Error(`Failed to delete session: ${res.statusText}`);
   }
 
   async listMessages(sessionId: string): Promise<MessageRecord[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/sessions/${sessionId}/messages`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}/messages`));
     if (!res.ok) throw new Error(`Failed to get messages: ${res.statusText}`);
     return res.json();
   }
 
   async postMessage(sessionId: string, content: string, role: string = "user"): Promise<MessageRecord> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/sessions/${sessionId}/messages`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}/messages`), {
       method: "POST",
       body: JSON.stringify({ content, role }),
     });
@@ -271,21 +318,20 @@ export class OrionApiClient {
   }
 
   async getWorkspaceFiles(workspaceId: string): Promise<WorkspaceFileNode[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/files`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files`));
     if (!res.ok) throw new Error(`Failed to get files: ${res.statusText}`);
     return res.json();
   }
 
   async readWorkspaceFile(workspaceId: string, path: string): Promise<{ path: string; content: string; size: number }> {
-    const url = new URL(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/files/content`);
-    url.searchParams.append("path", path);
-    const res = await this.fetchAuth(url.toString());
+    const url = this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/content`, { path });
+    const res = await this.fetchAuth(url);
     if (!res.ok) throw new Error(`Failed to read file: ${res.statusText}`);
     return res.json();
   }
 
   async saveWorkspaceFile(workspaceId: string, path: string, content: string): Promise<{ path: string; success: boolean }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/files/content`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/content`), {
       method: "PUT",
       body: JSON.stringify({ path, content }),
     });
@@ -294,13 +340,13 @@ export class OrionApiClient {
   }
 
   async getWorkspaceDiff(workspaceId: string): Promise<{ diff: string }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/git/diff`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/git/diff`));
     if (!res.ok) throw new Error(`Failed to get diff: ${res.statusText}`);
     return res.json();
   }
 
   async execWorkspaceTerminal(workspaceId: string, command: string, timeoutSeconds: number = 60): Promise<ExecCommandResult> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/workspaces/${workspaceId}/terminal/exec`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/exec`), {
       method: "POST",
       body: JSON.stringify({ command, timeout_seconds: timeoutSeconds }),
     });
@@ -311,7 +357,7 @@ export class OrionApiClient {
   // --- Model Provider Management ---
 
   async listProviders(): Promise<import("../types/contracts").ProviderInfo[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/models`);
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/models"));
     if (!res.ok) throw new Error(`Failed to list providers: ${res.statusText}`);
     return res.json();
   }
@@ -322,7 +368,7 @@ export class OrionApiClient {
     apiKey?: string,
     accountId?: string
   ): Promise<{ provider: string; success: boolean; message: string }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/models/test`, {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/models/test"), {
       method: "POST",
       body: JSON.stringify({ provider, model, api_key: apiKey, account_id: accountId }),
     });
@@ -336,7 +382,7 @@ export class OrionApiClient {
     baseUrl?: string,
     accountId?: string
   ): Promise<{ provider: string; status: string }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/models/configure`, {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/models/configure"), {
       method: "POST",
       body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl, account_id: accountId }),
     });
@@ -346,7 +392,7 @@ export class OrionApiClient {
 
   async getGithubHealth(): Promise<GitHubHealth> {
     try {
-      const res = await this.fetchAuth(`${this.baseUrl}${GITHUB_HEALTH_PATH}`);
+      const res = await this.fetchAuth(this.resolveUrl(GITHUB_HEALTH_PATH));
       const health: GitHubHealth = await res.json();
       if (health.contract_version !== "github-v1") {
         throw new Error("The running API is out of date. Restart the API and web services from this ORION checkout with start.bat.");
@@ -361,21 +407,20 @@ export class OrionApiClient {
   }
 
   async startGitHubOAuth(redirectUri?: string): Promise<{ authorization_url: string; state: string }> {
-    const url = new URL(`${this.baseUrl}/api/v1/auth/github/start`);
-    if (redirectUri) url.searchParams.append("redirect_uri", redirectUri);
-    const res = await this.fetchAuth(url.toString());
+    const url = this.resolveUrl("/api/v1/auth/github/start", { redirect_uri: redirectUri });
+    const res = await this.fetchAuth(url);
     if (!res.ok) throw new Error(`Failed to initiate GitHub OAuth: ${res.statusText}`);
     return res.json();
   }
 
   async listGitHubConnections(): Promise<GitHubConnection[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/connections`);
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/github/connections"));
     if (!res.ok) throw new Error(`Failed to list GitHub connections: ${res.statusText}`);
     return res.json();
   }
 
   async disconnectGitHubConnection(connectionId: string): Promise<{ status: string }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/connections/${connectionId}/disconnect`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/github/connections/${connectionId}/disconnect`), {
       method: "POST",
     });
     if (!res.ok) throw new Error(`Failed to disconnect GitHub account: ${res.statusText}`);
@@ -383,26 +428,26 @@ export class OrionApiClient {
   }
 
   async listGitHubInstallations(): Promise<GitHubInstallation[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/installations`);
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/github/installations"));
     if (!res.ok) throw new Error(`Failed to list GitHub installations: ${res.statusText}`);
     return res.json();
   }
 
   async getCurrentUser(): Promise<CurrentUser> {
-    const res = await this.fetchAuth(`${this.baseUrl}${AUTH_ME_PATH}`);
+    const res = await this.fetchAuth(this.resolveUrl(AUTH_ME_PATH));
     if (!res.ok) throw new Error(`Failed to load current user: ${res.statusText}`);
     return res.json();
   }
 
   async logout(): Promise<void> {
-    const res = await this.fetchAuth(`${this.baseUrl}${AUTH_LOGOUT_PATH}`, {
+    const res = await this.fetchAuth(this.resolveUrl(AUTH_LOGOUT_PATH), {
       method: "POST",
     });
     if (!res.ok) throw new Error(`Logout failed: ${res.statusText}`);
   }
 
   async getSupabaseConfig(): Promise<import("../types/contracts").SupabaseConfig> {
-    const res = await this.fetchAuth(`${this.baseUrl}/auth/supabase/config`);
+    const res = await this.fetchAuth(this.resolveUrl("/auth/supabase/config"));
     if (!res.ok) throw new Error(`Failed to get Supabase config: ${res.statusText}`);
     return res.json();
   }
@@ -410,7 +455,7 @@ export class OrionApiClient {
   async configureSupabase(
     payload: import("../types/contracts").ConfigureSupabasePayload
   ): Promise<{ status: string; supabase_url: string }> {
-    const res = await this.fetchAuth(`${this.baseUrl}/auth/supabase/configure`, {
+    const res = await this.fetchAuth(this.resolveUrl("/auth/supabase/configure"), {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -419,7 +464,7 @@ export class OrionApiClient {
   }
 
   async syncSupabaseSession(accessToken: string): Promise<CurrentUser> {
-    const res = await this.fetchAuth(`${this.baseUrl}/auth/supabase/sync`, {
+    const res = await this.fetchAuth(this.resolveUrl("/auth/supabase/sync"), {
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -428,6 +473,9 @@ export class OrionApiClient {
     });
     if (!res.ok) throw new Error(`Failed to sync Supabase session: ${res.statusText}`);
     const data = await res.json();
+    if (data.csrf_token && typeof localStorage !== "undefined") {
+      localStorage.setItem("orion_csrf_token", data.csrf_token);
+    }
     return data.user;
   }
 
@@ -435,7 +483,7 @@ export class OrionApiClient {
     workspaceId: string,
     expectedAccountLogin?: string
   ): Promise<InstallationSetup> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/installations/start`, {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/github/installations/start"), {
       method: "POST",
       body: JSON.stringify({
         workspace_id: workspaceId,
@@ -447,13 +495,13 @@ export class OrionApiClient {
   }
 
   async listInstallationRepositories(installationId: string): Promise<RepositoryAutomation[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/installations/${installationId}/repositories`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/github/installations/${installationId}/repositories`));
     if (!res.ok) throw new Error(`Failed to list installation repositories: ${res.statusText}`);
     return res.json();
   }
 
   async syncInstallationRepositories(installationId: string): Promise<RepositoryAutomation[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/github/installations/${installationId}/sync`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/github/installations/${installationId}/sync`), {
       method: "POST",
     });
     if (!res.ok) throw new Error(`Failed to sync installation repositories: ${res.statusText}`);
@@ -461,7 +509,7 @@ export class OrionApiClient {
   }
 
   async listAutomationRepositories(): Promise<RepositoryAutomation[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/automation/repositories`);
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/automation/repositories"));
     if (!res.ok) throw new Error(`Failed to list automation repositories: ${res.statusText}`);
     return res.json();
   }
@@ -483,7 +531,7 @@ export class OrionApiClient {
       allowed_branches?: string[];
     } = {}
   ): Promise<RepositoryAutomation> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/enroll`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/enroll`), {
       method: "POST",
       body: JSON.stringify({ workspace_id: workspaceId, ...options }),
     });
@@ -510,7 +558,7 @@ export class OrionApiClient {
       >
     >
   ): Promise<RepositoryAutomation> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/automation`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/automation`), {
       method: "PATCH",
       body: JSON.stringify(updates),
     });
@@ -519,7 +567,7 @@ export class OrionApiClient {
   }
 
   async emergencyDisableRepo(repoId: string): Promise<RepositorySummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/disable`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/disable`), {
       method: "POST",
     });
     if (!res.ok) throw new Error(`Failed to disable repository: ${res.statusText}`);
@@ -527,17 +575,98 @@ export class OrionApiClient {
   }
 
   async listRepoCIRuns(repoId: string): Promise<CIRun[]> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/ci-runs`);
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/ci-runs`));
     if (!res.ok) throw new Error(`Failed to list CI runs: ${res.statusText}`);
     return res.json();
   }
 
   async triggerCIRunRepair(repoId: string, runId: string, headSha?: string): Promise<TaskSummary> {
-    const res = await this.fetchAuth(`${this.baseUrl}/api/v1/repos/${repoId}/ci-runs/${runId}/repair`, {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/ci-runs/${runId}/repair`), {
       method: "POST",
       body: JSON.stringify({ head_sha: headSha }),
     });
     if (!res.ok) throw new Error(`Failed to trigger CI repair: ${res.statusText}`);
+    return res.json();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Continuous Vulnerability Intelligence & Security Scans
+  // ---------------------------------------------------------------------------
+
+  async getSecurityOverview(): Promise<SecurityOverview> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/security/overview"));
+    if (!res.ok) throw new Error(`Failed to fetch security overview: ${res.statusText}`);
+    return res.json();
+  }
+
+  async getRepoSecurityOverview(repoId: string): Promise<RepoSecurityOverview> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/overview`));
+    if (!res.ok) throw new Error(`Failed to fetch repository security overview: ${res.statusText}`);
+    return res.json();
+  }
+
+  async listRepoFindings(
+    repoId: string,
+    filters?: { severity?: string; category?: string; status?: string; search?: string }
+  ): Promise<FindingResponse[]> {
+    const url = this.resolveUrl(`/api/v1/repos/${repoId}/security/findings`, filters);
+    const res = await this.fetchAuth(url);
+    if (!res.ok) throw new Error(`Failed to list findings: ${res.statusText}`);
+    return res.json();
+  }
+
+  async getFindingDetail(repoId: string, findingId: string): Promise<FindingResponse> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/findings/${findingId}`));
+    if (!res.ok) throw new Error(`Failed to get finding details: ${res.statusText}`);
+    return res.json();
+  }
+
+  async triggerRepoScan(repoId: string): Promise<ScanResponse> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/scan`), {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error(`Failed to trigger security scan: ${res.statusText}`);
+    return res.json();
+  }
+
+  async configureMonitoring(
+    repoId: string,
+    config: { enabled: boolean; scan_frequency?: string; monitored_branches?: string[]; active_scanners?: string[] }
+  ): Promise<Record<string, unknown>> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/enroll`), {
+      method: "POST",
+      body: JSON.stringify(config),
+    });
+    if (!res.ok) throw new Error(`Failed to configure continuous monitoring: ${res.statusText}`);
+    return res.json();
+  }
+
+  async updateFindingStatus(repoId: string, findingId: string, status: string): Promise<Record<string, unknown>> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/repos/${repoId}/security/findings/${findingId}/status`),
+      {
+        method: "POST",
+        body: JSON.stringify({ status }),
+      }
+    );
+    if (!res.ok) throw new Error(`Failed to update finding status: ${res.statusText}`);
+    return res.json();
+  }
+
+  async remediateFinding(repoId: string, findingId: string): Promise<RemediationProposalResponse> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/repos/${repoId}/security/findings/${findingId}/remediate`),
+      {
+        method: "POST",
+      }
+    );
+    if (!res.ok) throw new Error(`Failed to generate remediation proposal: ${res.statusText}`);
+    return res.json();
+  }
+
+  async listRepoScans(repoId: string): Promise<ScanResponse[]> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/scans`));
+    if (!res.ok) throw new Error(`Failed to list scans: ${res.statusText}`);
     return res.json();
   }
 }

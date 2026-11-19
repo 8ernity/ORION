@@ -291,3 +291,100 @@ export interface RepositorySummary {
   default_branch?: string;
   enabled: boolean;
 }
+
+export interface FindingResponse {
+  id: string;
+  repo_id: string;
+  workspace_id: string;
+  scan_id?: string | null;
+  commit_sha: string;
+  branch: string;
+  category: string;
+  scanner: string;
+  fingerprint: string;
+  cwe?: string | null;
+  cve?: string | null;
+  title: string;
+  description: string;
+  severity: string;
+  confidence: string;
+  file_path: string;
+  line_start?: number | null;
+  line_end?: number | null;
+  sanitized_evidence: string;
+  remediation_guidance: string;
+  ai_explanation?: string | null;
+  ai_proposed_patch?: string | null;
+  status: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  github_alert_id?: string | null;
+  github_alert_url?: string | null;
+}
+
+export interface ScanResponse {
+  id: string;
+  repo_id: string;
+  commit_sha: string;
+  branch: string;
+  scan_type: string;
+  status: string;
+  scanners_executed?: string[] | null;
+  findings_count: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  duration_seconds: number;
+  error_message?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export interface SecurityOverview {
+  total_open_findings: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  recent_scans: Array<{
+    id: string;
+    repo_id: string;
+    commit_sha: string;
+    branch: string;
+    scan_type: string;
+    status: string;
+    findings_count: number;
+    critical_count: number;
+    high_count: number;
+    duration_seconds: number;
+    created_at: string;
+  }>;
+}
+
+export interface RepoSecurityOverview {
+  repo_id: string;
+  repo_full_name: string;
+  monitoring_enabled: boolean;
+  last_scanned_sha?: string | null;
+  last_scanned_at?: string | null;
+  scan_status: string;
+  findings_count: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+}
+
+export interface RemediationProposalResponse {
+  finding_id: string;
+  title: string;
+  severity: string;
+  affected_file: string;
+  root_cause_explanation: string;
+  candidate_patch: string;
+  approval_required: boolean;
+  approval_id?: string | null;
+  verification_passed: boolean;
+}
+

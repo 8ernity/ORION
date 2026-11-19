@@ -680,3 +680,70 @@ async def test_evidence_artifact_content_is_retrievable_and_verified(
     tampered = await auth_client.get(f"/api/v1/tasks/{task.id}/artifacts/{artifact.id}")
     assert tampered.status_code == 409
     assert "ARTIFACT_INTEGRITY_FAILURE" in tampered.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_list_repo_ci_runs_preserves_iso_timestamp(
+    auth_client: AsyncClient,
+    test_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies that CI runs monitoring parses and returns exact ISO timestamps from GitHub."""
+    user = await _current_user(test_session)
+    workspace = await _first_workspace(test_session, user)
+    inst = await _seed_installation(test_session, workspace.id)
+    repo = await _seed_repo(test_session, workspace_id=workspace.id, installation_id=inst.id)
+
+    expected_iso = "2026-05-15T10:30:00Z"
+
+    class FakeBroker:
+        async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": 889911,
+                    "name": "CI / Test Suite",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "head_sha": "c" * 40,
+                    "created_at": expected_iso,
+                    "html_url": "https://github.com/example/repo/actions/runs/889911",
+                }
+            ]
+
+    async def fake_broker(db: AsyncSession, repository: Repository) -> Any:
+        return FakeBroker()
+
+    monkeypatch.setattr("orion_api.routes.ci_runs._authorized_installation_broker", fake_broker)
+
+    res = await auth_client.get(f"/api/v1/repos/{repo.id}/ci-runs")
+    assert res.status_code == 200, res.text
+    runs = res.json()
+    assert len(runs) == 1
+    assert runs[0]["github_run_id"] == 889911
+    assert "2026-05-15" in runs[0]["created_at"]
+
+
+@pytest.mark.asyncio
+async def test_list_repo_ci_runs_raises_502_on_broker_failure(
+    auth_client: AsyncClient,
+    test_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies that broker failures are not masked as empty lists, raising 502 Bad Gateway."""
+    user = await _current_user(test_session)
+    workspace = await _first_workspace(test_session, user)
+    inst = await _seed_installation(test_session, workspace.id)
+    repo = await _seed_repo(test_session, workspace_id=workspace.id, installation_id=inst.id)
+
+    class FailingBroker:
+        async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
+            raise RuntimeError("GitHub API rate limit exceeded (HTTP 429)")
+
+    async def fake_broker(db: AsyncSession, repository: Repository) -> Any:
+        return FailingBroker()
+
+    monkeypatch.setattr("orion_api.routes.ci_runs._authorized_installation_broker", fake_broker)
+
+    res = await auth_client.get(f"/api/v1/repos/{repo.id}/ci-runs")
+    assert res.status_code == 502
+    assert "GITHUB_ACTIONS_UNAVAILABLE" in res.json()["detail"]

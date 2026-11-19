@@ -50,6 +50,43 @@ async def _bounded_communicate(proc: asyncio.subprocess.Process) -> tuple[bytes,
     return stdout, stderr
 
 
+async def _safe_run_subprocess(
+    *cmd: str,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Execute a subprocess safely across all event loops (including Windows SelectorEventLoop)."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=cwd,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        if timeout is not None:
+            stdout, stderr = await asyncio.wait_for(_bounded_communicate(proc), timeout=timeout)
+        else:
+            stdout, stderr = await proc.communicate()
+        return proc.returncode or 0, stdout, stderr
+    except NotImplementedError:
+        def _sync_exec() -> tuple[int, bytes, bytes]:
+            try:
+                res = subprocess.run(
+                    list(cmd),
+                    cwd=cwd,
+                    env=env,
+                    capture_output=True,
+                    timeout=timeout,
+                )
+                return res.returncode, res.stdout, res.stderr
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError(f"Subprocess timed out after {timeout}s") from exc
+
+        return await asyncio.to_thread(_sync_exec)
+
+
 # A production runner image must be content-addressed. Tags like ``latest`` or
 # the old ``sha256:dummy`` defaults are rejected outright.
 _DIGEST_RE = re.compile(r"^(?:[A-Za-z0-9._-]+(?::[0-9]+)?/)*[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
@@ -160,32 +197,19 @@ class LocalIsolatedSandboxAdapter:
                     shutil.copy2(item, dest)
 
         # Initialize git inside sandbox for diff tracking
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "init",
-            cwd=str(root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_git_environment(),
+        ret1, _, _ = await _safe_run_subprocess(
+            "git", "init", cwd=str(root), env=_git_environment()
         )
-        await proc.communicate()
-        if proc.returncode:
+        if ret1 != 0:
             raise SandboxExecutionError("Failed to initialize Git baseline")
 
-        proc2 = await asyncio.create_subprocess_exec(
-            "git",
-            "add",
-            ".",
-            cwd=str(root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_git_environment(),
+        ret2, _, _ = await _safe_run_subprocess(
+            "git", "add", ".", cwd=str(root), env=_git_environment()
         )
-        await proc2.communicate()
-        if proc2.returncode:
+        if ret2 != 0:
             raise SandboxExecutionError("Failed to stage Git baseline")
 
-        proc3 = await asyncio.create_subprocess_exec(
+        ret3, _, _ = await _safe_run_subprocess(
             "git",
             "-c",
             "user.name=ORION",
@@ -196,12 +220,9 @@ class LocalIsolatedSandboxAdapter:
             "-m",
             f"Initial baseline checkout at {sha}",
             cwd=str(root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
             env=_git_environment(),
         )
-        await proc3.communicate()
-        if proc3.returncode:
+        if ret3 != 0:
             raise SandboxExecutionError("Failed to commit Git baseline")
 
     async def exec(
@@ -261,18 +282,38 @@ class LocalIsolatedSandboxAdapter:
 
         proc = None
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *exec_argv,
-                cwd=str(work_dir),
-                env=sanitized_env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=sys.platform != "win32",
-            )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                _bounded_communicate(proc), timeout=effective_timeout
-            )
-            exit_code = proc.returncode or 0
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *exec_argv,
+                    cwd=str(work_dir),
+                    env=sanitized_env,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    start_new_session=sys.platform != "win32",
+                )
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    _bounded_communicate(proc), timeout=effective_timeout
+                )
+                exit_code = proc.returncode or 0
+            except NotImplementedError:
+                # Windows SelectorEventLoop fallback
+                def _run_sync():
+                    try:
+                        return subprocess.run(
+                            exec_argv,
+                            cwd=str(work_dir),
+                            env=sanitized_env,
+                            capture_output=True,
+                            timeout=effective_timeout,
+                        )
+                    except subprocess.TimeoutExpired as exc:
+                        raise TimeoutError(f"Command timed out after {effective_timeout}s") from exc
+
+                sync_res = await asyncio.to_thread(_run_sync)
+                exit_code = sync_res.returncode or 0
+                stdout_bytes = sync_res.stdout
+                stderr_bytes = sync_res.stderr
+
             stdout_str = _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000])
             stderr_str = _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000])
 
@@ -316,25 +357,10 @@ class LocalIsolatedSandboxAdapter:
         """Calculates git diff of sandbox modifications, including new files."""
         root = self.active_sandboxes[sandbox_id]
         # Stage everything so newly created files are represented in the diff.
-        add_proc = await asyncio.create_subprocess_exec(
-            "git",
-            "add",
-            "-A",
-            cwd=str(root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        await _safe_run_subprocess("git", "add", "-A", cwd=str(root))
+        _, stdout, _ = await _safe_run_subprocess(
+            "git", "diff", "--cached", "--no-color", cwd=str(root)
         )
-        await add_proc.communicate()
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            "diff",
-            "--cached",
-            "--no-color",
-            cwd=str(root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await proc.communicate()
         return stdout.decode("utf-8", errors="replace")
 
     async def collect_artifact(self, sandbox_id: str, rel_path: str) -> str:
@@ -481,17 +507,12 @@ class DockerIsolatedSandboxAdapter:
             *argv,
         ]
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *docker_argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
             self.containers[sandbox_id] = safe_name
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                _bounded_communicate(proc), timeout=effective_timeout
+            exit_code, stdout_bytes, stderr_bytes = await _safe_run_subprocess(
+                *docker_argv, timeout=effective_timeout
             )
             return {
-                "exit_code": proc.returncode or 0,
+                "exit_code": exit_code,
                 "stdout": _redact_output(stdout_bytes.decode("utf-8", errors="replace")[:100000]),
                 "stderr": _redact_output(stderr_bytes.decode("utf-8", errors="replace")[:100000]),
                 "timed_out": False,
@@ -500,17 +521,7 @@ class DockerIsolatedSandboxAdapter:
             # Docker's --rm only fires when the container exits; a hung container
             # must be force-removed so it cannot become an orphan.
             with contextlib.suppress(Exception):
-                await asyncio.create_subprocess_exec(
-                    docker_exe,
-                    "rm",
-                    "-f",
-                    safe_name,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-            if proc:
-                with contextlib.suppress(Exception):
-                    proc.kill()
+                await _safe_run_subprocess(docker_exe, "rm", "-f", safe_name)
             return {
                 "exit_code": -1,
                 "stdout": "",
@@ -522,15 +533,7 @@ class DockerIsolatedSandboxAdapter:
         finally:
             if sandbox_id in self.containers:
                 with contextlib.suppress(Exception):
-                    cleanup = await asyncio.create_subprocess_exec(
-                        docker_exe,
-                        "rm",
-                        "-f",
-                        safe_name,
-                        stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    await asyncio.wait_for(cleanup.wait(), timeout=10)
+                    await _safe_run_subprocess(docker_exe, "rm", "-f", safe_name, timeout=10)
             self.containers.pop(sandbox_id, None)
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
@@ -554,15 +557,7 @@ class DockerIsolatedSandboxAdapter:
             docker_exe = shutil.which("docker")
             if docker_exe:
                 with contextlib.suppress(Exception):
-                    proc = await asyncio.create_subprocess_exec(
-                        docker_exe,
-                        "rm",
-                        "-f",
-                        container_name,
-                        stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    await proc.communicate()
+                    await _safe_run_subprocess(docker_exe, "rm", "-f", container_name)
         if sandbox_id in self.active_sandboxes:
             path = self.active_sandboxes.pop(sandbox_id)
             shutil.rmtree(path, ignore_errors=True)
@@ -574,31 +569,20 @@ class DockerIsolatedSandboxAdapter:
         if not docker_exe:
             return []
         try:
-            proc = await asyncio.create_subprocess_exec(
+            _, stdout, _ = await _safe_run_subprocess(
                 docker_exe,
                 "ps",
                 "-aq",
                 "--filter",
                 "label=orion.sandbox=true",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
             )
-            stdout, _ = await proc.communicate()
         except Exception:
             return []
         container_ids = [line.strip() for line in stdout.decode().splitlines() if line.strip()]
         removed: list[str] = []
         for container_id in container_ids:
             with contextlib.suppress(Exception):
-                rm = await asyncio.create_subprocess_exec(
-                    docker_exe,
-                    "rm",
-                    "-f",
-                    container_id,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                await rm.communicate()
+                await _safe_run_subprocess(docker_exe, "rm", "-f", container_id)
                 removed.append(container_id)
         if removed:
             logger.warning("Reconciled %s orphan sandbox containers", len(removed))

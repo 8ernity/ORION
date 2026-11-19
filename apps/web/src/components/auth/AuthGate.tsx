@@ -154,7 +154,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         provider,
         options: {
           redirectTo,
-          ...(provider === "github" ? { scopes: "read:user user:email repo" } : {}),
+          ...(provider === "github" ? { scopes: "read:user user:email" } : {}),
         },
       });
 

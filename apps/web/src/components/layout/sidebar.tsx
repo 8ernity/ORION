@@ -20,15 +20,16 @@ import {
   PanelLeftClose,
   PanelLeft,
   ChevronDown,
+  ChevronRight,
   Folder,
   Plus,
-  Circle,
   Terminal,
   Globe,
   Workflow,
   LogIn,
   LogOut,
   User as UserIcon,
+  MessageSquare,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
@@ -48,6 +49,7 @@ export function Sidebar() {
   const [isSearching, setIsSearching] = useState(false);
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showAllRepos, setShowAllRepos] = useState(false);
 
   useEffect(() => {
     const saved = localStorage.getItem("orion_sidebar_collapsed");
@@ -80,6 +82,23 @@ export function Sidebar() {
     const timer = setTimeout(() => { void loadData(); }, 0);
     return () => clearTimeout(timer);
   }, [pathname]);
+
+  // Synchronize immediately on new session creations
+  useEffect(() => {
+    const handleSessionCreated = () => {
+      void loadData();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("orion:session-created", handleSessionCreated);
+      window.addEventListener("orion:new-task", handleSessionCreated);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("orion:session-created", handleSessionCreated);
+        window.removeEventListener("orion:new-task", handleSessionCreated);
+      }
+    };
+  }, []);
 
   if (pathname === "/landing") return null;
 
@@ -353,50 +372,15 @@ export function Sidebar() {
             </div>
           )}
 
-          {/* Scrollable Content (Repositories & Tasks) */}
+          {/* Scrollable Content (Chat History & Repositories) */}
           <div className="flex-1 overflow-y-auto px-2 space-y-4">
-            {/* Section 1: REPOSITORIES */}
+            {/* Section 1: CHAT HISTORY */}
             <div>
               <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[#949494] uppercase">
-                <span>Repositories</span>
-                <Link
-                  href="/pull-requests"
-                  className="text-[#949494] hover:text-[#F5F5F5] p-0.5 rounded hover:bg-[#2D2D2D] transition"
-                  title="Connect repository"
-                >
-                  <Plus className="h-3 w-3" />
-                </Link>
-              </div>
-
-              <div className="space-y-0.5 pt-0.5">
-                {repos.length === 0 ? (
-                  <div className="px-2 py-2 text-xs text-[#666666]">
-                    No repositories connected.
-                  </div>
-                ) : (
-                  repos.map((repo) => (
-                    <Link
-                      key={repo.id}
-                      href={`/pull-requests?repo=${repo.id}`}
-                      className="group flex items-center justify-between rounded-md px-2 py-1.5 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition"
-                    >
-                      <div className="flex items-center gap-2 truncate">
-                        <Folder className="h-3.5 w-3.5 text-[#949494] group-hover:text-[#F5F5F5] shrink-0" />
-                        <span className="truncate">{repo.full_name}</span>
-                      </div>
-                      <span className="text-[10px] text-[#666666] font-mono shrink-0">
-                        {repo.default_branch}
-                      </span>
-                    </Link>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* Section 2: RECENT TASKS */}
-            <div>
-              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[#949494] uppercase">
-                <span>Recent Tasks</span>
+                <span className="flex items-center gap-1.5">
+                  <MessageSquare className="h-3 w-3 text-[#949494]" />
+                  Chat History
+                </span>
                 <span className="text-[10px] font-mono text-[#666666]">
                   {sessions.length}
                 </span>
@@ -405,7 +389,7 @@ export function Sidebar() {
               <div className="space-y-0.5 pt-0.5">
                 {filteredSessions.length === 0 ? (
                   <div className="px-2 py-3 text-center text-xs text-[#666666]">
-                    No recent tasks.
+                    No chat history yet.
                   </div>
                 ) : (
                   filteredSessions.map((s) => {
@@ -418,24 +402,92 @@ export function Sidebar() {
                         onClick={() => router.push(`/?session=${s.id}`)}
                         className={`group flex items-center justify-between rounded-md px-2 py-1.5 text-xs cursor-pointer transition ${
                           isCurrent
-                            ? "bg-[#383838] text-[#F5F5F5] font-medium"
+                            ? "bg-[#2F2F2F] text-[#F5F5F5] font-medium border-l-2 border-[#10A37F]"
                             : "text-[#C7C7C7] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
                         }`}
+                        title={s.title}
                       >
-                        <div className="flex items-center gap-2 truncate">
-                          <Terminal className="h-3 w-3 text-[#949494] group-hover:text-[#F5F5F5] shrink-0" />
+                        <div className="flex items-center gap-2 truncate flex-1 min-w-0">
+                          <Terminal className="h-3.5 w-3.5 text-[#949494] group-hover:text-[#F5F5F5] shrink-0" />
                           <span className="truncate">{s.title}</span>
                         </div>
                         <button
                           onClick={(e) => handleDeleteSession(e, s.id)}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 text-[#949494] hover:text-[#D96B6B] transition"
-                          title="Delete Task"
+                          className="opacity-0 group-hover:opacity-100 p-0.5 text-[#949494] hover:text-[#D96B6B] transition shrink-0 ml-1"
+                          title="Delete Chat"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
                       </div>
                     );
                   })
+                )}
+              </div>
+            </div>
+
+            {/* Section 2: REPOSITORIES */}
+            <div className="pt-2 border-t border-[#2A2A2A]">
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold tracking-wider text-[#949494] uppercase">
+                <span className="flex items-center gap-1.5">
+                  <FolderGit2 className="h-3 w-3 text-[#949494]" />
+                  Repositories
+                </span>
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-mono text-[#666666]">
+                    {repos.length}
+                  </span>
+                  <Link
+                    href="/pull-requests"
+                    className="text-[#949494] hover:text-[#F5F5F5] p-0.5 rounded hover:bg-[#2D2D2D] transition"
+                    title="Connect repository"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="space-y-0.5 pt-0.5">
+                {repos.length === 0 ? (
+                  <div className="px-2 py-2 text-xs text-[#666666]">
+                    No repositories connected.
+                  </div>
+                ) : (
+                  <>
+                    {(showAllRepos ? repos : repos.slice(0, 5)).map((repo) => (
+                      <Link
+                        key={repo.id}
+                        href={`/pull-requests?repo=${repo.id}`}
+                        className="group flex items-center justify-between rounded-md px-2 py-1.5 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition"
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <Folder className="h-3.5 w-3.5 text-[#949494] group-hover:text-[#F5F5F5] shrink-0" />
+                          <span className="truncate">{repo.full_name}</span>
+                        </div>
+                        <span className="text-[10px] text-[#666666] font-mono shrink-0">
+                          {repo.default_branch}
+                        </span>
+                      </Link>
+                    ))}
+                    {repos.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllRepos(!showAllRepos)}
+                        className="w-full text-left px-2 py-1 text-[11px] text-[#9E9E9E] hover:text-[#ECECEC] transition flex items-center gap-1 mt-1 cursor-pointer"
+                      >
+                        {showAllRepos ? (
+                          <>
+                            <ChevronDown className="h-3 w-3" />
+                            <span>Show fewer repos</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronRight className="h-3 w-3" />
+                            <span>Show all ({repos.length}) repositories</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>

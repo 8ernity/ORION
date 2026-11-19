@@ -1,6 +1,11 @@
 """Unit tests for session token signing, expiration, CSRF, and RBAC hierarchy."""
 
+import base64
+import hashlib
+import hmac
+import json
 import time
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
@@ -11,6 +16,8 @@ from orion_api.auth.session import (
     verify_csrf_token,
     verify_token,
 )
+from orion_api.auth.supabase import verify_supabase_token
+from orion_api.config import Settings
 from orion_contracts.models import UserRole
 
 SECRET = "super-secret-key-123456"
@@ -91,3 +98,107 @@ def test_rbac_role_hierarchy() -> None:
     # Viewer cannot perform maintainer actions
     assert has_sufficient_role("viewer", UserRole.MAINTAINER) is False
     assert has_sufficient_role("viewer", UserRole.VIEWER) is True
+
+
+def _make_supabase_jwt(payload: dict[str, Any], secret: str = "test-supabase-secret-123456") -> str:
+    header = {"alg": "HS256", "typ": "JWT"}
+    h_b64 = base64.urlsafe_b64encode(json.dumps(header).encode()).decode().rstrip("=")
+    p_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    signing_input = f"{h_b64}.{p_b64}".encode()
+    sig = base64.urlsafe_b64encode(hmac.new(secret.encode(), signing_input, hashlib.sha256).digest()).decode().rstrip("=")
+    return f"{h_b64}.{p_b64}.{sig}"
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_valid_claims_succeed() -> None:
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(
+        SUPABASE_JWT_SECRET=secret,
+        SUPABASE_URL="https://example.supabase.co",
+    )
+    payload = {
+        "sub": "user-uuid-1234",
+        "aud": "authenticated",
+        "iss": "https://example.supabase.co/auth/v1",
+        "exp": int(time.time()) + 3600,
+        "email": "user@example.com",
+    }
+    token = _make_supabase_jwt(payload, secret=secret)
+    verified = await verify_supabase_token(token, settings=settings)
+    assert verified is not None
+    assert verified["sub"] == "user-uuid-1234"
+    assert verified["email"] == "user@example.com"
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_tampered_signature_rejected() -> None:
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(SUPABASE_JWT_SECRET=secret)
+    payload = {
+        "sub": "user-uuid-1234",
+        "aud": "authenticated",
+        "exp": int(time.time()) + 3600,
+    }
+    token = _make_supabase_jwt(payload, secret="wrong-secret")
+    verified = await verify_supabase_token(token, settings=settings)
+    assert verified is None
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_expired_rejected() -> None:
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(SUPABASE_JWT_SECRET=secret)
+    payload = {
+        "sub": "user-uuid-1234",
+        "aud": "authenticated",
+        "exp": int(time.time()) - 100,
+    }
+    token = _make_supabase_jwt(payload, secret=secret)
+    verified = await verify_supabase_token(token, settings=settings)
+    assert verified is None
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_invalid_audience_rejected() -> None:
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(SUPABASE_JWT_SECRET=secret)
+    # Anon token or invalid audience must NOT authenticate user session
+    payload = {
+        "sub": "user-uuid-1234",
+        "aud": "anon",
+        "exp": int(time.time()) + 3600,
+    }
+    token = _make_supabase_jwt(payload, secret=secret)
+    verified = await verify_supabase_token(token, settings=settings)
+    assert verified is None
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_missing_sub_rejected() -> None:
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(SUPABASE_JWT_SECRET=secret)
+    payload = {
+        "aud": "authenticated",
+        "exp": int(time.time()) + 3600,
+    }
+    token = _make_supabase_jwt(payload, secret=secret)
+    verified = await verify_supabase_token(token, settings=settings)
+    assert verified is None
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_issuer_mismatch_rejected() -> None:
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(
+        SUPABASE_JWT_SECRET=secret,
+        SUPABASE_URL="https://trusted.supabase.co",
+    )
+    payload = {
+        "sub": "user-uuid-1234",
+        "aud": "authenticated",
+        "iss": "https://malicious-attacker.supabase.co/auth/v1",
+        "exp": int(time.time()) + 3600,
+    }
+    token = _make_supabase_jwt(payload, secret=secret)
+    verified = await verify_supabase_token(token, settings=settings)
+    assert verified is None

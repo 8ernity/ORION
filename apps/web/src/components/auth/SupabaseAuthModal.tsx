@@ -56,7 +56,7 @@ export function SupabaseAuthModal({ isOpen, onClose }: SupabaseAuthModalProps) {
         provider: "github",
         options: {
           redirectTo,
-          scopes: "read:user user:email repo",
+          scopes: "read:user user:email",
         },
       });
 

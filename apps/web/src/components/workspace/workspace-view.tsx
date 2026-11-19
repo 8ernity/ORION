@@ -26,6 +26,7 @@ import {
   SessionSummary,
   WorkspaceFileNode,
 } from "../../types/contracts";
+import { MarkdownView } from "../common/MarkdownView";
 
 interface OpenTab {
   path: string;
@@ -483,9 +484,13 @@ export function WorkspaceView({
                     )}
 
                     {/* Main Content Markdown */}
-                    <div className="whitespace-pre-wrap leading-relaxed text-[#C7C7C7]">
-                      {m.content}
-                    </div>
+                    {isUser ? (
+                      <div className="whitespace-pre-wrap leading-relaxed text-[#ECECEC]">
+                        {m.content}
+                      </div>
+                    ) : (
+                      <MarkdownView content={m.content} />
+                    )}
                   </div>
                 );
               })

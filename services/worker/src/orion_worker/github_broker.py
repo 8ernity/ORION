@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -538,7 +539,10 @@ class RealGitHubBroker:
             if res.status_code == 200:
                 data = res.json()
                 return cast(list[dict[str, Any]], data.get("workflow_runs", []))
-        return []
+            detail = res.text[:200]
+            with contextlib.suppress(Exception):
+                detail = res.json().get("message", detail)
+            raise RuntimeError(f"GitHub Actions API error (HTTP {res.status_code}): {detail}")
 
     async def get_workflow_run(self, repo_full_name: str, run_id: int) -> dict[str, Any] | None:
         """Fetches a single workflow run (status, conclusion, head SHA, attempt)."""

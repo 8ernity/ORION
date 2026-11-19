@@ -173,7 +173,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                     { name: "Google Gemini", model: "gemini-2.0-flash", status: "Active in .env" },
                     { name: "Groq", model: "llama-3.3-70b-versatile", status: "Active in .env" },
                     { name: "OpenRouter", model: "anthropic/claude-3.5-sonnet", status: "Active in .env" },
-                    { name: "Cloudflare Workers AI", model: "@cf/meta/llama-3.1-70b-instruct", status: "Active in .env" },
+                    { name: "Cloudflare Workers AI", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", status: "Active in .env" },
                     { name: "Ollama (Local)", model: "llama3.2:latest", status: "Ready (localhost:11434)" },
                   ].map((prov) => (
                     <div

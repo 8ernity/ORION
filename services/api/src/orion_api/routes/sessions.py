@@ -192,9 +192,14 @@ async def create_session(
     await verify_workspace_access(ws_id, user, db, min_role=UserRole.MAINTAINER)
 
     # Validate that repo_id belongs to the active workspace and has an active installation (Finding OR-08)
+    repo_obj: Repository | None = None
+    installation_obj: Installation | None = None
+    repo_snapshot_path: str | None = None
+    pinned_sha: str = "main"
+
     if body.repo_id:
         repo_stmt = (
-            select(Repository)
+            select(Repository, Installation)
             .join(Installation, Repository.installation_id == Installation.id)
             .where(
                 Repository.id == body.repo_id,
@@ -203,17 +208,25 @@ async def create_session(
             )
         )
         repo_res = await db.execute(repo_stmt)
-        if not repo_res.scalar_one_or_none():
+        repo_row = repo_res.first()
+        if not repo_row:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Repository '{body.repo_id}' does not belong to authorized workspace '{ws_id}' or its installation is inactive.",
             )
+        repo_obj, installation_obj = repo_row
+        try:
+            from orion_api.services.security_service import resolve_repo_snapshot
+
+            repo_snapshot_path, pinned_sha = await resolve_repo_snapshot(repo_obj, installation_obj)
+        except Exception:
+            pass
 
     session_id = str(uuid4())
 
-    # Initialize sandbox
+    # Initialize sandbox with repo snapshot
     sandbox_service = get_sandbox_service()
-    sandbox_id = await sandbox_service.ensure_session_sandbox(session_id)
+    sandbox_id = await sandbox_service.ensure_session_sandbox(session_id, repo_ref=repo_snapshot_path)
 
     title = body.title
     if title == "New Session" and body.initial_prompt:
@@ -247,6 +260,15 @@ async def create_session(
 
         # Run real multi-turn agent reasoning and LLM completion
         try:
+            repo_context = None
+            if repo_obj:
+                repo_context = {
+                    "repo_id": repo_obj.id,
+                    "full_name": repo_obj.full_name,
+                    "default_branch": repo_obj.default_branch,
+                    "pinned_sha": pinned_sha,
+                }
+
             runtime = await _workspace_runtime(session.workspace_id, db)
             turn_res = await runtime.run_turn(
                 session_id=session_id,
@@ -254,6 +276,7 @@ async def create_session(
                 history=[],
                 model=session.model,
                 mode=session.mode,
+                repo_context=repo_context,
             )
 
             tool_calls_payload = None
@@ -492,6 +515,17 @@ async def post_message(
 
     # Execute multi-turn agent reasoning and sandbox tools
     try:
+        repo_context = None
+        if session.repo_id:
+            repo = await db.get(Repository, session.repo_id)
+            if repo:
+                repo_context = {
+                    "repo_id": repo.id,
+                    "full_name": repo.full_name,
+                    "default_branch": repo.default_branch,
+                    "pinned_sha": repo.last_scanned_sha or "HEAD",
+                }
+
         runtime = await _workspace_runtime(session.workspace_id, db)
         turn_res = await runtime.run_turn(
             session_id=session_id,
@@ -499,6 +533,7 @@ async def post_message(
             history=history,
             model=session.model,
             mode=session.mode,
+            repo_context=repo_context,
         )
 
         # Persist complete tool-call history

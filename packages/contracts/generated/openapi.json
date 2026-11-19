@@ -210,17 +210,51 @@
           "auth"
         ],
         "summary": "Configure Supabase",
-        "description": "Persists Supabase credentials into the environment.",
+        "description": "Persists Supabase credentials into the environment.\n\nProtected exclusively by Platform Administrator authorization.\nOrdinary authenticated users, including workspace owners/admins,\ndo NOT inherit platform-level configuration privileges.",
         "operationId": "configure_supabase_api_v1_auth_supabase_configure_post",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ConfigureSupabaseRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -228,10 +262,10 @@
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "object",
                   "additionalProperties": {
                     "type": "string"
                   },
-                  "type": "object",
                   "title": "Response Configure Supabase Api V1 Auth Supabase Configure Post"
                 }
               }
@@ -5104,6 +5138,17 @@
               }
             ],
             "title": "Supabase Jwt Secret"
+          },
+          "admin_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Token"
           }
         },
         "type": "object",

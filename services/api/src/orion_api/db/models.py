@@ -131,6 +131,9 @@ class Repository(Base):
     allowed_workflows_json: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
     allowed_branches_json: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_scanned_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    monitoring_config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     __table_args__ = (UniqueConstraint("installation_id", "github_repo_id", name="uq_installation_repo"),)
 
@@ -466,3 +469,76 @@ class ProviderCredential(Base):
     )
 
     __table_args__ = (UniqueConstraint("workspace_id", "provider", name="uq_workspace_provider"),)
+
+
+class SecurityScan(Base):
+    __tablename__ = "security_scans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    repo_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("repositories.id"), nullable=False, index=True
+    )
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    commit_sha: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    branch: Mapped[str] = mapped_column(String(100), default="main", nullable=False)
+    scan_type: Mapped[str] = mapped_column(String(50), default="full", nullable=False)
+    status: Mapped[str] = mapped_column(String(50), default="queued", nullable=False, index=True)
+    scanners_executed: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    findings_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    critical_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    high_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    medium_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    low_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False, index=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class VulnerabilityFinding(Base):
+    __tablename__ = "vulnerability_findings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    repo_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("repositories.id"), nullable=False, index=True
+    )
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("workspaces.id"), nullable=False, index=True
+    )
+    scan_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("security_scans.id"), nullable=True, index=True
+    )
+    commit_sha: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    branch: Mapped[str] = mapped_column(String(100), default="main", nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    scanner: Mapped[str] = mapped_column(String(100), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    cwe: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    cve: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    confidence: Mapped[str] = mapped_column(String(20), default="high", nullable=False)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    line_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sanitized_evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation_guidance: Mapped[str] = mapped_column(Text, nullable=False)
+    ai_explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_proposed_patch: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="open", nullable=False, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    resolved_commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    github_alert_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    github_alert_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+

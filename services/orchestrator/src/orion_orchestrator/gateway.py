@@ -30,7 +30,7 @@ def resolve_default_provider_and_chain() -> tuple[str, str, list[tuple[str, str]
         "gemini": custom_model or "gemini-2.0-flash",
         "groq": custom_model or "llama-3.3-70b-versatile",
         "openrouter": custom_model or "anthropic/claude-3.5-sonnet",
-        "cloudflare": custom_model or "@cf/meta/llama-3.1-70b-instruct",
+        "cloudflare": custom_model or "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "openai": custom_model or "gpt-4o",
         "anthropic": custom_model or "claude-3-5-sonnet-20241022",
         "deepseek": custom_model or "deepseek-chat",

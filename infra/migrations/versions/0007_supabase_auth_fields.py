@@ -40,6 +40,9 @@ def downgrade() -> None:
     if "ix_users_supabase_user_id" in indexes:
         op.drop_index("ix_users_supabase_user_id", table_name="users")
 
+    # Remove any users lacking a github_user_id before restoring NOT NULL constraint
+    op.execute("DELETE FROM users WHERE github_user_id IS NULL")
+
     with op.batch_alter_table("users") as batch:
         batch.alter_column("github_user_id", existing_type=sa.BigInteger(), nullable=False)
         batch.drop_column("avatar_url")

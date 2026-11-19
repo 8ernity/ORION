@@ -30,7 +30,7 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
         name: str = "cloudflare",
         account_id: str | None = None,
         api_token: str | None = None,
-        default_model: str = "@cf/meta/llama-3.1-70b-instruct",
+        default_model: str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         timeout_s: float = 60.0,
     ) -> None:
         self.name = name
@@ -284,9 +284,9 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
     def discover_models(self) -> list[str]:
         """Returns catalog of supported Cloudflare Workers AI models."""
         return [
-            "@cf/meta/llama-3.1-70b-instruct",
-            "@cf/meta/llama-3.1-8b-instruct",
-            "@cf/meta/llama-3.3-70b-instruct",
-            "@cf/qwen/qwen2.5-72b-instruct",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/meta/llama-3.1-8b-instruct-fp8",
             "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+            "@cf/qwen/qwen2.5-coder-32b-instruct",
+            "@cf/meta/llama-3.2-3b-instruct",
         ]

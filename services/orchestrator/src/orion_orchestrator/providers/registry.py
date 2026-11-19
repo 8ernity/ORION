@@ -198,6 +198,7 @@ class ProviderRegistry:
             if not adapter:
                 continue
 
+            per_timeout = min(timeout_s, 15.0) if fallback_chain else timeout_s
             try:
                 logger.info("Executing completion on %s/%s", prov_name, mod_name)
                 resp = await adapter.complete(
@@ -206,7 +207,7 @@ class ProviderRegistry:
                     tools=tools,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                    timeout_s=timeout_s,
+                    timeout_s=per_timeout,
                 )
                 return resp
             except ModelProviderError as mpe:

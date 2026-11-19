@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     csrf_secret: str = Field(default="dev-csrf-secret-change-in-prod", alias="CSRF_SECRET")
     credential_encryption_key: str = Field(default="", alias="CREDENTIAL_ENCRYPTION_KEY")
     session_cookie_secure: bool = Field(default=False, alias="SESSION_COOKIE_SECURE")
+    platform_admin_token: str | None = Field(default=None, alias="PLATFORM_ADMIN_TOKEN")
+    platform_admin_email: str | None = Field(default=None, alias="PLATFORM_ADMIN_EMAIL")
     allowed_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"],
         alias="ALLOWED_ORIGINS",

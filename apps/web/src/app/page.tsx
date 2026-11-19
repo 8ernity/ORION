@@ -27,6 +27,7 @@ import {
   SessionSummary,
 } from "../types/contracts";
 import { WorkspaceView } from "../components/workspace/workspace-view";
+import { MarkdownView } from "../components/common/MarkdownView";
 
 function OrionHomeContent() {
   const searchParams = useSearchParams();
@@ -181,6 +182,7 @@ function OrionHomeContent() {
         // Update URL quietly without redirecting or refreshing
         if (typeof window !== "undefined") {
           window.history.pushState(null, "", `/?session=${session.id}`);
+          window.dispatchEvent(new CustomEvent("orion:session-created", { detail: session }));
         }
         setPrompt("");
         setSubmitting(false);
@@ -609,9 +611,7 @@ function OrionHomeContent() {
                           )}
 
                           {/* Markdown Response Content */}
-                          <div className="text-[#ECECEC] text-[14px] leading-relaxed whitespace-pre-wrap">
-                            {m.content}
-                          </div>
+                          <MarkdownView content={m.content} />
                         </div>
                       </div>
                     )}

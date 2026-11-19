@@ -90,13 +90,14 @@ async def verify_supabase_token(token: str, settings: Settings | None = None) ->
     if settings is None:
         settings = get_settings()
 
-    # Handle synthetic test tokens in dev/test
-    if settings.app_env in ("development", "test") and token.startswith("sb_mock_"):
+    # Handle synthetic test tokens strictly in automated test environment
+    if settings.app_env == "test" and token.startswith("sb_mock_"):
         user_id = token[len("sb_mock_") :] or "mock-user-123"
         mock_user = {
             "id": user_id,
             "sub": user_id,
             "email": f"{user_id}@example.com",
+            "email_confirmed_at": "2026-01-01T00:00:00Z",
             "user_metadata": {
                 "full_name": f"Mock Supabase User ({user_id})",
                 "avatar_url": "https://avatar.vercel.sh/supabase",
@@ -110,14 +111,42 @@ async def verify_supabase_token(token: str, settings: Settings | None = None) ->
     if settings.supabase_jwt_secret and verify_hs256_signature(token, settings.supabase_jwt_secret):
         decoded = decode_jwt_unverified(token)
         if decoded:
-            exp = decoded.get("exp")
-            if exp and now > exp:
-                logger.warning("Supabase JWT token has expired")
+            sub = decoded.get("sub")
+            if not sub or not isinstance(sub, str) or not sub.strip():
+                logger.warning("Supabase JWT rejected: missing or invalid 'sub' claim")
                 return None
+
+            exp = decoded.get("exp")
+            if not exp or not isinstance(exp, (int, float)) or now > exp:
+                logger.warning("Supabase JWT rejected: token has expired or missing 'exp'")
+                return None
+
+            nbf = decoded.get("nbf")
+            if nbf and isinstance(nbf, (int, float)) and now < nbf:
+                logger.warning("Supabase JWT rejected: token not yet valid ('nbf')")
+                return None
+
+            # Enforce audience: must be 'authenticated' for user sessions
+            aud = decoded.get("aud")
+            if aud:
+                valid_aud = aud == "authenticated" if isinstance(aud, str) else ("authenticated" in aud)
+                if not valid_aud:
+                    logger.warning("Supabase JWT rejected: invalid audience '%s'", aud)
+                    return None
+
+            # Enforce issuer if supabase_url is configured and iss is present
+            iss = decoded.get("iss")
+            if iss and settings.supabase_url:
+                expected_iss = f"{settings.supabase_url.rstrip('/')}/auth/v1"
+                if not (iss == expected_iss or str(iss).startswith(settings.supabase_url.rstrip("/"))):
+                    logger.warning("Supabase JWT rejected: issuer mismatch '%s' vs '%s'", iss, expected_iss)
+                    return None
+
             user_data = {
-                "id": decoded.get("sub"),
-                "sub": decoded.get("sub"),
+                "id": sub,
+                "sub": sub,
                 "email": decoded.get("email"),
+                "email_confirmed_at": decoded.get("email_confirmed_at"),
                 "user_metadata": decoded.get("user_metadata", {}),
                 "app_metadata": decoded.get("app_metadata", {}),
             }
@@ -126,6 +155,20 @@ async def verify_supabase_token(token: str, settings: Settings | None = None) ->
 
     # 2. Verification via Supabase Auth API endpoint /auth/v1/user
     if settings.supabase_url:
+        # Pre-check expiration and audience on payload before network call if possible
+        decoded_pre = decode_jwt_unverified(token)
+        if decoded_pre:
+            exp = decoded_pre.get("exp")
+            if exp and isinstance(exp, (int, float)) and now > exp:
+                logger.warning("Supabase JWT rejected: token has expired")
+                return None
+            aud = decoded_pre.get("aud")
+            if aud:
+                valid_aud = aud == "authenticated" if isinstance(aud, str) else ("authenticated" in aud)
+                if not valid_aud:
+                    logger.warning("Supabase JWT rejected: invalid audience '%s'", aud)
+                    return None
+
         supabase_url = settings.supabase_url.rstrip("/")
         headers = {
             "Authorization": f"Bearer {token}",
@@ -136,7 +179,7 @@ async def verify_supabase_token(token: str, settings: Settings | None = None) ->
                 res = await client.get(f"{supabase_url}/auth/v1/user", headers=headers)
                 if res.status_code == 200:
                     raw_data = res.json()
-                    if isinstance(raw_data, dict):
+                    if isinstance(raw_data, dict) and (raw_data.get("id") or raw_data.get("sub")):
                         _VERIFIED_TOKEN_CACHE[token] = (raw_data, now + CACHE_TTL_SECONDS)
                         return raw_data
                 else:
@@ -144,33 +187,22 @@ async def verify_supabase_token(token: str, settings: Settings | None = None) ->
         except Exception as e:
             logger.error("Error communicating with Supabase Auth: %s", e)
 
-    # 3. Fallback for development/testing if token is an unverified Supabase JWT
-    if settings.app_env in ("development", "test") and is_supabase_jwt(token):
-        decoded = decode_jwt_unverified(token)
-        if decoded and decoded.get("sub"):
-            user_data = {
-                "id": decoded.get("sub"),
-                "sub": decoded.get("sub"),
-                "email": decoded.get("email"),
-                "user_metadata": decoded.get("user_metadata", {}),
-                "app_metadata": decoded.get("app_metadata", {}),
-            }
-            _VERIFIED_TOKEN_CACHE[token] = (user_data, now + CACHE_TTL_SECONDS)
-            return user_data
-
     return None
 
 
 async def _merge_duplicate_users(db: AsyncSession, *, source_user: User, target_user: User) -> None:
     """Merges a legacy or duplicate user record into the primary authenticated user."""
+    from sqlalchemy import update
+
     from orion_api.db.models import (
         AuthSession,
         GitHubAccountConnection,
         InstallationSetupState,
-        Session as OrionSession,
         WorkspaceMember,
     )
-    from sqlalchemy import update
+    from orion_api.db.models import (
+        Session as OrionSession,
+    )
 
     source_id = source_user.id
     target_id = target_user.id
@@ -262,11 +294,19 @@ async def get_or_create_supabase_user(db: AsyncSession, supabase_data: dict[str,
     res = await db.execute(stmt)
     user = res.scalar_one_or_none()
 
-    # 2. Lookup by email if not found
-    if not user and email:
+    # 2. Lookup by email if not found, strictly verifying email ownership
+    email_confirmed = bool(
+        supabase_data.get("email_confirmed_at")
+        or supabase_data.get("confirmed_at")
+        or (supabase_data.get("app_metadata", {}).get("provider") in ("google", "github") and email)
+    )
+    if not user and email and email_confirmed:
         stmt = select(User).where(User.email == email)
         res = await db.execute(stmt)
-        user = res.scalar_one_or_none()
+        matched = res.scalar_one_or_none()
+        # Protect against collision: only link if matched user does not have a conflicting Supabase ID
+        if matched and (not matched.supabase_user_id or matched.supabase_user_id == sub):
+            user = matched
 
     # 3. Lookup by github_user_id if not found
     if not user and github_user_id is not None:

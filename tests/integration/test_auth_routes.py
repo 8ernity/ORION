@@ -132,3 +132,59 @@ async def test_supabase_sync_with_existing_session_cookie_bypasses_csrf(client: 
     assert sync_res.status_code == 200, f"Expected 200 but got {sync_res.status_code}: {sync_res.text}"
     data = sync_res.json()
     assert data["user"]["supabase_user_id"] == "supabase_csrf_bypass_user"
+
+
+@pytest.mark.asyncio
+async def test_supabase_configure_rejected_for_workspace_admin_when_configured(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Workspace owners and admins cannot reconfigure global Supabase secrets without platform admin token."""
+    from orion_api.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "supabase_url", "https://existing.supabase.co")
+    monkeypatch.setattr(settings, "supabase_anon_key", "existing_anon_key")
+    monkeypatch.setattr(settings, "platform_admin_token", "super-secret-admin-token")
+
+    # Log in as workspace owner/admin
+    login_res = await client.post(
+        "/auth/login/dev",
+        json={"github_user_id": 887766, "display_name": "Workspace Admin", "role": "owner"},
+    )
+    assert login_res.status_code == 200
+    client.cookies.update(login_res.cookies)
+
+    # Attempt to change Supabase configuration without platform admin token
+    payload = {
+        "supabase_url": "https://attacker.supabase.co",
+        "supabase_anon_key": "attacker_key",
+    }
+    res = await client.post("/auth/supabase/configure", json=payload)
+    assert res.status_code == 403
+    assert "Platform administrator authorization required" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_supabase_configure_succeeds_with_platform_admin_token(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Supplying a valid PLATFORM_ADMIN_TOKEN permits platform configuration updates."""
+    from orion_api.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "supabase_url", "https://existing.supabase.co")
+    monkeypatch.setattr(settings, "supabase_anon_key", "existing_anon_key")
+    monkeypatch.setattr(settings, "platform_admin_token", "correct-platform-admin-token")
+
+    # Intercept update_env_file to avoid modifying actual local .env during unit test
+    monkeypatch.setattr("orion_api.services.env_manager.update_env_file", lambda updates: None)
+
+    payload = {
+        "supabase_url": "https://new.supabase.co",
+        "supabase_anon_key": "new_anon_key",
+        "admin_token": "correct-platform-admin-token",
+    }
+    res = await client.post("/auth/supabase/configure", json=payload)
+    assert res.status_code == 200
+    assert res.json()["status"] == "configured"
+    assert res.json()["supabase_url"] == "https://new.supabase.co"

@@ -1,5 +1,7 @@
 """Adversarial prompt injection resilience and synthetic fixture benchmark tests (TESTING.md Deliverable)."""
 
+import os
+import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -72,10 +74,17 @@ async def test_ts_build_fail_fixture_fails_before_and_passes_after_fix() -> None
         await sandbox.checkout(sandbox_id, repo_snapshot_ref=str(fixture_dir), sha="HEAD")
         web_dir = Path("apps/web").resolve()
         tsc_bin = web_dir / "node_modules" / "typescript" / "bin" / "tsc"
+        tsc_dotbin = web_dir / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
+        system_tsc = shutil.which("tsc")
+
         if tsc_bin.exists():
             tsc_cmd = ["node", str(tsc_bin), "-p", "tsconfig.json"]
+        elif tsc_dotbin.exists():
+            tsc_cmd = [str(tsc_dotbin), "-p", "tsconfig.json"]
+        elif system_tsc:
+            tsc_cmd = [system_tsc, "-p", "tsconfig.json"]
         else:
-            tsc_cmd = ["npx", "--prefix", str(web_dir), "tsc", "-p", "tsconfig.json"]
+            tsc_cmd = ["npx", "--no-install", "--prefix", str(web_dir), "tsc", "-p", "tsconfig.json"]
 
         # Step 1: Initial verification MUST fail due to type error (string to number)
         initial_check = await sandbox.exec(

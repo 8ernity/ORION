@@ -3,6 +3,7 @@
 The provider identity below is a test fixture, not a live OAuth verification.
 """
 
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -57,7 +58,7 @@ async def test_connect_preserves_cloud_identity_and_workspace(
     await sign_in(client, test_session, user)
 
     # Native cookie authentication must not call Supabase merely because it is configured.
-    async def unexpected_supabase(*args, **kwargs):
+    async def unexpected_supabase(*args: Any, **kwargs: Any) -> None:
         pytest.fail("A native session was incorrectly sent to Supabase")
 
     monkeypatch.setattr(get_settings(), "supabase_url", "https://configured.supabase.co")
@@ -66,6 +67,7 @@ async def test_connect_preserves_cloud_identity_and_workspace(
     assert started.status_code == 200
     state = started.json()["state"]
     record = await test_session.scalar(select(OAuthState).where(OAuthState.state == state))
+    assert record is not None
     assert record.initiating_user_id == user.id
     callback = await client.get(
         "/api/v1/auth/github/callback", params={"code": "test-code", "state": state}
@@ -73,6 +75,7 @@ async def test_connect_preserves_cloud_identity_and_workspace(
     assert callback.status_code == 200, callback.text
     assert callback.json()["user_id"] == user.id
     connection = await test_session.scalar(select(GitHubAccountConnection))
+    assert connection is not None
     assert connection.user_id == user.id
     assert user.github_user_id == GITHUB_ID
     memberships = (await test_session.scalars(select(WorkspaceMember))).all()
@@ -114,7 +117,9 @@ async def test_reconnect_recovers_legacy_duplicate_without_losing_workspaces(
     assert callback.headers["location"].endswith("/integrations?github_connected=true")
     assert old_user.github_user_id is None
     assert user.github_user_id == GITHUB_ID
-    assert (await test_session.scalar(select(GitHubAccountConnection))).user_id == user.id
+    conn_rec = await test_session.scalar(select(GitHubAccountConnection))
+    assert conn_rec is not None
+    assert conn_rec.user_id == user.id
     await test_session.refresh(old_session)
     assert old_session.revoked_at is not None
     memberships = (await test_session.scalars(select(WorkspaceMember))).all()

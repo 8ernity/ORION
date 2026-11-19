@@ -1,9 +1,10 @@
 """Authentication endpoints for user session and identity resolution."""
 
+import hmac
 from uuid import uuid4
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
-from orion_api.auth.dependencies import get_current_user
+from orion_api.auth.dependencies import get_current_user, get_current_user_optional
 from orion_api.auth.server_sessions import create_auth_session, revoke_auth_session
 from orion_api.auth.session import generate_csrf_token, sign_token
 from orion_api.config import get_settings
@@ -42,6 +43,7 @@ class ConfigureSupabaseRequest(BaseModel):
     supabase_url: str
     supabase_anon_key: str
     supabase_jwt_secret: str | None = None
+    admin_token: str | None = None
 
 
 class SupabaseSyncRequest(BaseModel):
@@ -110,9 +112,47 @@ async def get_supabase_config() -> SupabaseConfigResponse:
 @router.post("/supabase/configure")
 async def configure_supabase(
     body: ConfigureSupabaseRequest,
+    request: Request,
+    current_user: User | None = Depends(get_current_user_optional),
 ) -> dict[str, str]:
-    """Persists Supabase credentials into the environment."""
+    """Persists Supabase credentials into the environment.
+
+    Protected exclusively by Platform Administrator authorization.
+    Ordinary authenticated users, including workspace owners/admins,
+    do NOT inherit platform-level configuration privileges.
+    """
     from orion_api.services.env_manager import update_env_file
+
+    settings = get_settings()
+    is_configured = bool(settings.supabase_url and settings.supabase_anon_key)
+
+    # 1. Resolve presented admin token from headers or request body
+    admin_token = (
+        body.admin_token
+        or request.headers.get("X-Platform-Admin-Token")
+        or request.headers.get("X-Admin-Token")
+    )
+    if not admin_token and request.headers.get("Authorization", "").startswith("Bearer "):
+        bearer_val = request.headers["Authorization"][7:].strip()
+        if settings.platform_admin_token and bearer_val == settings.platform_admin_token:
+            admin_token = bearer_val
+
+    # 2. Check if caller matches platform administrator authorization
+    is_authorized = False
+    if settings.platform_admin_token and admin_token:
+        is_authorized = hmac.compare_digest(admin_token, settings.platform_admin_token)
+    elif settings.platform_admin_email and current_user and current_user.email:
+        is_authorized = current_user.email.lower() == settings.platform_admin_email.lower()
+    elif not is_configured and settings.app_env in ("development", "test"):
+        client_host = request.client.host if request.client else "unknown"
+        if client_host in ("127.0.0.1", "::1", "localhost", "testclient"):
+            is_authorized = True
+
+    if not is_authorized:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="FORBIDDEN: Platform administrator authorization required. Workspace ownership does not grant platform configuration privileges.",
+        )
 
     updates = {
         "SUPABASE_URL": body.supabase_url.strip(),

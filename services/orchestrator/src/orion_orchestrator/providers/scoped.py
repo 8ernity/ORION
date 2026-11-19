@@ -20,10 +20,10 @@ from orion_orchestrator.providers.openai_compatible import OpenAICompatibleAdapt
 from orion_orchestrator.providers.registry import ProviderRegistry
 
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-2.0-flash",
-    "groq": "llama-3.3-70b-versatile",
+    "gemini": "gemini-3.1-flash-lite",
+    "groq": "qwen/qwen3.8-27b",
     "openrouter": "anthropic/claude-3.5-sonnet",
-    "cloudflare": "@cf/meta/llama-3.1-70b-instruct",
+    "cloudflare": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "openai": "gpt-4o",
     "anthropic": "claude-3-5-sonnet-20241022",
     "deepseek": "deepseek-chat",

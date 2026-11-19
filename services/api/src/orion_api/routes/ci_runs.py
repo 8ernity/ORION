@@ -95,14 +95,29 @@ async def list_repo_ci_runs(
         gh_runs = await broker.get_workflow_runs(repo.full_name)
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 - report unavailability honestly
-        logger.warning("Could not list GitHub workflow runs: %s", type(exc).__name__)
-        gh_runs = []
+    except Exception as exc:
+        logger.error("Failed to fetch GitHub Actions runs for %s: %s", repo.full_name, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"GITHUB_ACTIONS_UNAVAILABLE: Failed to list workflow runs from GitHub ({exc})",
+        ) from exc
 
     results: list[CIRunSummary] = []
     if gh_runs:
         for r in gh_runs[:limit]:
             conclusion = r.get("conclusion")
+            raw_ts = r.get("created_at") or r.get("run_started_at") or r.get("updated_at")
+            run_created_at: datetime
+            if isinstance(raw_ts, str):
+                try:
+                    run_created_at = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                except Exception:
+                    run_created_at = datetime.utcnow()
+            elif isinstance(raw_ts, datetime):
+                run_created_at = raw_ts
+            else:
+                run_created_at = datetime.utcnow()
+
             results.append(
                 CIRunSummary(
                     id=str(r.get("id")),
@@ -113,7 +128,7 @@ async def list_repo_ci_runs(
                     status=r.get("status", "completed"),
                     conclusion=conclusion,
                     html_url=r.get("html_url"),
-                    created_at=datetime.utcnow(),
+                    created_at=run_created_at,
                     can_repair=(
                         repo.enable_repair
                         and repo.enable_monitoring

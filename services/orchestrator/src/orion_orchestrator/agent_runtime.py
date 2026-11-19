@@ -120,7 +120,31 @@ You operate iteratively using the following workflow:
 CRITICAL RULES:
 - Never fabricate test results, execution logs, or git commits. Only claim tests passed if you actually executed them and observed exit code 0.
 - When finished, summarize your findings factually.
+- The authorized repository files are materialized directly in your sandbox workspace. NEVER ask the user to clone or provide a GitHub URL.
 """
+
+
+def build_system_prompt(repo_context: dict[str, Any] | None = None) -> str:
+    """Builds dynamic system prompt with repository awareness."""
+    base = SYSTEM_PROMPT
+    if repo_context and repo_context.get("full_name"):
+        base += (
+            f"\n\nCONNECTED REPOSITORY:\n"
+            f"- Repository: {repo_context['full_name']}\n"
+            f"- Default Branch: {repo_context.get('default_branch', 'main')}\n"
+            f"- Pinned SHA: {repo_context.get('pinned_sha', 'HEAD')}\n\n"
+            f"The complete repository source code is materialized and checked out directly in your workspace sandbox. "
+            f"DO NOT ask the user to supply a clone URL or paste code. "
+            f"Use `list_directory`, `read_file`, and `search_code` to inspect and analyze the project immediately."
+        )
+    else:
+        base += (
+            f"\n\nNO REPOSITORY SELECTED:\n"
+            f"No specific repository is selected for this session. Guide the user to choose an authorized repository "
+            f"from the repository selector dropdown at the top of the interface."
+        )
+    return base
+
 
 
 @dataclass
@@ -172,7 +196,7 @@ class AgentExecutionRuntime:
                     "gemini": "gemini-3.1-flash-lite",
                     "groq": "qwen/qwen3.8-27b",
                     "openrouter": "anthropic/claude-3.5-sonnet",
-                    "cloudflare": "@cf/meta/llama-3.1-70b-instruct",
+                    "cloudflare": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
                     "openai": "gpt-4o",
                     "anthropic": "claude-3-5-sonnet-20241022",
                     "deepseek": "deepseek-chat",
@@ -194,7 +218,7 @@ class AgentExecutionRuntime:
                     and os.getenv("CLOUDFLARE_API_TOKEN")
                     and os.getenv("CLOUDFLARE_ACCOUNT_ID")
                 ):
-                    fallbacks.append(("cloudflare", "@cf/meta/llama-3.1-70b-instruct"))
+                    fallbacks.append(("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"))
                 if provider != "openrouter" and os.getenv("OPENROUTER_API_KEY"):
                     fallbacks.append(("openrouter", "anthropic/claude-3.5-sonnet"))
             return provider, target_model, fallbacks
@@ -204,7 +228,7 @@ class AgentExecutionRuntime:
             return (
                 "gemini",
                 target_model,
-                [("groq", "qwen/qwen3.8-27b"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")],
+                [("groq", "qwen/qwen3.8-27b"), ("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")],
             )
         if "groq" in spec or "llama-3.3" in spec or "mixtral" in spec or "qwen" in spec:
             actual_groq = (
@@ -213,7 +237,7 @@ class AgentExecutionRuntime:
             return (
                 "groq",
                 actual_groq,
-                [("gemini", "gemini-3.1-flash-lite"), ("cloudflare", "@cf/meta/llama-3.1-70b-instruct")],
+                [("gemini", "gemini-3.1-flash-lite"), ("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")],
             )
         if "/" in target_model and not target_model.startswith("@"):
             return (
@@ -250,7 +274,7 @@ class AgentExecutionRuntime:
         if os.getenv("GROQ_API_KEY"):
             return "groq", target_model or "qwen/qwen3.8-27b", [("gemini", "gemini-3.1-flash-lite")]
         if os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"):
-            return "cloudflare", target_model or "@cf/meta/llama-3.1-70b-instruct", []
+            return "cloudflare", target_model or "@cf/meta/llama-3.3-70b-instruct-fp8-fast", []
         if os.getenv("OPENROUTER_API_KEY"):
             return "openrouter", target_model or "anthropic/claude-3.5-sonnet", []
 
@@ -447,6 +471,7 @@ class AgentExecutionRuntime:
         repo_ref: str | None = None,
         mode: str = "autonomous",
         policy: Any = None,
+        repo_context: dict[str, Any] | None = None,
     ) -> AgentTurnResult:
         """Runs multi-turn autonomous coding loop inside sandbox."""
         sandbox_id = await self.sandbox_service.ensure_session_sandbox(session_id, repo_ref)
@@ -458,7 +483,9 @@ class AgentExecutionRuntime:
                     "No AI model provider credentials configured in production environment. "
                     "Configure GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or CLOUDFLARE_API_TOKEN."
                 )
-            return await self._run_offline_turn(sandbox_id, user_prompt, execution_mode=mode)
+            return await self._run_offline_turn(
+                sandbox_id, user_prompt, execution_mode=mode, repo_context=repo_context
+            )
 
         primary_prov, primary_mod, fallback_chain = self._resolve_provider_and_model(model)
         if not self.allow_env_fallback:
@@ -476,7 +503,9 @@ class AgentExecutionRuntime:
                 primary_mod = DEFAULT_MODELS[primary_prov]
 
         # Build message history (untrusted inputs never accepted as system or developer roles)
-        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": build_system_prompt(repo_context)}
+        ]
         if history:
             for item in history:
                 sanitized_role = item.get("role", "user")
@@ -577,6 +606,7 @@ class AgentExecutionRuntime:
         prompt: str,
         error_context: str | None = None,
         execution_mode: str = "autonomous",
+        repo_context: dict[str, Any] | None = None,
     ) -> AgentTurnResult:
         """High-capability fallback when offline or no API keys configured."""
         prompt_lower = prompt.lower()
@@ -608,21 +638,30 @@ class AgentExecutionRuntime:
             tool_records.append(meta)
             content_lines.append(f"Current git diff of sandbox changes:\n\n```diff\n{output}\n```")
 
-        elif "list" in prompt_lower or "files" in prompt_lower:
+        elif "list" in prompt_lower or "files" in prompt_lower or "ls" in prompt_lower:
             output, meta = await self.execute_tool(sandbox_id, "list_directory", {"path": "."})
             tool_records.append(meta)
             content_lines.append(f"Workspace files in `{sandbox_id}`:\n\n```text\n{output}\n```")
 
         else:
-            # Default helpful engineering response
-            content_lines.append(
-                f"Connected to sandbox workspace `{sandbox_id}`.\n\n"
-                f"I am ready to inspect, edit, and test this repository. You can:\n"
-                f"- Ask to **run tests** (`pytest -v`)\n"
-                f"- Ask to **view diffs** of current modifications\n"
-                f"- Configure an API key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`) for full autonomous multi-turn reasoning\n"
-                f"- Execute shell commands directly in the **Terminal** tab"
-            )
+            # Query the workspace directory to give immediate contextual awareness
+            output, meta = await self.execute_tool(sandbox_id, "list_directory", {"path": "."})
+            tool_records.append(meta)
+
+            repo_name = repo_context.get("full_name") if repo_context else None
+            if repo_name:
+                content_lines.append(
+                    f"Connected to authorized repository **{repo_name}** (branch: `{repo_context.get('default_branch', 'main')}`).\n\n"
+                    f"The project files are checked out in your isolated sandbox workspace.\n\n"
+                    f"**Repository Files:**\n```text\n{output}\n```\n\n"
+                    f"I am ready to perform security vulnerability scans, inspect code, run tests, or plan fixes."
+                )
+            else:
+                content_lines.append(
+                    f"Connected to sandbox workspace `{sandbox_id}`.\n\n"
+                    f"**Workspace Files:**\n```text\n{output}\n```\n\n"
+                    f"To analyze a specific GitHub repository, select it from the repository dropdown at the top."
+                )
 
         return AgentTurnResult(
             content="\n".join(content_lines),

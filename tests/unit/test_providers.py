@@ -238,3 +238,40 @@ async def test_provider_registry_cooldown_and_fallback() -> None:
     assert resp.provider == "fallback_prov"
     # Verify primary provider was marked in cooldown
     assert registry.is_available("fail_prov") is False
+
+
+@pytest.mark.asyncio
+async def test_provider_registry_fallback_bounds_timeout() -> None:
+    """Verify that when a fallback chain is present, individual candidate timeout is bounded to <= 15.0s."""
+    registry = ProviderRegistry()
+    observed_timeouts: list[float] = []
+
+    class TimeoutTrackingAdapter:
+        name = "tracking_prov"
+
+        async def complete(self, **kwargs: Any) -> Any:
+            observed_timeouts.append(kwargs.get("timeout_s", 0.0))
+            from orion_orchestrator.providers.base import ModelResponse
+
+            return ModelResponse(
+                content="Timeout checked",
+                provider="tracking_prov",
+                model="model-1",
+            )
+
+        def discover_models(self) -> list[str]:
+            return ["model-1"]
+
+    registry.register(TimeoutTrackingAdapter())  # type: ignore[arg-type]
+
+    await registry.complete_with_fallback(
+        primary_provider="tracking_prov",
+        primary_model="model-1",
+        messages=[{"role": "user", "content": "test"}],
+        fallback_chain=[("tracking_prov", "model-1")],
+        timeout_s=60.0,
+    )
+
+    assert len(observed_timeouts) == 1
+    # Bounded to 15.0s even though caller asked for 60.0s
+    assert observed_timeouts[0] == 15.0
