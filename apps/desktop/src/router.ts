@@ -1,0 +1,51 @@
+export interface DesktopRoute {
+  name: "dashboard" | "workspace" | "security" | "ci-monitor" | "integrations" | "repositories";
+  sessionId?: string;
+  queryParams: Record<string, string>;
+}
+
+export function parseDesktopRoute(rawUrlOrPath: string): DesktopRoute {
+  let path = rawUrlOrPath;
+  let queryString = "";
+
+  const qIdx = rawUrlOrPath.indexOf("?");
+  if (qIdx !== -1) {
+    path = rawUrlOrPath.substring(0, qIdx);
+    queryString = rawUrlOrPath.substring(qIdx + 1);
+  }
+
+  const queryParams: Record<string, string> = {};
+  if (queryString) {
+    const pairs = queryString.split("&");
+    for (const pair of pairs) {
+      const [k, v] = pair.split("=");
+      if (k) {
+        queryParams[decodeURIComponent(k)] = v ? decodeURIComponent(v) : "";
+      }
+    }
+  }
+
+  // Normalize path
+  const cleanPath = path.trim().replace(/^https?:\/\/[^/]+/, "").replace(/\/+$/, "") || "/";
+
+  let name: DesktopRoute["name"] = "dashboard";
+  if (cleanPath.startsWith("/workspace")) {
+    name = "workspace";
+  } else if (cleanPath.startsWith("/security")) {
+    name = "security";
+  } else if (cleanPath.startsWith("/ci-monitor")) {
+    name = "ci-monitor";
+  } else if (cleanPath.startsWith("/integrations")) {
+    name = "integrations";
+  } else if (cleanPath.startsWith("/repositories")) {
+    name = "repositories";
+  }
+
+  const sessionId = queryParams.session || queryParams.sessionId || undefined;
+
+  return {
+    name,
+    sessionId,
+    queryParams,
+  };
+}

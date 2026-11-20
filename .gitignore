@@ -39,6 +39,10 @@ htmlcov/
 *.sqlite
 *.sqlite3
 
+# Rust / Tauri
+target/
+src-tauri/target/
+
 # Node / Frontend
 node_modules/
 .next/

@@ -1,0 +1,31 @@
+[package]
+name = "orion-desktop"
+version = "0.1.0"
+description = "ORION Autonomous GitHub Security Monitoring Desktop Client"
+authors = ["ORION Team"]
+edition = "2021"
+
+[lib]
+name = "orion_desktop"
+crate-type = ["staticlib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+tauri-plugin-single-instance = "2.0"
+tauri-plugin-deep-link = "2.0"
+tauri-plugin-shell = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+url = "2.5"
+thiserror = "2.0"
+directories = "5.0"
+sha2 = "0.10"
+hex = "0.4"
+
+[dev-dependencies]
+serde_json = "1.0"
