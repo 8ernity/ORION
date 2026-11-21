@@ -112,6 +112,8 @@ export default function IntegrationsPage() {
     }
   };
 
+  const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
   const handleInstallApp = async () => {
     if (!selectedWorkspaceId) {
       setConfigMessage("Select a workspace before installing the GitHub App.");
@@ -120,8 +122,34 @@ export default function IntegrationsPage() {
     try {
       setIsStartingInstall(true);
       const setup = await api.startInstallationSetup(selectedWorkspaceId);
-      // GitHub's setup redirect returns to the server-side callback, which proves
-      // ownership with the linked GitHub token before binding the installation.
+      if (isDesktop) {
+        try {
+          // @ts-ignore
+          const { open } = await import("@tauri-apps/plugin-shell");
+          await open(setup.install_url);
+        } catch {
+          window.open(setup.install_url, "_blank");
+        }
+        setConfigMessage("Opened GitHub App installation in your browser. Complete installation there to link your repositories.");
+        const pollInterval = setInterval(async () => {
+          try {
+            const installs = await api.listGitHubInstallations();
+            if (installs && installs.length > 0) {
+              clearInterval(pollInterval);
+              setConfigMessage("GitHub App installed successfully!");
+              setIsStartingInstall(false);
+              await loadData();
+            }
+          } catch {
+            // Keep polling
+          }
+        }, 2500);
+        setTimeout(() => {
+          clearInterval(pollInterval);
+          setIsStartingInstall(false);
+        }, 120000);
+        return;
+      }
       window.location.href = setup.install_url;
     } catch (err: unknown) {
       setConfigMessage(`Installation start failed: ${(err instanceof Error ? err.message : "Unable to reach GitHub")}`);
@@ -139,6 +167,35 @@ export default function IntegrationsPage() {
       setConfigMessage(null);
       const res = await api.startGitHubOAuth();
       if (res?.authorization_url) {
+        if (isDesktop) {
+          try {
+            // @ts-ignore
+            const { open } = await import("@tauri-apps/plugin-shell");
+            await open(res.authorization_url);
+          } catch {
+            window.open(res.authorization_url, "_blank");
+          }
+          setConfigMessage("Opened GitHub connection in your browser. Complete authorization in your browser window to connect...");
+          const pollInterval = setInterval(async () => {
+            try {
+              const conns = await api.listGitHubConnections();
+              if (conns && conns.length > 0) {
+                clearInterval(pollInterval);
+                setConfigMessage("GitHub account connected successfully!");
+                setIsConnectingGitHub(false);
+                await loadData();
+              }
+            } catch {
+              // Keep polling
+            }
+          }, 2000);
+          setTimeout(() => {
+            clearInterval(pollInterval);
+            setIsConnectingGitHub(false);
+          }, 120000);
+          return;
+        }
+
         window.location.href = res.authorization_url;
       }
     } catch (err: unknown) {

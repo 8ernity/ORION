@@ -71,10 +71,21 @@ export function BackendConnectionModal({
               className="w-full text-left rounded border border-[#2D2D2D] bg-[#1E1E1E] p-2 hover:border-[#10A37F]/50 transition-colors"
             >
               <div className="text-xs font-medium text-white flex items-center justify-between">
-                <span>Local Development Server</span>
-                <span className="text-[10px] text-[#10A37F]">Default Local</span>
+                <span>Local Server (Port 8000)</span>
+                <span className="text-[10px] text-[#10A37F]">Default Port</span>
               </div>
               <div className="text-[11px] font-mono text-[#888]">http://127.0.0.1:8000</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTargetUrl("http://127.0.0.1:8001")}
+              className="w-full text-left rounded border border-[#2D2D2D] bg-[#1E1E1E] p-2 hover:border-[#10A37F]/50 transition-colors"
+            >
+              <div className="text-xs font-medium text-white flex items-center justify-between">
+                <span>Local Server (Port 8001)</span>
+                <span className="text-[10px] text-[#4CAF74]">Multi-app Fallback</span>
+              </div>
+              <div className="text-[11px] font-mono text-[#888]">http://127.0.0.1:8001</div>
             </button>
           </div>
 

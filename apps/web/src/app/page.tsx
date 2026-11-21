@@ -109,7 +109,7 @@ function OrionHomeContent() {
     }
   }, [sessionQueryId]);
 
-  // Listen for "orion:new-task" event from sidebar
+  // Listen for "orion:new-task" and "orion:session-selected" events from sidebar
   useEffect(() => {
     const handleNewTaskEvent = () => {
       setCurrentSessionId(null);
@@ -120,17 +120,29 @@ function OrionHomeContent() {
         window.history.pushState(null, "", "/");
       }
     };
+
+    const handleSessionSelectedEvent = (e: Event) => {
+      const custom = e as CustomEvent<{ sessionId: string }>;
+      if (custom.detail?.sessionId) {
+        void loadSession(custom.detail.sessionId);
+      }
+    };
+
     window.addEventListener("orion:new-task", handleNewTaskEvent);
-    return () => window.removeEventListener("orion:new-task", handleNewTaskEvent);
+    window.addEventListener("orion:session-selected", handleSessionSelectedEvent);
+    return () => {
+      window.removeEventListener("orion:new-task", handleNewTaskEvent);
+      window.removeEventListener("orion:session-selected", handleSessionSelectedEvent);
+    };
   }, []);
 
   async function loadSession(id: string) {
     try {
+      setCurrentSessionId(id);
       const [sess, msgs] = await Promise.all([
         api.getSession(id),
         api.listMessages(id),
       ]);
-      setCurrentSessionId(sess.id);
       setCurrentSession(sess);
       setMessages(msgs);
       if (sess.model) {
@@ -183,6 +195,7 @@ function OrionHomeContent() {
         if (typeof window !== "undefined") {
           window.history.pushState(null, "", `/?session=${session.id}`);
           window.dispatchEvent(new CustomEvent("orion:session-created", { detail: session }));
+          window.dispatchEvent(new CustomEvent("orion:session-selected", { detail: { sessionId: session.id } }));
         }
         setPrompt("");
         setSubmitting(false);
@@ -225,6 +238,7 @@ function OrionHomeContent() {
     setPrompt("");
     if (typeof window !== "undefined") {
       window.history.pushState(null, "", "/");
+      window.dispatchEvent(new CustomEvent("orion:new-task"));
     }
   };
 

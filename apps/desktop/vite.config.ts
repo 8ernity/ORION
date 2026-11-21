@@ -15,6 +15,11 @@ export default defineConfig({
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "@web": path.resolve(__dirname, "../web/src"),
+      "@tauri-apps/api": path.resolve(__dirname, "./node_modules/@tauri-apps/api"),
+      "@tauri-apps/plugin-shell": path.resolve(__dirname, "./node_modules/@tauri-apps/plugin-shell"),
+      "next/image": path.resolve(__dirname, "./src/shims/next-image.tsx"),
+      "next/link": path.resolve(__dirname, "./src/shims/next-link.tsx"),
+      "next/navigation": path.resolve(__dirname, "./src/shims/next-navigation.ts"),
     },
   },
   build: {

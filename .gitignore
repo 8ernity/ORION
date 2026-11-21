@@ -42,6 +42,9 @@ htmlcov/
 # Rust / Tauri
 target/
 src-tauri/target/
+orion-desktop.exe
+uninstall.exe
+WebView2Loader.dll
 
 # Node / Frontend
 node_modules/

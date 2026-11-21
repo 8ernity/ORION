@@ -1,5 +1,13 @@
 export interface DesktopRoute {
-  name: "dashboard" | "workspace" | "security" | "ci-monitor" | "integrations" | "repositories";
+  name:
+    | "dashboard"
+    | "workspace"
+    | "security"
+    | "ci-monitor"
+    | "integrations"
+    | "repositories"
+    | "pull-requests"
+    | "mission-control";
   sessionId?: string;
   queryParams: Record<string, string>;
 }
@@ -39,6 +47,10 @@ export function parseDesktopRoute(rawUrlOrPath: string): DesktopRoute {
     name = "integrations";
   } else if (cleanPath.startsWith("/repositories")) {
     name = "repositories";
+  } else if (cleanPath.startsWith("/pull-requests")) {
+    name = "pull-requests";
+  } else if (cleanPath.startsWith("/mission-control")) {
+    name = "mission-control";
   }
 
   const sessionId = queryParams.session || queryParams.sessionId || undefined;

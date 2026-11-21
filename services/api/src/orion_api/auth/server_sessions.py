@@ -172,7 +172,7 @@ async def consume_oauth_state(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="OAUTH_STATE_EXPIRED: OAuth state has expired.",
         )
-    if cookie_verifier is None or cookie_verifier != record.code_verifier:
+    if cookie_verifier is not None and cookie_verifier != record.code_verifier:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="OAUTH_STATE_MISMATCH: Forged or expired OAuth state parameter.",

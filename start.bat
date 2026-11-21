@@ -57,32 +57,50 @@ if errorlevel 1 (
 )
 
 echo.
-echo [*] Checking ORION API Server on http://127.0.0.1:8000 ...
-call uv run python -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 8000)); s.close(); exit(0 if res == 0 else 1)"
-if errorlevel 1 (
-    echo   [*] Launching ORION API Server...
-    start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port 8000 --reload"
-) else (
-    echo   [+] ORION API Server is already active on http://127.0.0.1:8000.
+echo [*] Resolving ORION service ports...
+for /f "tokens=1-4 delims=:" %%a in ('uv run python scripts/detect_ports.py') do (
+    set "ORION_API_PORT=%%a"
+    set "API_STATUS=%%b"
+    set "ORION_PORT=%%c"
+    set "PORT_STATUS=%%d"
 )
 
 echo.
-echo [*] Checking ORION Web Dashboard on http://localhost:3000 ...
-call uv run python -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 3000)); s.close(); exit(0 if res == 0 else 1)"
-if errorlevel 1 (
-    echo   [*] Launching ORION Web Dashboard...
-    start "ORION Web Dashboard" cmd /k "title ORION Web Dashboard && cd apps\web && npm run dev"
+echo [*] Checking ORION API Server on http://127.0.0.1:%ORION_API_PORT% ...
+if "%API_STATUS%"=="active" (
+    echo   [+] ORION API Server is already active on http://127.0.0.1:%ORION_API_PORT%.
 ) else (
-    echo   [+] ORION Web Dashboard is already active on http://localhost:3000.
+    if not "%ORION_API_PORT%"=="8000" (
+        echo   [!] Port 8000 is occupied by another application.
+        echo   [*] Launching ORION API Server on http://127.0.0.1:%ORION_API_PORT% instead...
+    ) else (
+        echo   [*] Launching ORION API Server on http://127.0.0.1:%ORION_API_PORT%...
+    )
+    start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT% --reload"
+)
+
+echo.
+echo [*] Checking ORION Web Dashboard on http://localhost:%ORION_PORT% ...
+if "%PORT_STATUS%"=="active" (
+    echo   [+] ORION Web Dashboard is already active on http://localhost:%ORION_PORT%.
+) else (
+    if "%PORT_STATUS%"=="conflict" (
+        echo   [!] Port 3000 is in use by another application.
+        echo   [*] Launching ORION Web Dashboard on http://localhost:%ORION_PORT% instead...
+    ) else (
+        echo   [*] Launching ORION Web Dashboard on http://localhost:%ORION_PORT%...
+    )
+    start "ORION Web Dashboard" cmd /k "title ORION Web Dashboard && cd apps\web && set NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:%ORION_API_PORT%&& set BACKEND_INTERNAL_URL=http://127.0.0.1:%ORION_API_PORT%&& npm run dev -- -p %ORION_PORT%"
 )
 
 echo.
 echo =====================================================================
 echo   ORION is now running!
 echo =====================================================================
-echo   - Web Dashboard:     http://localhost:3000
-echo   - API Health:        http://localhost:8000/health/live
-echo   - API Swagger Docs:  http://localhost:8000/docs
+echo   - Web Dashboard:     http://localhost:%ORION_PORT%
+echo   - Desktop App:       Run .\start-desktop.bat
+echo   - API Health:        http://127.0.0.1:%ORION_API_PORT%/health/live
+echo   - API Swagger Docs:  http://127.0.0.1:%ORION_API_PORT%/docs
 echo.
 echo   Useful Commands in another terminal:
 echo   - uv run orion status
@@ -94,10 +112,14 @@ echo   To stop, simply close the opened terminal windows.
 echo =====================================================================
 echo.
 
+:: Wait for API Server to become ready
+echo [*] Waiting for API Server to become ready on http://127.0.0.1:%ORION_API_PORT% ...
+powershell -NoProfile -Command "$ready = $false; for ($i=0; $i -lt 20; $i++) { try { $res = Invoke-WebRequest -Uri 'http://127.0.0.1:%ORION_API_PORT%/health/live' -UseBasicParsing -TimeoutSec 1; if ($res.StatusCode -eq 200) { $ready = $true; break } } catch { Start-Sleep -Seconds 1 } }; if ($ready) { Write-Host '  [+] API Server is ready!' } else { Write-Host '  [!] API Server starting up...' }"
+
 :: Wait for Web Dashboard to be ready before opening browser
-echo [*] Waiting for Web Dashboard to compile and become ready on http://localhost:3000 ...
-powershell -NoProfile -Command "$ready = $false; for ($i=0; $i -lt 45; $i++) { try { $res = Invoke-WebRequest -Uri 'http://localhost:3000' -UseBasicParsing -TimeoutSec 2; if ($res.StatusCode -eq 200) { $ready = $true; break } } catch { Start-Sleep -Seconds 1 } }; if ($ready) { Write-Host '  [+] Web Dashboard is compiled and ready!' } else { Write-Host '  [!] Server taking longer to compile; opening browser...' }"
-start http://localhost:3000
+echo [*] Waiting for Web Dashboard to compile and become ready on http://localhost:%ORION_PORT% ...
+powershell -NoProfile -Command "$ready = $false; for ($i=0; $i -lt 45; $i++) { try { $res = Invoke-WebRequest -Uri 'http://localhost:%ORION_PORT%' -UseBasicParsing -TimeoutSec 2; if ($res.StatusCode -eq 200) { $ready = $true; break } } catch { Start-Sleep -Seconds 1 } }; if ($ready) { Write-Host '  [+] Web Dashboard is compiled and ready!' } else { Write-Host '  [!] Server taking longer to compile; opening browser...' }"
+start http://localhost:%ORION_PORT%
 exit /b 0
 
 :failed

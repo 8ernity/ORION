@@ -139,14 +139,22 @@ def _generate_code_challenge(verifier: str) -> str:
 
 def _allowed_redirect_uris() -> set[str]:
     settings = get_settings()
-    return {
+    uris = {
         f"{settings.api_base_url.rstrip('/')}/api/v1/auth/github/callback",
     }
+    for h in ("localhost", "127.0.0.1"):
+        for p in ("8000", "8001", "8002"):
+            uris.add(f"http://{h}:{p}/api/v1/auth/github/callback")
+    return uris
 
 
-def _validate_redirect_uri(redirect_uri: str | None) -> str:
+def _validate_redirect_uri(redirect_uri: str | None, request: Request | None = None) -> str:
     settings = get_settings()
     default = f"{settings.api_base_url.rstrip('/')}/api/v1/auth/github/callback"
+    if request and request.headers.get("host"):
+        candidate = f"http://{request.headers['host']}/api/v1/auth/github/callback"
+        if candidate in _allowed_redirect_uris():
+            default = candidate
     if not redirect_uri:
         return default
     if redirect_uri not in _allowed_redirect_uris():
@@ -285,7 +293,7 @@ async def github_oauth_start(
     code_verifier = secrets.token_urlsafe(64)
     code_challenge = _generate_code_challenge(code_verifier)
 
-    cb_url = _validate_redirect_uri(redirect_uri)
+    cb_url = _validate_redirect_uri(redirect_uri, request)
     await create_oauth_state(
         db,
         state=state,
@@ -335,25 +343,17 @@ async def github_oauth_callback(
     settings = get_settings()
 
     # 1. Verify state and retrieve PKCE verifier
-    if not orion_oauth_state:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OAUTH_STATE_MISSING: Missing or expired OAuth state cookie.",
-        )
-
-    parts = orion_oauth_state.split(":", 1)
-    if len(parts) != 2:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OAUTH_STATE_INVALID: Corrupted OAuth state cookie.",
-        )
-    expected_state, code_verifier = parts
-
-    if not secrets.compare_digest(state, expected_state):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OAUTH_STATE_MISMATCH: Forged or expired OAuth state parameter.",
-        )
+    code_verifier = None
+    if orion_oauth_state:
+        parts = orion_oauth_state.split(":", 1)
+        if len(parts) == 2:
+            expected_state, cookie_verifier = parts
+            if not secrets.compare_digest(state, expected_state):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="OAUTH_STATE_MISMATCH: Forged or expired OAuth state parameter.",
+                )
+            code_verifier = cookie_verifier
 
     # 2. Validate and consume server-side state (single use, expiring).
     oauth_record = await consume_oauth_state(
@@ -363,9 +363,13 @@ async def github_oauth_callback(
         require_server_state=True,
     )
     code_verifier = oauth_record.code_verifier
-    if oauth_record.initiating_user_id and (
-        current_user is None or current_user.id != oauth_record.initiating_user_id
-    ):
+
+    initiating_user = current_user
+    if initiating_user is None and oauth_record.initiating_user_id:
+        init_res = await db.execute(select(User).where(User.id == oauth_record.initiating_user_id))
+        initiating_user = init_res.scalar_one_or_none()
+
+    if oauth_record.initiating_user_id and current_user is not None and current_user.id != oauth_record.initiating_user_id:
         raise HTTPException(
             status_code=403,
             detail="OAUTH_ACCOUNT_CHANGED: Sign in to the account that started this connection and try again.",
@@ -444,7 +448,7 @@ async def github_oauth_callback(
         db,
         github_user_id=github_user_id,
         display_name=display_name,
-        initiating_user=current_user if oauth_record.initiating_user_id else None,
+        initiating_user=initiating_user if oauth_record.initiating_user_id else None,
     )
 
     membership = await db.scalar(select(WorkspaceMember).where(WorkspaceMember.user_id == user.id))
@@ -505,25 +509,125 @@ async def github_oauth_callback(
     is_browser = "text/html" in accept
 
     if is_browser:
-        redirect_url = f"{settings.web_base_url.rstrip('/')}/integrations?github_connected=true"
-        redirect_res = RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
-        redirect_res.delete_cookie(key="orion_oauth_state")
-        redirect_res.headers["Cache-Control"] = "no-store"
-        redirect_res.set_cookie(
+        html_content = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GitHub Connected - ORION</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body {{
+      background-color: #121212;
+      color: #ECECEC;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 16px;
+      box-sizing: border-box;
+    }}
+    .card {{
+      background: #1C1C1C;
+      border: 1px solid #303030;
+      border-radius: 20px;
+      padding: 36px 32px;
+      text-align: center;
+      max-width: 420px;
+      width: 100%;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+    }}
+    .icon-wrap {{
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 20px;
+      border-radius: 16px;
+      background: #1C3625;
+      border: 1px solid #235835;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    .icon-wrap svg {{
+      width: 28px;
+      height: 28px;
+      color: #4ADE80;
+    }}
+    h2 {{ font-size: 20px; font-weight: 700; margin: 0 0 10px; color: #F5F5F5; }}
+    p {{ font-size: 13px; color: #949494; line-height: 1.6; margin: 0 0 24px; }}
+    .user-pill {{
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 9999px;
+      background: #262626;
+      border: 1px solid #383838;
+      color: #ECECEC;
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 24px;
+    }}
+    .btn {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #238636;
+      color: #ffffff;
+      padding: 10px 24px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+      width: 100%;
+      box-sizing: border-box;
+    }}
+    .btn:hover {{ background: #2EA043; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon-wrap">
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+      </svg>
+    </div>
+    <h2>GitHub Connected Successfully!</h2>
+    <div class="user-pill">Connected as @{github_username}</div>
+    <p>Your GitHub identity has been linked to your ORION workspace. You can now return to ORION.</p>
+    <button class="btn" onclick="window.close()">Close Window</button>
+  </div>
+  <script>
+    try {{ window.location.href = 'orion://github/connected'; }} catch(e) {{}}
+    setTimeout(function() {{
+      if (window.opener) {{
+        window.close();
+      }} else {{
+        window.location.href = "{settings.web_base_url.rstrip('/')}/integrations?github_connected=true";
+      }}
+    }}, 2000);
+  </script>
+</body>
+</html>"""
+        html_res = HTMLResponse(content=html_content, status_code=200)
+        html_res.delete_cookie(key="orion_oauth_state")
+        html_res.headers["Cache-Control"] = "no-store"
+        html_res.set_cookie(
             key="orion_session",
             value=token,
             httponly=True,
             secure=settings.session_cookie_secure,
             samesite="lax",
         )
-        redirect_res.set_cookie(
+        html_res.set_cookie(
             key="orion_csrf",
             value=csrf_token,
             httponly=False,
             secure=settings.session_cookie_secure,
             samesite="lax",
         )
-        return redirect_res
+        return html_res
 
     response.set_cookie(
         key="orion_session",

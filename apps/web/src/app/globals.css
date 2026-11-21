@@ -3,6 +3,15 @@
 @source "../components/landing";
 @source "../**/*.{js,ts,jsx,tsx,mdx}";
 
+html,
+body {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
 :root {
   --bg-primary: #171717;
   --bg-sidebar: #202020;

@@ -51,6 +51,60 @@ export function Sidebar() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAllRepos, setShowAllRepos] = useState(false);
 
+  // Active session tracking state (reactive to clicks, URL query, and custom events)
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      const parts = window.location.pathname.split("/workspace/");
+      if (parts[1]) return parts[1];
+      return new URLSearchParams(window.location.search).get("session");
+    }
+    return null;
+  });
+
+  // Keep activeSessionId synchronized with pathname, popstate, orion:session-selected, and orion:new-task
+  useEffect(() => {
+    const syncActiveSession = () => {
+      if (typeof window !== "undefined") {
+        if (pathname.startsWith("/workspace/")) {
+          const parts = pathname.split("/workspace/");
+          if (parts[1]) {
+            setActiveSessionId(parts[1]);
+            return;
+          }
+        }
+        const sess = new URLSearchParams(window.location.search).get("session");
+        setActiveSessionId(sess);
+      }
+    };
+
+    syncActiveSession();
+
+    const handleSessionSelected = (e: Event) => {
+      const custom = e as CustomEvent<{ sessionId: string }>;
+      if (custom.detail?.sessionId) {
+        setActiveSessionId(custom.detail.sessionId);
+      }
+    };
+
+    const handleNewTaskEvent = () => {
+      setActiveSessionId(null);
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("popstate", syncActiveSession);
+      window.addEventListener("orion:session-selected", handleSessionSelected);
+      window.addEventListener("orion:new-task", handleNewTaskEvent);
+    }
+
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("popstate", syncActiveSession);
+        window.removeEventListener("orion:session-selected", handleSessionSelected);
+        window.removeEventListener("orion:new-task", handleNewTaskEvent);
+      }
+    };
+  }, [pathname]);
+
   useEffect(() => {
     const saved = localStorage.getItem("orion_sidebar_collapsed");
     if (saved !== null) {
@@ -102,11 +156,22 @@ export function Sidebar() {
 
   if (pathname === "/landing") return null;
 
+  const handleSelectSession = (sessionId: string) => {
+    setActiveSessionId(sessionId);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("orion:session-selected", { detail: { sessionId } })
+      );
+    }
+    router.push(`/?session=${sessionId}`);
+  };
+
   const handleNewTask = () => {
-    router.push("/");
+    setActiveSessionId(null);
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("orion:new-task"));
     }
+    router.push("/");
   };
 
   const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
@@ -114,7 +179,11 @@ export function Sidebar() {
     try {
       await api.deleteSession(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
-      if (pathname.includes(id)) {
+      if (activeSessionId === id || pathname.includes(id)) {
+        setActiveSessionId(null);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("orion:new-task"));
+        }
         router.push("/");
       }
     } catch (err) {
@@ -394,12 +463,12 @@ export function Sidebar() {
                 ) : (
                   filteredSessions.map((s) => {
                     const isCurrent =
-                      pathname === `/workspace/${s.id}` ||
-                      (pathname === "/" && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("session") === s.id);
+                      activeSessionId === s.id ||
+                      pathname === `/workspace/${s.id}`;
                     return (
                       <div
                         key={s.id}
-                        onClick={() => router.push(`/?session=${s.id}`)}
+                        onClick={() => handleSelectSession(s.id)}
                         className={`group flex items-center justify-between rounded-md px-2 py-1.5 text-xs cursor-pointer transition ${
                           isCurrent
                             ? "bg-[#2F2F2F] text-[#F5F5F5] font-medium border-l-2 border-[#10A37F]"

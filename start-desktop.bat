@@ -1,0 +1,53 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+title ORION Desktop App Launcher
+
+echo =====================================================================
+echo       ORION - Autonomous Security Monitoring Desktop App
+echo =====================================================================
+echo.
+
+:: 1. Check if backend API server is running
+echo [*] Resolving ORION API Server port...
+for /f "tokens=1,2 delims=:" %%a in ('uv run python scripts/detect_ports.py --api-only') do (
+    set "ORION_API_PORT=%%a"
+    set "API_STATUS=%%b"
+)
+
+echo [*] Checking ORION API Server on http://127.0.0.1:%ORION_API_PORT% ...
+if "%API_STATUS%"=="active" (
+    echo   [+] ORION API Server is active on http://127.0.0.1:%ORION_API_PORT%.
+) else (
+    echo   [*] Launching ORION API Server on http://127.0.0.1:%ORION_API_PORT%...
+    start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT%"
+    echo   [*] Waiting for API Server to become ready...
+    powershell -NoProfile -Command "for ($i=0; $i -lt 20; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:%ORION_API_PORT%/health/live' -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200) { break } } catch { Start-Sleep -Seconds 1 } }"
+)
+
+:: 2. Launch the desktop executable
+set "EXE_PATH=orion-desktop.exe"
+if not exist "%EXE_PATH%" (
+    set "EXE_PATH=apps\desktop\src-tauri\target\debug\orion-desktop.exe"
+)
+if not exist "%EXE_PATH%" (
+    set "EXE_PATH=apps\desktop\src-tauri\target\release\orion-desktop.exe"
+)
+
+if exist "%EXE_PATH%" (
+    echo.
+    echo [+] Launching ORION Desktop Application...
+    start "" "%EXE_PATH%"
+    echo.
+    echo =====================================================================
+    echo   ORION Desktop App is running!
+    echo   - Executable: %EXE_PATH%
+    echo   - Connected API: http://127.0.0.1:%ORION_API_PORT%
+    echo =====================================================================
+) else (
+    echo [ERROR] Could not find orion-desktop.exe.
+    echo Please build it first with: npm run desktop:build
+    pause
+    exit /b 1
+)

@@ -10,6 +10,7 @@ import {
   CheckCircle,
   AlertCircle,
   Loader2,
+  Laptop,
 } from "lucide-react";
 import { useAuth } from "./AuthProvider";
 import { getSupabaseClient, setSupabaseAccessToken } from "../../lib/supabase";
@@ -32,8 +33,31 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [password, setPassword] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
+  const [awaitingOAuth, setAwaitingOAuth] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Detect desktop Tauri shell vs full browser viewport
+  const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const containerClass = isDesktop ? "h-full w-full" : "h-screen w-screen";
+
+  // Auto-detect login after launching browser OAuth
+  React.useEffect(() => {
+    if (!awaitingOAuth) return;
+    const interval = setInterval(async () => {
+      try {
+        const syncedUser = await api.syncDesktopLocalSession();
+        if (syncedUser) {
+          setSuccess(`Connected as ${syncedUser.display_name}! Entering workspace...`);
+          setSessionUser(syncedUser);
+          setAwaitingOAuth(false);
+        }
+      } catch {
+        // Still awaiting browser authentication
+      }
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [awaitingOAuth, setSessionUser]);
 
   // 1. Landing page is public
   if (pathname === "/landing") {
@@ -43,7 +67,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // 2. Loading state: sleek verification splash
   if (loading) {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#121212] text-[#F5F5F5] select-none">
+      <div className={`flex ${containerClass} flex-col items-center justify-center bg-[#121212] text-[#F5F5F5] select-none`}>
         <div className="relative flex flex-col items-center">
           <div className="relative mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-[#1A1A1A] border border-[#303030] shadow-[0_0_40px_rgba(76,175,116,0.15)] animate-pulse">
             <Image
@@ -69,7 +93,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // 3. Authenticated: Render protected app layout
   if (user) {
     return (
-      <div className="flex h-screen w-screen overflow-hidden">
+      <div className={`flex ${containerClass} overflow-hidden`}>
         <Sidebar />
         <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden bg-[#171717]">
           {children}
@@ -137,7 +161,25 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // 5. Social SSO (Google & GitHub)
+  // 5. Desktop Local Workspace Quick Connect
+  const handleDesktopSync = async () => {
+    setError(null);
+    setSuccess(null);
+    setSubmitting(true);
+    try {
+      setSuccess("Connecting with local workspace session...");
+      const syncedUser = await api.syncDesktopLocalSession();
+      setSuccess(`Connected as ${syncedUser.display_name}! Entering workspace...`);
+      setSessionUser(syncedUser);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to connect to local workspace session";
+      setError(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // 6. Social SSO (Google & GitHub)
   const handleOAuth = async (provider: "github" | "google") => {
     setError(null);
     setSuccess(null);
@@ -146,6 +188,39 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       const sb = getSupabaseClient();
       if (!sb) {
         setError("Authentication service is not connected yet. Please check .env configuration.");
+        return;
+      }
+
+      if (isDesktop) {
+        // In Desktop Tauri shell:
+        // Do NOT navigate WebView2 internally (which causes Google disallowed_useragent and ERR_CONNECTION_REFUSED on localhost:1420).
+        // Instead, route callback to the live local API server callback endpoint (/auth/callback).
+        const apiBase = api.baseUrl.replace(/\/+$/, "");
+        const redirectTo = `${apiBase}/auth/callback`;
+        const { data, error: oauthError } = await sb.auth.signInWithOAuth({
+          provider,
+          options: {
+            redirectTo,
+            skipBrowserRedirect: true,
+            ...(provider === "github" ? { scopes: "read:user user:email" } : {}),
+          },
+        });
+
+        if (oauthError) throw oauthError;
+
+        if (data?.url) {
+          try {
+            // @ts-ignore
+            const { open } = await import("@tauri-apps/plugin-shell");
+            await open(data.url);
+          } catch {
+            window.open(data.url, "_blank");
+          }
+          setAwaitingOAuth(true);
+          setSuccess(
+            `Opened ${provider === "google" ? "Google" : "GitHub"} in your browser. Complete sign-in in your browser window to enter ORION.`
+          );
+        }
         return;
       }
 
@@ -171,7 +246,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen w-screen flex flex-col items-center justify-center bg-[#121212] text-[#F5F5F5] p-4 relative overflow-y-auto selection:bg-[#4CAF74]/30">
+    <div className={`min-h-full ${containerClass} flex flex-col items-center justify-center bg-[#121212] text-[#F5F5F5] p-4 relative overflow-y-auto selection:bg-[#4CAF74]/30`}>
       {/* Background ambient radial glow */}
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
         <div className="h-[480px] w-[480px] rounded-full bg-[#4CAF74]/5 blur-[120px]" />
@@ -249,6 +324,21 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             <div className="mb-4 p-3 rounded-xl bg-[#1C3625]/90 border border-[#235835] text-[#4ADE80] text-xs flex items-start gap-2.5 animate-in fade-in duration-150">
               <CheckCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <div className="leading-relaxed">{success}</div>
+            </div>
+          )}
+
+          {/* Desktop Instant Connect */}
+          {isDesktop && (
+            <div className="mb-4">
+              <button
+                type="button"
+                onClick={handleDesktopSync}
+                disabled={submitting}
+                className="w-full flex items-center justify-center gap-2.5 py-2.5 px-3 rounded-xl bg-[#1C3625] hover:bg-[#23452f] active:scale-[0.99] border border-[#235835] text-[#4ADE80] font-medium text-xs transition duration-150 disabled:opacity-50 cursor-pointer shadow-md"
+              >
+                <Laptop className="h-4 w-4 shrink-0 text-[#4ADE80]" />
+                <span>Connect with Active Local Session</span>
+              </button>
             </div>
           )}
 

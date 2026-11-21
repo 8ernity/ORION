@@ -84,7 +84,7 @@ export function DesktopHeader({
           <span>Connection</span>
         </button>
         <a
-          href="http://localhost:3000"
+          href={backendUrl.includes("8001") ? "http://localhost:3001" : "http://localhost:3000"}
           target="_blank"
           rel="noreferrer"
           className="flex items-center gap-1 rounded px-2 py-1 text-[#888] hover:text-[#58A6FF] hover:bg-[#222] transition-colors"
