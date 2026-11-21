@@ -1,5 +1,7 @@
 """Health and readiness check endpoints."""
 
+import shutil
+import subprocess
 import time
 
 import httpx
@@ -159,5 +161,22 @@ async def readiness_probe(response: Response) -> ReadinessResponse:
     overall_status = "ready" if all_ready else "not_ready"
     if not all_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    # 3. Check Sandbox Docker availability (informational in readiness response)
+    docker_exe = shutil.which("docker")
+    docker_ok = False
+    if docker_exe:
+        try:
+            res = subprocess.run(["docker", "info"], capture_output=True, timeout=2.0)
+            docker_ok = res.returncode == 0
+        except Exception:
+            docker_ok = False
+    deps.append(
+        DependencyStatus(
+            name="sandbox_docker",
+            status="ok" if docker_ok else "unavailable",
+            details={"docker_available": docker_ok},
+        )
+    )
 
     return ReadinessResponse(status=overall_status, dependencies=deps)

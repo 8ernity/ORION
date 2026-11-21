@@ -50,6 +50,60 @@ export function Sidebar() {
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAllRepos, setShowAllRepos] = useState(false);
+  const [sandboxStatus, setSandboxStatus] = useState<{
+    label: string;
+    dotColor: string;
+  }>({
+    label: "Checking Sandbox...",
+    dotColor: "bg-[#888888]",
+  });
+
+  useEffect(() => {
+    let mounted = true;
+    const checkSandboxHealth = async () => {
+      try {
+        const res = await fetch("http://127.0.0.1:8001/health/ready").catch(() => null);
+        if (!res) {
+          if (mounted) {
+            setSandboxStatus({
+              label: "Backend Offline",
+              dotColor: "bg-[#EF4444]",
+            });
+          }
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        const dockerDep = data?.dependencies?.find((d: { name: string }) => d.name === "sandbox_docker");
+        const isDockerOk = dockerDep?.details?.docker_available === true;
+        if (mounted) {
+          if (isDockerOk) {
+            setSandboxStatus({
+              label: "Sandbox Online (Docker)",
+              dotColor: "bg-[#4CAF74]",
+            });
+          } else {
+            setSandboxStatus({
+              label: "Docker Unavailable",
+              dotColor: "bg-[#F59E0B]",
+            });
+          }
+        }
+      } catch {
+        if (mounted) {
+          setSandboxStatus({
+            label: "Backend Offline",
+            dotColor: "bg-[#EF4444]",
+          });
+        }
+      }
+    };
+    void checkSandboxHealth();
+    const interval = setInterval(checkSandboxHealth, 15000);
+    return () => {
+      mounted = false;
+      clearInterval(interval);
+    };
+  }, []);
 
   // Active session tracking state (reactive to clicks, URL query, and custom events)
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
@@ -566,8 +620,8 @@ export function Sidebar() {
           <div className="p-2.5 border-t border-[#303030] bg-[#1D1D1D] shrink-0">
             <div className="flex items-center justify-between text-[11px]">
               <div className="flex items-center gap-2 text-[#949494]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#4CAF74]" />
-                <span>Isolated Sandbox Online</span>
+                <span className={`h-1.5 w-1.5 rounded-full ${sandboxStatus.dotColor}`} />
+                <span>{sandboxStatus.label}</span>
               </div>
               <span className="font-mono text-[#666666]">v0.3.0</span>
             </div>

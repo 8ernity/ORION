@@ -1,15 +1,18 @@
 """Authentication endpoints for user session and identity resolution."""
 
+import hashlib
 import hmac
+import secrets
+from datetime import datetime, timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from orion_api.auth.dependencies import get_current_user, get_current_user_optional
 from orion_api.auth.server_sessions import create_auth_session, revoke_auth_session
 from orion_api.auth.session import generate_csrf_token, sign_token
 from orion_api.config import get_settings
-from orion_api.db.models import User, Workspace, WorkspaceMember
+from orion_api.db.models import OAuthState, User, Workspace, WorkspaceMember
 from orion_api.db.session import get_db
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -61,6 +64,31 @@ class DevLoginRequest(BaseModel):
 class LoginResponse(BaseModel):
     csrf_token: str
     user: CurrentUserResponse
+
+
+class DesktopPairingInitiateRequest(BaseModel):
+    client_challenge: str = Field(..., min_length=32, max_length=128)
+
+
+class DesktopPairingInitiateResponse(BaseModel):
+    pairing_id: str
+    authorize_url: str
+    expires_in_seconds: int = 300
+
+
+class DesktopPairingAuthorizeRequest(BaseModel):
+    pairing_id: str
+
+
+class DesktopPairingAuthorizeResponse(BaseModel):
+    status: str = "authorized"
+    one_time_code: str
+
+
+class DesktopPairingExchangeRequest(BaseModel):
+    pairing_id: str
+    client_nonce: str
+    code: str | None = None
 
 
 @router.get("/me", response_model=CurrentUserResponse)
@@ -388,7 +416,9 @@ async def auth_callback() -> str:
           document.getElementById('successState').style.display = 'block';
 
           try {
-            window.location.href = 'orion://auth/callback#' + hash;
+            if (queryParams.get('code')) {
+              window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(queryParams.get('code')) + '&state=' + encodeURIComponent(queryParams.get('state') || '');
+            }
           } catch (e) {}
         } else {
           document.getElementById('loadingState').style.display = 'none';
@@ -406,52 +436,191 @@ async def auth_callback() -> str:
 </html>"""
 
 
-@router.post("/desktop/sync-local", response_model=LoginResponse)
-async def desktop_sync_local(
+@router.post("/desktop/pairing/initiate", response_model=DesktopPairingInitiateResponse)
+async def initiate_desktop_pairing(
+    req: DesktopPairingInitiateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> DesktopPairingInitiateResponse:
+    """Initiates a cryptographically bound desktop session pairing challenge."""
+    pairing_id = str(uuid4())
+    state_key = f"pair_{pairing_id}"
+    expires_at = datetime.utcnow() + timedelta(seconds=300)
+
+    state_record = OAuthState(
+        id=str(uuid4()),
+        state=state_key,
+        code_verifier=req.client_challenge,
+        expires_at=expires_at,
+    )
+    db.add(state_record)
+    await db.commit()
+
+    return DesktopPairingInitiateResponse(
+        pairing_id=pairing_id,
+        authorize_url=f"/auth/desktop/pairing?pairing_id={pairing_id}",
+        expires_in_seconds=300,
+    )
+
+
+@router.get("/desktop/pairing", response_class=HTMLResponse)
+async def desktop_pairing_page(
+    pairing_id: str = Query(...),
+    user: User | None = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    """Renders the browser-based desktop pairing approval interface."""
+    state_key = f"pair_{pairing_id}"
+    stmt = select(OAuthState).where(OAuthState.state == state_key)
+    res = await db.execute(stmt)
+    state_record = res.scalar_one_or_none()
+
+    if not state_record or state_record.consumed_at or state_record.expires_at < datetime.utcnow():
+        return HTMLResponse(
+            content="""<!DOCTYPE html><html><body style="background:#121212;color:#eee;font-family:sans-serif;text-align:center;padding:50px;">
+            <h2>Pairing Expired or Invalid</h2><p>This pairing request has expired or is invalid. Please return to ORION Desktop and retry.</p>
+            </body></html>""",
+            status_code=400,
+        )
+
+    user_name = user.display_name if user else "Not Signed In"
+    user_email = user.email or "" if user else ""
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Authorize ORION Desktop</title>
+  <style>
+    body {{ background: #121212; color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
+    .card {{ background: #1C1C1C; border: 1px solid #303030; border-radius: 16px; padding: 36px 32px; max-width: 420px; width: 100%; box-shadow: 0 20px 40px rgba(0,0,0,0.6); text-align: center; }}
+    .btn {{ display: inline-flex; align-items: center; justify-content: center; background: #238636; color: #fff; padding: 12px 24px; border-radius: 12px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; width: 100%; box-sizing: border-box; margin-top: 16px; }}
+    .btn:hover {{ background: #2EA043; }}
+    .btn-secondary {{ background: #262626; border: 1px solid #383838; color: #ECECEC; }}
+    .user-pill {{ display: inline-block; padding: 6px 14px; border-radius: 9999px; background: #262626; border: 1px solid #383838; font-size: 12px; margin: 12px 0 20px; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Authorize ORION Desktop</h2>
+    <p style="color:#949494; font-size:13px;">Allow ORION Desktop Application to access your workspaces and repositories.</p>
+    <div id="authContent">
+      <div class="user-pill">{user_name} {f'({user_email})' if user_email else ''}</div>
+      <button class="btn" id="authorizeBtn" onclick="doAuthorize()">Authorize Desktop Application</button>
+    </div>
+    <div id="resultContent" style="display:none; margin-top:20px;">
+      <h3 style="color:#4ADE80;">Desktop Paired Successfully!</h3>
+      <p style="color:#949494; font-size:13px;">You can now close this browser tab and return to ORION Desktop.</p>
+      <button class="btn btn-secondary" onclick="window.close()">Close Window</button>
+    </div>
+  </div>
+  <script>
+    async function doAuthorize() {{
+      const btn = document.getElementById('authorizeBtn');
+      btn.disabled = true;
+      btn.textContent = 'Authorizing...';
+      try {{
+        const res = await fetch('/auth/desktop/pairing/authorize', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ pairing_id: '{pairing_id}' }})
+        }});
+        if (!res.ok) {{
+          const err = await res.json().catch(() => ({{ detail: 'Authorization failed' }}));
+          alert(err.detail || 'Authorization failed. Please ensure you are logged into ORION in this browser.');
+          btn.disabled = false;
+          btn.textContent = 'Retry Authorization';
+          return;
+        }}
+        const data = await res.json();
+        document.getElementById('authContent').style.display = 'none';
+        document.getElementById('resultContent').style.display = 'block';
+        if (data.one_time_code) {{
+          try {{
+            window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(data.one_time_code) + '&state={pairing_id}';
+          }} catch(e) {{}}
+        }}
+      }} catch (e) {{
+        alert('Network error authorizing desktop pairing.');
+        btn.disabled = false;
+        btn.textContent = 'Retry Authorization';
+      }}
+    }}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
+
+
+@router.post("/desktop/pairing/authorize", response_model=DesktopPairingAuthorizeResponse)
+async def authorize_desktop_pairing(
+    req: DesktopPairingAuthorizeRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DesktopPairingAuthorizeResponse:
+    """Authorizes an active pairing challenge with the authenticated web user identity."""
+    state_key = f"pair_{req.pairing_id}"
+    stmt = select(OAuthState).where(OAuthState.state == state_key)
+    res = await db.execute(stmt)
+    state_record = res.scalar_one_or_none()
+
+    if not state_record:
+        raise HTTPException(status_code=404, detail="PAIRING_NOT_FOUND: Invalid or expired pairing request.")
+    if state_record.consumed_at or state_record.expires_at < datetime.utcnow():
+        raise HTTPException(status_code=410, detail="PAIRING_EXPIRED: Pairing request has expired.")
+
+    one_time_code = secrets.token_urlsafe(32)
+    state_record.initiating_user_id = user.id
+    state_record.redirect_uri = one_time_code
+    await db.commit()
+
+    return DesktopPairingAuthorizeResponse(status="authorized", one_time_code=one_time_code)
+
+
+@router.post("/desktop/pairing/exchange", response_model=LoginResponse)
+async def exchange_desktop_pairing(
+    req: DesktopPairingExchangeRequest,
     response: Response,
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Synchronizes a desktop client on loopback with the primary active local workspace user."""
-    settings = get_settings()
-    client_host = request.client.host if request.client else "unknown"
-    is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "testclient", "testserver")
+    """Redeems an authorized pairing challenge with proof-of-possession of the client nonce."""
+    state_key = f"pair_{req.pairing_id}"
+    stmt = select(OAuthState).where(OAuthState.state == state_key)
+    res = await db.execute(stmt)
+    state_record = res.scalar_one_or_none()
 
-    if not is_loopback:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="DESKTOP_SYNC_LOCAL_FORBIDDEN: Local desktop sync is only permitted from loopback.",
-        )
+    if not state_record:
+        raise HTTPException(status_code=404, detail="PAIRING_NOT_FOUND: Invalid pairing request.")
+    if state_record.consumed_at:
+        raise HTTPException(status_code=400, detail="PAIRING_ALREADY_USED: This pairing code has already been redeemed.")
+    if state_record.expires_at < datetime.utcnow():
+        raise HTTPException(status_code=410, detail="PAIRING_EXPIRED: Pairing session has expired.")
+    if not state_record.initiating_user_id:
+        raise HTTPException(status_code=403, detail="PAIRING_PENDING: Desktop pairing has not yet been approved in the browser.")
 
-    # 1. Resolve user: Prefer user with email or supabase_user_id, then fallback to most recently created
-    stmt = (
-        select(User)
-        .where(User.email.isnot(None))
-        .order_by(User.created_at.desc())
-        .limit(1)
-    )
-    user_res = await db.execute(stmt)
+    # Cryptographic Proof-of-Possession check
+    computed_challenge = hashlib.sha256(req.client_nonce.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(computed_challenge.lower(), state_record.code_verifier.lower()):
+        raise HTTPException(status_code=403, detail="PROOF_OF_POSSESSION_FAILED: Invalid client nonce.")
+
+    if req.code and state_record.redirect_uri and not hmac.compare_digest(req.code, state_record.redirect_uri):
+        raise HTTPException(status_code=403, detail="INVALID_AUTHORIZATION_CODE: Code mismatch.")
+
+    # Mark as single-use consumed immediately
+    state_record.consumed_at = datetime.utcnow()
+
+    # Load authenticated user
+    user_stmt = select(User).where(User.id == state_record.initiating_user_id)
+    user_res = await db.execute(user_stmt)
     user = user_res.scalar_one_or_none()
-
     if not user:
-        stmt = (
-            select(User)
-            .order_by(User.created_at.desc())
-            .limit(1)
-        )
-        user_res = await db.execute(stmt)
-        user = user_res.scalar_one_or_none()
+        raise HTTPException(status_code=404, detail="USER_NOT_FOUND: User record not found.")
 
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No local workspace user found. Please sign in via web or create an account first.",
-        )
-
+    settings = get_settings()
     auth_session = await create_auth_session(
         db,
         user_id=user.id,
-        method="desktop_sync",
+        method="desktop_pairing",
         user_agent=request.headers.get("user-agent"),
         ip_address=request.client.host if request.client else None,
     )

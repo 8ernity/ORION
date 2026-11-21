@@ -13,8 +13,7 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -628,9 +627,8 @@ class SCAScanner:
             version = match.group(2)
 
             for adv in KNOWN_VULNERABILITIES:
-                if adv["ecosystem"] == "PyPI" and adv["package"] == pkg_name:
-                    if _version_is_older(version, adv["vulnerable_below"]):
-                        findings.append(
+                if adv["ecosystem"] == "PyPI" and adv["package"] == pkg_name and _version_is_older(version, adv["vulnerable_below"]):
+                    findings.append(
                             FindingRecord(
                                 category="sca",
                                 scanner="osv",
@@ -676,9 +674,8 @@ class SCAScanner:
                 continue
 
             for adv in KNOWN_VULNERABILITIES:
-                if adv["ecosystem"] == "npm" and adv["package"] == pkg_name.lower():
-                    if _version_is_older(clean_ver, adv["vulnerable_below"]):
-                        findings.append(
+                if adv["ecosystem"] == "npm" and adv["package"] == pkg_name.lower() and _version_is_older(clean_ver, adv["vulnerable_below"]):
+                    findings.append(
                             FindingRecord(
                                 category="sca",
                                 scanner="npm-audit",

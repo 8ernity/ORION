@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::fs;
 use std::path::PathBuf;
 use url::Url;
@@ -9,6 +10,18 @@ pub struct BackendProfile {
     pub name: String,
     pub url: String,
     pub is_local: bool,
+    #[serde(default = "default_environment")]
+    pub environment: String,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+}
+
+fn default_environment() -> String {
+    "development".to_string()
 }
 
 impl Default for BackendProfile {
@@ -16,8 +29,12 @@ impl Default for BackendProfile {
         Self {
             id: "local-dev".to_string(),
             name: "Local Development".to_string(),
-            url: "http://127.0.0.1:8000".to_string(),
+            url: "http://127.0.0.1:8001".to_string(),
             is_local: true,
+            environment: "development".to_string(),
+            user_id: None,
+            workspace_id: None,
+            instance_id: Some("orion-api-local-8001".to_string()),
         }
     }
 }
@@ -68,14 +85,40 @@ pub fn set_backend_target(url: String) -> Result<BackendProfile, String> {
     let profile = BackendProfile {
         id: if is_local { "local-dev".into() } else { "custom-hosted".into() },
         name: if is_local { "Local Server".into() } else { host_str.into() },
-        url: clean_url,
+        url: clean_url.clone(),
         is_local,
+        environment: if is_local { "development".into() } else { "production".into() },
+        user_id: None,
+        workspace_id: None,
+        instance_id: Some(format!("inst-{}", &hex::encode(sha2::Sha256::digest(clean_url.as_bytes()))[..8])),
     };
 
     let path = get_config_path();
     let json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
     fs::write(&path, json).map_err(|e| e.to_string())?;
 
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn update_backend_profile(
+    user_id: Option<String>,
+    workspace_id: Option<String>,
+    environment: Option<String>,
+) -> Result<BackendProfile, String> {
+    let mut profile = get_backend_target()?;
+    if let Some(uid) = user_id {
+        profile.user_id = Some(uid);
+    }
+    if let Some(ws) = workspace_id {
+        profile.workspace_id = Some(ws);
+    }
+    if let Some(env) = environment {
+        profile.environment = env;
+    }
+    let path = get_config_path();
+    let json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())?;
     Ok(profile)
 }
 

@@ -188,3 +188,97 @@ async def test_supabase_configure_succeeds_with_platform_admin_token(
     assert res.status_code == 200
     assert res.json()["status"] == "configured"
     assert res.json()["supabase_url"] == "https://new.supabase.co"
+
+
+@pytest.mark.asyncio
+async def test_desktop_sync_local_endpoint_removed(client: AsyncClient) -> None:
+    """Verifies that the insecure /auth/desktop/sync-local endpoint has been removed.
+
+    Unauthenticated local processes must not be able to impersonate an existing user.
+    """
+    res = await client.post("/auth/desktop/sync-local")
+    assert res.status_code in (404, 405), f"Expected 404/405 but got {res.status_code}"
+
+    res_v1 = await client.post("/api/v1/auth/desktop/sync-local")
+    assert res_v1.status_code in (404, 405), f"Expected 404/405 but got {res_v1.status_code}"
+
+
+@pytest.mark.asyncio
+async def test_cryptographic_desktop_pairing_flow(client: AsyncClient) -> None:
+    """Tests full PKCE / Proof-of-Possession desktop session pairing flow."""
+    import hashlib
+
+    # 1. Desktop generates a high-entropy secret nonce and computes SHA-256 challenge
+    client_nonce = "super_secure_client_nonce_1234567890abcdef"
+    client_challenge = hashlib.sha256(client_nonce.encode("utf-8")).hexdigest()
+
+    # 2. Desktop initiates pairing
+    init_res = await client.post(
+        "/auth/desktop/pairing/initiate",
+        json={"client_challenge": client_challenge},
+    )
+    assert init_res.status_code == 200
+    init_data = init_res.json()
+    pairing_id = init_data["pairing_id"]
+    assert init_data["expires_in_seconds"] == 300
+    assert f"pairing_id={pairing_id}" in init_data["authorize_url"]
+
+    # 3. An unauthorized process cannot exchange before user approval
+    early_res = await client.post(
+        "/auth/desktop/pairing/exchange",
+        json={"pairing_id": pairing_id, "client_nonce": client_nonce},
+    )
+    assert early_res.status_code == 403
+    assert "PAIRING_PENDING" in early_res.json()["detail"]
+
+    # 4. User logs in via web / browser session
+    web_login_res = await client.post(
+        "/auth/login/dev",
+        json={
+            "github_user_id": 445566,
+            "display_name": "Paired Desktop User",
+            "workspace_name": "Desktop Space",
+            "role": "admin",
+        },
+    )
+    assert web_login_res.status_code == 200
+
+    # 5. User approves pairing in browser
+    auth_client = AsyncClient(transport=client._transport, base_url=str(client.base_url))
+    auth_client.cookies.update(web_login_res.cookies)
+
+    approve_res = await auth_client.post(
+        "/auth/desktop/pairing/authorize",
+        json={"pairing_id": pairing_id},
+    )
+    assert approve_res.status_code == 200
+    approve_data = approve_res.json()
+    assert approve_data["status"] == "authorized"
+    one_time_code = approve_data["one_time_code"]
+    assert len(one_time_code) > 16
+
+    # 6. Attacker with wrong nonce is rejected
+    attacker_res = await client.post(
+        "/auth/desktop/pairing/exchange",
+        json={"pairing_id": pairing_id, "client_nonce": "wrong_attacker_nonce"},
+    )
+    assert attacker_res.status_code == 403
+    assert "PROOF_OF_POSSESSION_FAILED" in attacker_res.json()["detail"]
+
+    # 7. Legitimate desktop exchanges with correct nonce and code
+    exchange_res = await client.post(
+        "/auth/desktop/pairing/exchange",
+        json={"pairing_id": pairing_id, "client_nonce": client_nonce, "code": one_time_code},
+    )
+    assert exchange_res.status_code == 200
+    exchange_data = exchange_res.json()
+    assert exchange_data["user"]["display_name"] == "Paired Desktop User"
+    assert "orion_session" in exchange_res.cookies
+
+    # 8. Replay attempt: Single-use pairing cannot be exchanged twice
+    replay_res = await client.post(
+        "/auth/desktop/pairing/exchange",
+        json={"pairing_id": pairing_id, "client_nonce": client_nonce, "code": one_time_code},
+    )
+    assert replay_res.status_code == 400
+    assert "PAIRING_ALREADY_USED" in replay_res.json()["detail"]

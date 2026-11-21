@@ -297,7 +297,7 @@ class LocalIsolatedSandboxAdapter:
                 exit_code = proc.returncode or 0
             except NotImplementedError:
                 # Windows SelectorEventLoop fallback
-                def _run_sync():
+                def _run_sync() -> subprocess.CompletedProcess[bytes]:
                     try:
                         return subprocess.run(
                             exec_argv,

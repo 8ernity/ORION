@@ -48,6 +48,31 @@ export function WorkspaceView({
   const [session, setSession] = useState<SessionSummary | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId || null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
+
+  // Synchronize internal sessionId when initialSessionId prop changes
+  useEffect(() => {
+    if (initialSessionId && initialSessionId !== sessionId) {
+      setSessionId(initialSessionId);
+    }
+  }, [initialSessionId, sessionId]);
+
+  // Listen for global session selection events from the sidebar
+  useEffect(() => {
+    const handleSessionSelected = (e: Event) => {
+      const custom = e as CustomEvent<{ sessionId: string }>;
+      if (custom.detail?.sessionId && custom.detail.sessionId !== sessionId) {
+        setSessionId(custom.detail.sessionId);
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("orion:session-selected", handleSessionSelected);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("orion:session-selected", handleSessionSelected);
+      }
+    };
+  }, [sessionId]);
   const [chatInput, setChatInput] = useState("");
   const [sendingMessage, setSendingMessage] = useState(false);
 

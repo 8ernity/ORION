@@ -45,6 +45,8 @@ if exist "%EXE_PATH%" (
     echo   - Executable: %EXE_PATH%
     echo   - Connected API: http://127.0.0.1:%ORION_API_PORT%
     echo =====================================================================
+    timeout /t 3 /nobreak >nul
+    exit /b 0
 ) else (
     echo [ERROR] Could not find orion-desktop.exe.
     echo Please build it first with: npm run desktop:build

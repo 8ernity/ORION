@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,7 +40,7 @@ impl ExecutionEngine {
             };
         }
 
-        // Probe local docker CLI / daemon
+        // Probe local docker CLI / daemon with quick check
         let docker_check = Command::new("docker")
             .arg("info")
             .output();
@@ -70,15 +71,42 @@ impl ExecutionEngine {
         }
     }
 
-    pub async fn execute_command(&self, cmd: &str, args: &[&str]) -> Result<ExecutionOutput, String> {
+    pub async fn execute_command(
+        &self,
+        snapshot_path: Option<&str>,
+        cmd: &str,
+        args: &[&str],
+    ) -> Result<ExecutionOutput, String> {
         let status = self.check_runtime_status().await;
         if !status.docker_available {
-            return Err("LOCAL_SANDBOX_UNAVAILABLE: Docker Desktop is required for isolated local sandbox execution and is currently stopped or unavailable.".to_string());
+            return Err("LOCAL_SANDBOX_UNAVAILABLE: Docker Desktop is required for isolated local sandbox execution and is currently stopped or unavailable. Select hosted execution or start Docker Desktop.".to_string());
         }
 
-        // Construct isolated container execution command
+        // Construct hardened, isolated container execution command
         let mut docker_cmd = Command::new("docker");
-        docker_cmd.args(&["run", "--rm", "--net=none", "--pids-limit=64", "--memory=512m", "python:3.11-slim"]);
+        docker_cmd.args(&[
+            "run",
+            "--rm",
+            "--net=none",
+            "--pids-limit=64",
+            "--memory=512m",
+            "--read-only",
+        ]);
+
+        if let Some(snapshot) = snapshot_path {
+            let snap = Path::new(snapshot);
+            if !snap.exists() {
+                return Err(format!("SNAPSHOT_NOT_FOUND: Repository snapshot path does not exist: {snapshot}"));
+            }
+            docker_cmd.args(&[
+                "-v",
+                &format!("{}:/workspace:ro", snap.to_string_lossy()),
+                "-w",
+                "/workspace",
+            ]);
+        }
+
+        docker_cmd.arg("python:3.11-slim");
         docker_cmd.arg(cmd);
         for a in args {
             docker_cmd.arg(a);
@@ -101,8 +129,27 @@ pub async fn check_local_runtime_status() -> Result<RuntimeStatus, String> {
 }
 
 #[tauri::command]
-pub async fn request_container_execution(command: String, args: Vec<String>) -> Result<ExecutionOutput, String> {
+pub async fn request_container_execution(
+    snapshot_path: Option<String>,
+    command: String,
+    args: Vec<String>,
+) -> Result<ExecutionOutput, String> {
     let engine = ExecutionEngine::new();
     let str_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    engine.execute_command(&command, &str_args).await
+    engine.execute_command(snapshot_path.as_deref(), &command, &str_args).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_mock_unavailable_runtime() {
+        let engine = ExecutionEngine::new_mock_unavailable();
+        let status = engine.check_runtime_status().await;
+        assert!(!status.docker_available);
+        let res = engine.execute_command(None, "echo", &["test"]).await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("LOCAL_SANDBOX_UNAVAILABLE"));
+    }
 }

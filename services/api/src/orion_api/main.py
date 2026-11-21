@@ -1,5 +1,6 @@
 """FastAPI Application entrypoint for ORION Control Plane API."""
 
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
@@ -65,15 +66,20 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 
         # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login, and auth handshake
         path = request.url.path
-        if path.startswith("/webhooks/") or path in (
-            "/auth/login/dev",
-            "/auth/login",
-            "/api/v1/auth/login/dev",
-            "/api/v1/auth/login",
-            "/auth/supabase/sync",
-            "/api/v1/auth/supabase/sync",
-            "/auth/supabase/configure",
-            "/api/v1/auth/supabase/configure",
+        if (
+            path.startswith("/webhooks/")
+            or path.startswith("/auth/desktop/pairing")
+            or path.startswith("/api/v1/auth/desktop/pairing")
+            or path in (
+                "/auth/login/dev",
+                "/auth/login",
+                "/api/v1/auth/login/dev",
+                "/api/v1/auth/login",
+                "/auth/supabase/sync",
+                "/api/v1/auth/supabase/sync",
+                "/auth/supabase/configure",
+                "/api/v1/auth/supabase/configure",
+            )
         ):
             return await call_next(request)
 
@@ -105,16 +111,58 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+async def _start_port_forwarder(target_base: str) -> asyncio.Server | None:
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            line = await reader.readline()
+            parts = line.decode("utf-8", errors="ignore").split()
+            path = parts[1] if len(parts) > 1 else "/"
+            while True:
+                h = await reader.readline()
+                if not h or h == b"\r\n":
+                    break
+            redirect_to = f"{target_base.rstrip('/')}{path}"
+            response = (
+                f"HTTP/1.1 302 Found\r\n"
+                f"Location: {redirect_to}\r\n"
+                f"Content-Length: 0\r\n"
+                f"Connection: close\r\n"
+                f"\r\n"
+            ).encode("utf-8")
+            writer.write(response)
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+            with suppress(Exception):
+                await writer.wait_closed()
+
+    try:
+        return await asyncio.start_server(_handle, "127.0.0.1", 3001)
+    except Exception:
+        return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown lifecycle."""
     configure_logging()
     settings = get_settings()
+    forwarder: asyncio.Server | None = None
     if settings.app_env in ("development", "test"):
         # Auto-create tables in local/test mode
         with suppress(Exception):
             await init_db()
-    yield
+        if settings.app_env == "development":
+            forwarder = await _start_port_forwarder(settings.web_base_url)
+    try:
+        yield
+    finally:
+        if forwarder:
+            forwarder.close()
+            with suppress(Exception):
+                await forwarder.wait_closed()
 
 
 def create_app() -> FastAPI:

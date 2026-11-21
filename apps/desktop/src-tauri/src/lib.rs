@@ -30,6 +30,9 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+            }
             #[cfg(any(windows, target_os = "linux"))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -40,6 +43,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             backend::get_backend_target,
             backend::set_backend_target,
+            backend::update_backend_profile,
             auth::start_browser_oauth,
             auth::handle_deep_link_callback,
             repo_snapshot::prepare_repository_snapshot,

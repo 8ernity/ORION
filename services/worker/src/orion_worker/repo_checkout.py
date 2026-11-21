@@ -100,12 +100,18 @@ async def fetch_repository_at_sha(
     """
     if not _SHA_RE.match(sha or ""):
         raise RepositoryCheckoutError(f"Invalid commit SHA for checkout: {sha!r}")
-    if not token:
-        raise RepositoryCheckoutError("A short-lived GitHub installation token is required")
 
     target_dir = Path(tempfile.mkdtemp(prefix="orion-checkout-", dir=str(base_dir) if base_dir else None))
     archive_path = target_dir / "snapshot.tar.gz"
     url = f"https://api.github.com/repos/{repo_full_name}/tarball/{sha}"
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ORION-Autonomous-Platform",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
 
     try:
         async with (
@@ -113,12 +119,7 @@ async def fetch_repository_at_sha(
             client.stream(
                 "GET",
                 url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/vnd.github+json",
-                    "User-Agent": "ORION-Autonomous-Platform",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
+                headers=headers,
             ) as response,
         ):
             response.raise_for_status()

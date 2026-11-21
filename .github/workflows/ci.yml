@@ -55,8 +55,7 @@ jobs:
         run: uv sync --frozen --extra dev
 
       - name: Install web dependencies
-        working-directory: apps/web
-        run: npm ci
+        run: npm ci --prefix apps/web
 
       - name: Run Ruff Lint
         run: uv run ruff check .
@@ -65,16 +64,13 @@ jobs:
         run: uv run mypy packages services scripts tests
 
       - name: Run Frontend Typecheck
-        working-directory: apps/web
-        run: npm run typecheck
+        run: npm run typecheck --prefix apps/web
 
       - name: Run Frontend Lint
-        working-directory: apps/web
-        run: npm run lint
+        run: npm run lint --prefix apps/web
 
       - name: Build Frontend
-        working-directory: apps/web
-        run: npm run build
+        run: npm run build --prefix apps/web
 
       - name: Export OpenAPI Schema Check
         run: uv run python scripts/export_openapi.py --check
@@ -110,8 +106,7 @@ jobs:
         run: uv sync --frozen --extra dev
 
       - name: Install web dependencies for test fixtures
-        working-directory: apps/web
-        run: npm ci
+        run: npm ci --prefix apps/web
 
       - name: Run Pytest with Coverage
         env:
@@ -164,12 +159,10 @@ jobs:
         run: uv run --with pip-audit pip-audit --desc --strict
 
       - name: Install web dependencies
-        working-directory: apps/web
-        run: npm ci
+        run: npm ci --prefix apps/web
 
       - name: Run npm audit for web dependency vulnerabilities
-        working-directory: apps/web
-        run: npm audit --audit-level=high
+        run: npm audit --prefix apps/web --audit-level=high
 
       - name: Secret and Sensitive File Hygiene Check
         run: |

@@ -33,16 +33,8 @@ export function resolveApiBaseUrl(): string {
   if (typeof window !== "undefined") {
     const cached = localStorage.getItem("orion_active_api_url");
     if (cached) return cached;
-    // If the browser is accessing port 3001 and default NEXT_PUBLIC_API_BASE_URL is 8000,
-    // automatically map to port 8001 to match ORION's multi-port allocation.
-    if (
-      window.location.port === "3001" &&
-      (!process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL.includes(":8000"))
-    ) {
-      return "http://127.0.0.1:8001";
-    }
   }
-  return process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+  return process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8001";
 }
 
 export const DEFAULT_API_BASE_URL = resolveApiBaseUrl();
@@ -73,38 +65,6 @@ export class OrionApiClient {
       } catch {
         // Ignore localStorage quota or access errors
       }
-    }
-  }
-
-  private async tryAutoDiscoverApiPort(): Promise<string | null> {
-    const candidates = ["http://127.0.0.1:8001", "http://127.0.0.1:8000", "http://127.0.0.1:8002"];
-    for (const cand of candidates) {
-      if (cand === this.baseUrl) continue;
-      try {
-        const res = await fetch(`${cand}/health/live`, { signal: AbortSignal.timeout(1500) });
-        if (res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data?.status === "ok") {
-            this.baseUrl = cand;
-            return cand;
-          }
-        }
-      } catch {
-        // Candidate not available
-      }
-    }
-    return null;
-  }
-
-  private switchUrlBase(url: string, newBase: string): string {
-    try {
-      const parsed = new URL(url);
-      const newBaseParsed = new URL(newBase);
-      parsed.protocol = newBaseParsed.protocol;
-      parsed.host = newBaseParsed.host;
-      return parsed.toString();
-    } catch {
-      return url;
     }
   }
 
@@ -293,18 +253,6 @@ export class OrionApiClient {
     try {
       response = await fetch(url, { ...opts, cache: "no-store" });
     } catch (err: unknown) {
-      if (typeof window !== "undefined") {
-        const switched = await this.tryAutoDiscoverApiPort();
-        if (switched) {
-          const newUrl = this.switchUrlBase(url, switched);
-          try {
-            return await fetch(newUrl, { ...opts, cache: "no-store" });
-          } catch {
-            // Fall through to standard error handling if retry fails
-          }
-        }
-      }
-
       if (err instanceof Error) {
         const isTimeout =
           err.name === "TimeoutError" ||
@@ -329,18 +277,6 @@ export class OrionApiClient {
     }
 
     if (!response.ok) {
-      // If an auth or health endpoint returns 404, we might be hitting a foreign service on port 8000
-      if (response.status === 404 && typeof window !== "undefined" && (url.includes("/api/v1/auth/") || url.includes("/health/"))) {
-        const switched = await this.tryAutoDiscoverApiPort();
-        if (switched) {
-          const newUrl = this.switchUrlBase(url, switched);
-          const retryRes = await fetch(newUrl, { ...opts, cache: "no-store" });
-          if (retryRes.ok) {
-            return retryRes;
-          }
-        }
-      }
-
       const body = await response.clone().json().catch(() => null);
       throw new ApiError(typeof body?.detail === "string" ? body.detail : `API request failed (HTTP ${response.status})`, response.status);
     }
@@ -569,13 +505,30 @@ export class OrionApiClient {
     return data.user;
   }
 
-  async syncDesktopLocalSession(): Promise<CurrentUser> {
-    const res = await this.fetchAuth(this.resolveUrl("/auth/desktop/sync-local"), {
+  async initiateDesktopPairing(clientChallenge: string): Promise<{ pairing_id: string; authorize_url: string; expires_in_seconds: number }> {
+    const res = await this.fetchAuth(this.resolveUrl("/auth/desktop/pairing/initiate"), {
       method: "POST",
+      body: JSON.stringify({ client_challenge: clientChallenge }),
     });
     if (!res.ok) {
       const errBody = await res.json().catch(() => null);
-      throw new Error(errBody?.detail || `Failed to sync desktop session: ${res.statusText}`);
+      throw new Error(errBody?.detail || `Failed to initiate desktop pairing: ${res.statusText}`);
+    }
+    return res.json();
+  }
+
+  async exchangeDesktopPairing(pairingId: string, clientNonce: string, code?: string): Promise<CurrentUser> {
+    const res = await this.fetchAuth(this.resolveUrl("/auth/desktop/pairing/exchange"), {
+      method: "POST",
+      body: JSON.stringify({
+        pairing_id: pairingId,
+        client_nonce: clientNonce,
+        code: code || null,
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      throw new Error(errBody?.detail || `Failed to exchange desktop pairing: ${res.statusText}`);
     }
     const data = await res.json();
     if (data.csrf_token && typeof localStorage !== "undefined") {

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
+import contextlib
 import logging
-import os
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,9 +13,9 @@ from uuid import uuid4
 import httpx
 from orion_api.config import get_settings
 from orion_api.db.models import Installation, Repository, SecurityScan, VulnerabilityFinding
-from orion_worker.github_broker import get_github_broker_for_installation, get_installation_access_token
-from orion_worker.repo_checkout import fetch_repository_at_sha
-from orion_worker.security_scanner import FindingRecord, SecurityScanningEngine, sanitize_secret_text
+from orion_worker.github_broker import get_installation_access_token
+from orion_worker.repo_checkout import RepositoryCheckoutError, fetch_repository_at_sha
+from orion_worker.security_scanner import SecurityScanningEngine, sanitize_secret_text
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,36 +74,37 @@ async def resolve_repo_snapshot(
         except Exception as exc:
             logger.warning("Remote tarball fetch failed for %s at %s: %s", repo.full_name, branch, exc)
 
-    # 2. Local fallback / offline mode: materialize safe directory snapshot
-    target_dir = Path(tempfile.mkdtemp(prefix="orion-repo-snap-", dir=str(base_dir) if base_dir else None))
-    # Write representative repository baseline files so tools operate seamlessly
-    readme_path = target_dir / "README.md"
-    readme_path.write_text(
-        f"# {repo.full_name}\n\n"
-        f"Connected GitHub Repository enrolled in ORION Autonomous Platform.\n\n"
-        f"- **Default Branch:** `{repo.default_branch}`\n"
-        f"- **Visibility:** `{'Private' if repo.is_private else 'Public'}`\n"
-        f"- **Monitoring Active:** `{repo.enable_monitoring}`\n"
-        f"- **Installation ID:** `{installation.github_installation_id}`\n",
-        encoding="utf-8",
-    )
+    # 2. Check public repository access without token if private token failed or was unconfigured
+    try:
+        branch = repo.default_branch or "main"
+        url = f"https://api.github.com/repos/{repo.full_name}/commits/{branch}"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.get(
+                url,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "ORION-Autonomous-Platform",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            if res.status_code == 200:
+                target_sha = res.json().get("sha", "")
+                if target_sha and len(target_sha) == 40:
+                    checkout_path = await fetch_repository_at_sha(
+                        repo_full_name=repo.full_name,
+                        sha=target_sha,
+                        token="",
+                        base_dir=base_dir,
+                    )
+                    return checkout_path, target_sha
+    except Exception as exc:
+        logger.warning("Public repository checkout failed for %s: %s", repo.full_name, exc)
 
-    manifest_path = target_dir / "orion_repo_manifest.json"
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "repository": repo.full_name,
-                "branch": repo.default_branch,
-                "github_repo_id": repo.github_repo_id,
-                "installation_id": installation.github_installation_id,
-                "authorized": True,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+    # Fail closed: never create fake files or synthetic findings
+    raise RepositoryCheckoutError(
+        f"REPOSITORY_SNAPSHOT_FAILED: Unable to materialize snapshot for repository '{repo.full_name}'. "
+        f"Ensure GitHub App is authorized or the repository is accessible."
     )
-
-    return str(target_dir), target_sha if len(target_sha) == 40 else "a" * 40
 
 
 class SecurityService:
@@ -140,8 +139,28 @@ class SecurityService:
         branch = custom_branch or repo.default_branch or "main"
 
         # 2. Prepare Snapshot
-        snapshot_dir, resolved_sha = await resolve_repo_snapshot(repo, installation)
-        commit_sha = custom_commit_sha or resolved_sha
+        try:
+            snapshot_dir, resolved_sha = await resolve_repo_snapshot(repo, installation)
+            commit_sha = custom_commit_sha or resolved_sha
+        except RepositoryCheckoutError as err:
+            logger.error("Failed to prepare repository snapshot for scan: %s", err)
+            scan = SecurityScan(
+                id=str(uuid4()),
+                repo_id=repo.id,
+                workspace_id=repo.workspace_id,
+                commit_sha=custom_commit_sha or "0" * 40,
+                branch=branch,
+                scan_type=scan_type,
+                status="failed",
+                scanners_executed=[],
+                findings_count=0,
+                duration_seconds=round(time.time() - start_time, 2),
+                error_message=str(err),
+                completed_at=datetime.utcnow(),
+            )
+            db.add(scan)
+            await db.commit()
+            return scan
 
         # 3. Create Scan Record in DB
         scan = SecurityScan(
@@ -168,14 +187,12 @@ class SecurityService:
             token = None
             settings = get_settings()
             if settings.github_app_private_key and settings.github_app_id:
-                try:
+                with contextlib.suppress(Exception):
                     token = await get_installation_access_token(
                         app_id=settings.github_app_id,
                         private_key_pem=settings.github_app_private_key,
                         installation_id=int(installation.github_installation_id),
                     )
-                except Exception:
-                    pass
 
             if token:
                 gh_alerts = await self.engine.ingest_github_alerts(

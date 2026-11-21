@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query
 from orion_api.auth.dependencies import (
     get_current_user,
     get_user_workspace_ids,
@@ -18,6 +19,8 @@ from orion_contracts.models import ApprovalStatus, UserRole
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["security"])
 
@@ -122,7 +125,7 @@ async def get_security_overview(
         }
 
     service = get_security_service()
-    return await service.get_overview(db, workspace_ids)
+    return await service.get_overview(db, list(workspace_ids))
 
 
 @router.get("/api/v1/repos/{repo_id}/security/overview")
@@ -400,6 +403,7 @@ async def create_remediation_proposal(
     # Create Approval Request to enforce Safety Gate
     import hashlib
     from datetime import datetime, timedelta
+
     from orion_api.db.models import Run, Task, ToolAction
 
     task_id = str(uuid4())

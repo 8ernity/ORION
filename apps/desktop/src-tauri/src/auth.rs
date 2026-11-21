@@ -70,16 +70,8 @@ pub fn handle_deep_link_callback(url: String, expected_state: String) -> Result<
 
 fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
-    getrandom(&mut bytes);
+    let _ = getrandom::getrandom(&mut bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     hex::encode(bytes)
-}
-
-fn getrandom(dest: &mut [u8]) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    for (i, b) in dest.iter_mut().enumerate() {
-        *b = ((nanos >> (i * 4)) & 0xff) as u8;
-    }
 }

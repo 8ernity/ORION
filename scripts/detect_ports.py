@@ -6,11 +6,12 @@ Provides robust multi-port resolution to avoid collisions when other application
 
 from __future__ import annotations
 
+import contextlib
 import json
-from pathlib import Path
 import socket
 import sys
 import urllib.request
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WEB_ENV_LOCAL = REPO_ROOT / "apps" / "web" / ".env.local"
@@ -31,7 +32,7 @@ def is_orion_api(port: int) -> bool:
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                return data.get("status") == "ok"
+                return bool(data.get("status") == "ok")
     except Exception:
         pass
     return False
@@ -128,10 +129,8 @@ def main() -> None:
     web_port, web_status = resolve_web_port()
 
     # Synchronize web environment config
-    try:
+    with contextlib.suppress(Exception):
         sync_web_env_local(api_port)
-    except Exception:
-        pass
 
     if "--api-only" in sys.argv:
         print(f"{api_port}:{api_status}")

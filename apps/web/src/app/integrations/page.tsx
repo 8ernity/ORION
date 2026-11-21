@@ -76,7 +76,18 @@ export default function IntegrationsPage() {
       setGithubHealth(ghHealth);
       setConnections(conns);
       setInstallations(installs);
-      if (me) {
+      const effectiveUser = me || authUser;
+      if (effectiveUser && effectiveUser.workspaces && effectiveUser.workspaces.length > 0) {
+        setCurrentUser(effectiveUser);
+        setWorkspaces(effectiveUser.workspaces);
+        setSelectedWorkspaceId((current) => {
+          if (current && effectiveUser.workspaces.some((w) => w.workspace_id === current)) return current;
+          const privileged = effectiveUser.workspaces.find((w) =>
+            ["admin", "owner"].includes(w.role.toLowerCase())
+          );
+          return privileged?.workspace_id || effectiveUser.workspaces[0]?.workspace_id || "";
+        });
+      } else if (me) {
         setCurrentUser(me);
         setWorkspaces(me.workspaces);
         setSelectedWorkspaceId((current) => {
@@ -97,6 +108,19 @@ export default function IntegrationsPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (authUser?.workspaces && authUser.workspaces.length > 0) {
+      setWorkspaces((prev) => (prev.length === 0 ? authUser.workspaces : prev));
+      setSelectedWorkspaceId((curr) => {
+        if (curr && authUser.workspaces.some((w) => w.workspace_id === curr)) return curr;
+        const privileged = authUser.workspaces.find((w) =>
+          ["admin", "owner"].includes(w.role.toLowerCase())
+        );
+        return privileged?.workspace_id || authUser.workspaces[0]?.workspace_id || "";
+      });
+    }
+  }, [authUser]);
 
   const handleLogout = async () => {
     try {
@@ -124,7 +148,7 @@ export default function IntegrationsPage() {
       const setup = await api.startInstallationSetup(selectedWorkspaceId);
       if (isDesktop) {
         try {
-          // @ts-ignore
+          // @ts-expect-error Tauri shell dynamic import
           const { open } = await import("@tauri-apps/plugin-shell");
           await open(setup.install_url);
         } catch {
@@ -169,7 +193,7 @@ export default function IntegrationsPage() {
       if (res?.authorization_url) {
         if (isDesktop) {
           try {
-            // @ts-ignore
+            // @ts-expect-error Tauri shell dynamic import
             const { open } = await import("@tauri-apps/plugin-shell");
             await open(res.authorization_url);
           } catch {
@@ -259,6 +283,7 @@ export default function IntegrationsPage() {
 
   useEffect(() => {
     loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleTestConnection = async (providerName: string, modelName?: string) => {

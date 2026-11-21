@@ -33,31 +33,45 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [password, setPassword] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
-  const [awaitingOAuth, setAwaitingOAuth] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Desktop pairing state
+  const [pairingState, setPairingState] = useState<{ pairingId: string; clientNonce: string } | null>(null);
 
   // Detect desktop Tauri shell vs full browser viewport
   const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const containerClass = isDesktop ? "h-full w-full" : "h-screen w-screen";
 
-  // Auto-detect login after launching browser OAuth
+  // Helper to hash string to hex SHA-256
+  const computeSha256Hex = async (str: string): Promise<string> => {
+    const buffer = new TextEncoder().encode(str);
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  // Poll pairing exchange when waiting for external browser approval
   React.useEffect(() => {
-    if (!awaitingOAuth) return;
+    if (!pairingState) return;
     const interval = setInterval(async () => {
       try {
-        const syncedUser = await api.syncDesktopLocalSession();
+        const syncedUser = await api.exchangeDesktopPairing(pairingState.pairingId, pairingState.clientNonce);
         if (syncedUser) {
           setSuccess(`Connected as ${syncedUser.display_name}! Entering workspace...`);
           setSessionUser(syncedUser);
-          setAwaitingOAuth(false);
+          setPairingState(null);
         }
-      } catch {
-        // Still awaiting browser authentication
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("PAIRING_EXPIRED") || msg.includes("PAIRING_NOT_FOUND")) {
+          setError(msg);
+          setPairingState(null);
+        }
+        // Still pending authorization
       }
     }, 2000);
     return () => clearInterval(interval);
-  }, [awaitingOAuth, setSessionUser]);
+  }, [pairingState, setSessionUser]);
 
   // 1. Landing page is public
   if (pathname === "/landing") {
@@ -161,18 +175,33 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // 5. Desktop Local Workspace Quick Connect
-  const handleDesktopSync = async () => {
+  // 5. Desktop Secure Browser Session Pairing (PKCE / Proof-of-Possession)
+  const handleDesktopBrowserPairing = async () => {
     setError(null);
     setSuccess(null);
     setSubmitting(true);
     try {
-      setSuccess("Connecting with local workspace session...");
-      const syncedUser = await api.syncDesktopLocalSession();
-      setSuccess(`Connected as ${syncedUser.display_name}! Entering workspace...`);
-      setSessionUser(syncedUser);
+      const nonceBytes = new Uint8Array(32);
+      crypto.getRandomValues(nonceBytes);
+      const nonce = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
+      const challenge = await computeSha256Hex(nonce);
+
+      const init = await api.initiateDesktopPairing(challenge);
+      const apiBase = api.baseUrl.replace(/\/+$/, "");
+      const fullAuthUrl = `${apiBase}${init.authorize_url}`;
+
+      try {
+        // @ts-expect-error Tauri shell dynamic import
+        const { open } = await import("@tauri-apps/plugin-shell");
+        await open(fullAuthUrl);
+      } catch {
+        window.open(fullAuthUrl, "_blank");
+      }
+
+      setPairingState({ pairingId: init.pairing_id, clientNonce: nonce });
+      setSuccess("Opened external browser for secure authentication. Please approve access in your browser to sign into Desktop.");
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to connect to local workspace session";
+      const msg = err instanceof Error ? err.message : "Failed to initiate secure desktop pairing";
       setError(msg);
     } finally {
       setSubmitting(false);
@@ -210,13 +239,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
         if (data?.url) {
           try {
-            // @ts-ignore
+            // @ts-expect-error Tauri shell dynamic import
             const { open } = await import("@tauri-apps/plugin-shell");
             await open(data.url);
           } catch {
             window.open(data.url, "_blank");
           }
-          setAwaitingOAuth(true);
           setSuccess(
             `Opened ${provider === "google" ? "Google" : "GitHub"} in your browser. Complete sign-in in your browser window to enter ORION.`
           );
@@ -327,17 +355,26 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             </div>
           )}
 
-          {/* Desktop Instant Connect */}
+          {/* Desktop Secure Browser Authentication */}
           {isDesktop && (
             <div className="mb-4">
               <button
                 type="button"
-                onClick={handleDesktopSync}
-                disabled={submitting}
+                onClick={handleDesktopBrowserPairing}
+                disabled={submitting || !!pairingState}
                 className="w-full flex items-center justify-center gap-2.5 py-2.5 px-3 rounded-xl bg-[#1C3625] hover:bg-[#23452f] active:scale-[0.99] border border-[#235835] text-[#4ADE80] font-medium text-xs transition duration-150 disabled:opacity-50 cursor-pointer shadow-md"
               >
-                <Laptop className="h-4 w-4 shrink-0 text-[#4ADE80]" />
-                <span>Connect with Active Local Session</span>
+                {pairingState ? (
+                  <>
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#4ADE80]" />
+                    <span>Waiting for Browser Authorization...</span>
+                  </>
+                ) : (
+                  <>
+                    <Laptop className="h-4 w-4 shrink-0 text-[#4ADE80]" />
+                    <span>Sign In via System Browser (PKCE Pairing)</span>
+                  </>
+                )}
               </button>
             </div>
           )}

@@ -40,12 +40,12 @@ class SandboxService:
             await self.adapter.destroy(sandbox_id)
             raise
         self._sessions[session_id] = sandbox_id
-        return sandbox_id
+        return str(sandbox_id)
 
     def get_sandbox_root(self, sandbox_id: str) -> Path:
         """Returns safe Path to active sandbox."""
         if sandbox_id in self.adapter.active_sandboxes:
-            return self.adapter.active_sandboxes[sandbox_id]
+            return Path(self.adapter.active_sandboxes[sandbox_id])
         raise KeyError(f"Sandbox {sandbox_id} does not exist")
 
     def get_file_tree(self, sandbox_id: str) -> list[dict[str, Any]]:
@@ -110,7 +110,7 @@ class SandboxService:
 
     async def get_diff(self, sandbox_id: str) -> str:
         """Computes git diff of sandbox changes."""
-        return await self.adapter.diff(sandbox_id)
+        return str(await self.adapter.diff(sandbox_id))
 
     async def exec_command(
         self, sandbox_id: str, command: str, cwd: str = "", timeout_s: int = 60
@@ -128,8 +128,9 @@ class SandboxService:
 
         res = await self.adapter.exec(sandbox_id, argv, cwd=cwd, timeout_s=timeout_s)
         duration_ms = int((time.perf_counter() - start_time) * 1000)
-        res["duration_ms"] = duration_ms
-        return res
+        res_dict = dict(res)
+        res_dict["duration_ms"] = duration_ms
+        return res_dict
 
 
 _service_instance: SandboxService | None = None

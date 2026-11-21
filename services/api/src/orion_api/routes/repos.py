@@ -1,20 +1,28 @@
 """Repository enrollment, enablement, and emergency disable controls."""
 
+import logging
+from collections.abc import AsyncGenerator
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from orion_api.auth.dependencies import (
     get_current_user,
     get_user_workspace_ids,
     require_role,
 )
-from orion_api.db.models import Approval, AuditEvent, Repository, Run, Task, User
+from orion_api.config import get_settings
+from orion_api.db.models import Approval, AuditEvent, Installation, Repository, Run, Task, User
 from orion_api.db.session import get_db
 from orion_contracts.models import ApprovalStatus, RunStatus, UserRole
+from orion_worker.github_broker import get_installation_access_token
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["repositories"])
 
@@ -239,3 +247,104 @@ async def emergency_disable_repository(
         default_branch=repo.default_branch,
         enabled=repo.enabled,
     )
+
+
+@router.get("/api/v1/repos/{repo_id}/snapshot")
+async def get_repository_snapshot_archive(
+    repo_id: str,
+    sha: str | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    """Streams a verified repository tarball archive at a specific commit SHA."""
+    stmt = (
+        select(Repository, Installation)
+        .join(Installation, Repository.installation_id == Installation.id)
+        .where(Repository.id == repo_id)
+    )
+    res = await db.execute(stmt)
+    row = res.first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Repository '{repo_id}' not found")
+
+    repo, installation = row
+    user_ws_ids = await get_user_workspace_ids(current_user.id, db)
+    if repo.workspace_id not in user_ws_ids:
+        raise HTTPException(status_code=403, detail="Access denied to this repository's workspace")
+
+    settings = get_settings()
+    token = None
+    if settings.github_app_private_key and settings.github_app_id:
+        try:
+            token = await get_installation_access_token(
+                app_id=settings.github_app_id,
+                private_key_pem=settings.github_app_private_key,
+                installation_id=int(installation.github_installation_id),
+            )
+        except Exception as exc:
+            logger.warning("Could not obtain GitHub installation token for %s: %s", repo.full_name, exc)
+
+    target_sha = sha
+    if not target_sha:
+        branch = repo.default_branch or "main"
+        url = f"https://api.github.com/repos/{repo.full_name}/commits/{branch}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ORION-Autonomous-Platform",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res_commit = await client.get(url, headers=headers)
+            if res_commit.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Failed to resolve commit SHA for branch '{branch}' from GitHub: HTTP {res_commit.status_code}",
+                )
+            target_sha = res_commit.json().get("sha")
+
+    if not target_sha or len(target_sha) != 40:
+        raise HTTPException(status_code=400, detail="Invalid commit SHA for snapshot")
+
+    tar_url = f"https://api.github.com/repos/{repo.full_name}/tarball/{target_sha}"
+    req_headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ORION-Autonomous-Platform",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        req_headers["Authorization"] = f"Bearer {token}"
+
+    client = httpx.AsyncClient(timeout=120.0, follow_redirects=True)
+    try:
+        gh_req = client.build_request("GET", tar_url, headers=req_headers)
+        gh_res = await client.send(gh_req, stream=True)
+        if gh_res.status_code != 200:
+            await gh_res.aclose()
+            await client.aclose()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"GitHub archive download failed with HTTP {gh_res.status_code}",
+            )
+
+        async def stream_body() -> AsyncGenerator[bytes, None]:
+            try:
+                async for chunk in gh_res.aiter_bytes():
+                    yield chunk
+            finally:
+                await gh_res.aclose()
+                await client.aclose()
+
+        headers_out = {
+            "Content-Type": "application/gzip",
+            "Content-Disposition": f'attachment; filename="{repo.full_name.replace("/", "_")}_{target_sha[:12]}.tar.gz"',
+            "X-Commit-SHA": target_sha,
+        }
+        return StreamingResponse(stream_body(), media_type="application/gzip", headers=headers_out)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await client.aclose()
+        logger.error("Failed to stream repository snapshot for %s: %s", repo.full_name, exc)
+        raise HTTPException(status_code=502, detail=f"Failed to stream repository snapshot: {exc}") from exc

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections.abc import AsyncGenerator
 from datetime import datetime
@@ -29,6 +30,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
+logger = logging.getLogger(__name__)
 
 
 async def _workspace_runtime(workspace_id: str, db: AsyncSession) -> AgentExecutionRuntime:
@@ -219,8 +221,12 @@ async def create_session(
             from orion_api.services.security_service import resolve_repo_snapshot
 
             repo_snapshot_path, pinned_sha = await resolve_repo_snapshot(repo_obj, installation_obj)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.error("Failed to materialize repository %s: %s", repo_obj.full_name, exc)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"REPOSITORY_SNAPSHOT_FAILED: Could not materialize repository '{repo_obj.full_name}': {exc}",
+            ) from exc
 
     session_id = str(uuid4())
 

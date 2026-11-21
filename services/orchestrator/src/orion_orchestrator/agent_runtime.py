@@ -139,9 +139,9 @@ def build_system_prompt(repo_context: dict[str, Any] | None = None) -> str:
         )
     else:
         base += (
-            f"\n\nNO REPOSITORY SELECTED:\n"
-            f"No specific repository is selected for this session. Guide the user to choose an authorized repository "
-            f"from the repository selector dropdown at the top of the interface."
+            "\n\nNO REPOSITORY SELECTED:\n"
+            "No specific repository is selected for this session. Guide the user to choose an authorized repository "
+            "from the repository selector dropdown at the top of the interface."
         )
     return base
 
@@ -649,9 +649,10 @@ class AgentExecutionRuntime:
             tool_records.append(meta)
 
             repo_name = repo_context.get("full_name") if repo_context else None
+            branch_name = repo_context.get("default_branch", "main") if repo_context else "main"
             if repo_name:
                 content_lines.append(
-                    f"Connected to authorized repository **{repo_name}** (branch: `{repo_context.get('default_branch', 'main')}`).\n\n"
+                    f"Connected to authorized repository **{repo_name}** (branch: `{branch_name}`).\n\n"
                     f"The project files are checked out in your isolated sandbox workspace.\n\n"
                     f"**Repository Files:**\n```text\n{output}\n```\n\n"
                     f"I am ready to perform security vulnerability scans, inspect code, run tests, or plan fixes."

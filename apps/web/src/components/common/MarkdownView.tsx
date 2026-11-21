@@ -49,7 +49,7 @@ export function MarkdownView({ content, className = "" }: MarkdownViewProps) {
           li: ({ children }) => (
             <li className="leading-relaxed pl-1 text-[#ECECEC] [&>p]:inline [&>p]:mb-0 [&>p]:leading-relaxed">{children}</li>
           ),
-          code: ({ className, children, ...props }: any) => {
+          code: ({ className, children, ...props }: React.HTMLAttributes<HTMLElement> & { className?: string }) => {
             const isCodeBlock = className && className.includes("language-");
             if (!isCodeBlock) {
               return (

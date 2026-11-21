@@ -24,8 +24,6 @@ from orion_api.db.models import (
     Approval,
     Installation,
     Repository,
-    SecurityScan,
-    Session,
     ToolAction,
     User,
     VulnerabilityFinding,
@@ -35,10 +33,8 @@ from orion_api.db.models import (
 from orion_contracts.models import ApprovalStatus, UserRole
 from orion_worker.security_scanner import (
     SCAScanner,
-    SecretScanner,
     SecurityScanningEngine,
     WorkflowSecurityScanner,
-    sanitize_secret_text,
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -214,9 +210,23 @@ jobs:
 async def test_manual_scan_trigger_and_state_reconciliation(
     auth_client: AsyncClient,
     test_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     user = await _current_user(test_session)
     workspace, installation, repo = await _create_test_repo(test_session, user)
+
+    # Materialize real test repository source files (never synthetic placeholders)
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "src").mkdir()
+    (repo_dir / "src" / "app.py").write_text("import os\nos.system('ls')\n", encoding="utf-8")
+
+    from orion_api.services import security_service
+    async def mock_resolve(r, inst):
+        return str(repo_dir), "b" * 40
+
+    monkeypatch.setattr(security_service, "resolve_repo_snapshot", mock_resolve)
 
     # Trigger manual scan
     res = await auth_client.post(f"/api/v1/repos/{repo.id}/security/scan")
@@ -238,6 +248,23 @@ async def test_manual_scan_trigger_and_state_reconciliation(
     findings_res = await auth_client.get(f"/api/v1/repos/{repo.id}/security/findings")
     assert findings_res.status_code == 200
     assert isinstance(findings_res.json(), list)
+
+
+@pytest.mark.asyncio
+async def test_failed_source_retrieval_produces_failed_scan_result(
+    auth_client: AsyncClient,
+    test_session: AsyncSession,
+) -> None:
+    """Proves that failed source retrieval produces a FAILED scan result without synthetic placeholder files."""
+    user = await _current_user(test_session)
+    workspace, installation, repo = await _create_test_repo(test_session, user)
+
+    res = await auth_client.post(f"/api/v1/repos/{repo.id}/security/scan")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "failed"
+    assert "REPOSITORY_SNAPSHOT_FAILED" in (data["error_message"] or "")
+    assert data["findings_count"] == 0
 
 
 @pytest.mark.asyncio
@@ -334,11 +361,24 @@ async def test_automatic_repo_preparation_for_session(
     auth_client: AsyncClient,
     test_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Verifies that selecting an authorized repo materializes files in the sandbox."""
     from orion_orchestrator.agent_runtime import AgentExecutionRuntime
 
     monkeypatch.setattr(AgentExecutionRuntime, "_has_active_provider_keys", lambda self: False)
+
+    repo_dir = tmp_path / "repo_session"
+    repo_dir.mkdir()
+    (repo_dir / "src").mkdir()
+    (repo_dir / "src" / "main.py").write_text("print('hello')\n", encoding="utf-8")
+
+    from orion_api.services import security_service
+
+    async def mock_resolve(r, inst):
+        return str(repo_dir), "b" * 40
+
+    monkeypatch.setattr(security_service, "resolve_repo_snapshot", mock_resolve)
 
     user = await _current_user(test_session)
     workspace, installation, repo = await _create_test_repo(test_session, user)
