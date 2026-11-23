@@ -13,7 +13,8 @@ const compiled = ts.transpileModule(source, {
 // Mount a fresh component on each reload while retaining only the browser URL.
 async function mount(browser, repos) {
   const hooks = [], reads = [];
-  let cursor, effects, selector;
+  let cursor, effects, selector, poll, healthReads = 0;
+  const scanReads = [];
   function memo(value, deps, effect = false) {
     const i = cursor++;
     if (!hooks[i] || deps.some((d, j) => hooks[i].deps[j] !== d)) {
@@ -39,13 +40,18 @@ async function mount(browser, repos) {
   };
   const api = {
     listRepos: async () => repos,
-    getMonitoringStatus: async () => null,
+    getMonitoringStatus: async () => { healthReads++; return null; },
     getRepoSecurityOverview: async id => { reads.push(id); return { monitoring_enabled: true }; },
-    listRepoScans: async () => [],
+    listRepoScans: async id => { scanReads.push(id); return []; },
   };
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, URL, window: browser,
+    exports, URL, document: { hidden: false },
+    window: {
+      ...browser,
+      setInterval(fn) { poll = fn; return 1; },
+      clearInterval() { poll = null; },
+    },
     require(name) {
       if (name === 'react') return react;
       if (name === 'next/navigation') return { useSearchParams: () => new URL(browser.location.href).searchParams };
@@ -60,7 +66,7 @@ async function mount(browser, repos) {
     effects.forEach(fn => fn());
     await new Promise(setImmediate);
   }
-  return { selector, reads };
+  return { selector, reads, scanReads, healthReads: () => healthReads, refresh: () => poll() };
 }
 
 test('refresh restores the explicitly selected monitoring repository and checks current access', async () => {
@@ -74,6 +80,10 @@ test('refresh restores the explicitly selected monitoring repository and checks 
   assert.equal(new URL(location.href).searchParams.get('section'), 'monitoring');
   const refreshed = await mount(browser, repos);
   assert.equal(refreshed.selector.value, 'orion');
+  assert.deepEqual(refreshed.reads, ['orion']);
+  await refreshed.refresh();
+  assert.equal(refreshed.healthReads(), 2);
+  assert.deepEqual(refreshed.scanReads, ['orion', 'orion']);
   assert.deepEqual(refreshed.reads, ['orion']);
   const revoked = await mount(browser, [repos[0]]);
   assert.equal(revoked.selector.value, '');

@@ -1,8 +1,7 @@
 "use client";
 
-import Image from "next/image";
-
 import React, { useEffect, useState } from "react";
+import { PageHeader } from "../../components/layout/PageHeader";
 import {
   CheckCircle2,
   XCircle,
@@ -78,67 +77,77 @@ export default function PullRequestsPage() {
 
   return (
     <div
-      className="flex h-screen flex-1 flex-col overflow-hidden select-none"
+      className="flex h-screen flex-1 flex-col overflow-hidden"
       style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
     >
-      {/* Header */}
-      <header
-        className="flex h-12 items-center justify-between border-b px-6"
-        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
-      >
-        <div className="flex items-center gap-3">
-          <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
-          <div>
-            <h1 className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>Pull Requests & Approvals</h1>
-            <p className="text-[10px] font-mono" style={{ color: "var(--orion-text-secondary)" }}>
-              Autonomous Draft PR Governance & Verification Gate
-            </p>
-          </div>
-        </div>
+      <PageHeader
+        title="Pull Requests & Approvals"
+        subtitle="Autonomous Draft PR governance & verification gate"
+        actions={
+          <>
+            <div
+              className="flex items-center rounded-lg border p-0.5 text-xs"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+              }}
+            >
+              {(["all", "pending", "resolved"] as const).map((tab) => {
+                const active = filter === tab;
+                const count =
+                  tab === "all"
+                    ? approvals.length
+                    : tab === "pending"
+                    ? pendingApprovals.length
+                    : resolvedApprovals.length;
+                const label = tab.charAt(0).toUpperCase() + tab.slice(1);
+                return (
+                  <button
+                    key={tab}
+                    onClick={() => setFilter(tab)}
+                    className="rounded-md px-2.5 py-1 font-medium transition"
+                    style={{
+                      backgroundColor: active ? "var(--orion-surface-hover)" : "transparent",
+                      color: active ? "var(--orion-text)" : "var(--orion-text-secondary)",
+                    }}
+                  >
+                    {label} ({count})
+                  </button>
+                );
+              })}
+            </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center rounded-lg bg-[#262626] border border-[#303030] p-0.5 text-xs">
             <button
-              onClick={() => setFilter("all")}
-              className={`px-2.5 py-1 rounded-md transition ${
-                filter === "all" ? "bg-[#383838] text-[#F5F5F5]" : "text-[#949494] hover:text-[#F5F5F5]"
-              }`}
+              onClick={loadData}
+              disabled={loading}
+              className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
             >
-              All ({approvals.length})
+              <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
             </button>
-            <button
-              onClick={() => setFilter("pending")}
-              className={`px-2.5 py-1 rounded-md transition ${
-                filter === "pending" ? "bg-[#383838] text-[#F5F5F5]" : "text-[#949494] hover:text-[#F5F5F5]"
-              }`}
-            >
-              Pending ({pendingApprovals.length})
-            </button>
-            <button
-              onClick={() => setFilter("resolved")}
-              className={`px-2.5 py-1 rounded-md transition ${
-                filter === "resolved" ? "bg-[#383838] text-[#F5F5F5]" : "text-[#949494] hover:text-[#F5F5F5]"
-              }`}
-            >
-              Resolved ({resolvedApprovals.length})
-            </button>
-          </div>
-
-          <button
-            onClick={loadData}
-            disabled={loading}
-            className="flex items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] transition"
-          >
-            <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-        </div>
-      </header>
+          </>
+        }
+      />
 
       {message && (
-        <div className="bg-[#262626] border-b border-[#303030] px-6 py-2 text-xs text-[#F5F5F5] flex items-center justify-between">
+        <div
+          className="flex items-center justify-between border-b px-6 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+            color: "var(--orion-text)",
+          }}
+        >
           <span>{message}</span>
-          <button onClick={() => setMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
+          <button
+            onClick={() => setMessage(null)}
+            style={{ color: "var(--orion-text-secondary)" }}
+          >
             &times;
           </button>
         </div>

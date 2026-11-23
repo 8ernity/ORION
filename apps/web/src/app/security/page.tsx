@@ -1,7 +1,7 @@
 "use client";
 
-import Image from "next/image";
 import React, { useEffect, useRef, useState } from "react";
+import { PageHeader } from "../../components/layout/PageHeader";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -307,85 +307,92 @@ export default function SecurityPolicyPage() {
 
   return (
     <div
-      className="flex h-screen flex-1 flex-col overflow-hidden select-none"
+      className="flex h-screen flex-1 flex-col overflow-hidden"
       style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
     >
       {monitorHealth && !monitorHealth.operational && <div role="status" className="px-6 py-2 text-xs text-amber-300 border-b border-amber-900">{monitorHealth.message}</div>}
-      {/* Header */}
-      <header
-        className="flex h-12 items-center justify-between border-b px-6"
-        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
-      >
-        <div className="flex items-center gap-3">
-          <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
-          <div>
-            <h1 className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>Security Command Center & Vulnerability Intelligence</h1>
-            <p className="text-[10px] font-mono" style={{ color: "var(--orion-text-secondary)" }}>
-              Continuous Event-Driven Monitoring, SAST, SCA, Secret Defense & Guardrails
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <select
-            value={selectedRepo}
-            onChange={(e) => handleRepoChange(e.target.value)}
-            disabled={loading || scanning}
-            className="rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] outline-none hover:border-[#404040] transition"
-          >
-            {repos.length === 0 && <option value="default">Default Repository Policy</option>}
-            {repos.map((r) => (
-              <option key={r.id} value={r.id} className="bg-[#262626]">
-                {r.full_name}
-              </option>
-            ))}
-          </select>
-
-          {activeTab === "findings" && (
-            <>
-              <button
-                disabled={repoOverview?.repo_id !== selectedRepo}
-                onClick={() => {
-                  const config = repoOverview?.monitoring_config;
-                  setMonitoringEnabled(Boolean(repoOverview?.monitoring_enabled));
-                  setAutoRepair(config?.auto_repair ?? false);
-                  setScanFrequency(config?.scan_frequency ?? "hourly");
-                  setMonitoredBranches(config?.monitored_branches.join(", ") ?? repos.find(r => r.id === selectedRepo)?.default_branch ?? "main");
-                  setActiveScanners(config?.active_scanners ?? ["sast", "sca", "secrets", "workflows"]);
-                  setShowMonitoringModal(true);
-                }}
-                className="flex items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] transition"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                Monitoring: {repoOverview?.monitoring_enabled ? "Enrolled" : "Disabled"}
-              </button>
-
-              <button
-                onClick={handleTriggerScan}
-                disabled={scanning || selectedRepo === "default"}
-                className="flex items-center gap-1.5 rounded-lg bg-[#4CAF74] text-[#171717] px-3 py-1 text-xs font-semibold hover:bg-[#439C66] transition disabled:opacity-40"
-              >
-                <Play className={`h-3 w-3 ${scanning ? "animate-spin" : ""}`} />
-                {scanning ? "Scanning..." : "Scan Now"}
-              </button>
-            </>
-          )}
-
-          {activeTab === "policy" && (
-            <button
-              onClick={handleSavePolicy}
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg bg-[#F5F5F5] text-[#171717] px-3 py-1 text-xs font-medium hover:bg-[#E5E5E5] transition disabled:opacity-40"
+      <PageHeader
+        title="Security Command Center"
+        subtitle="Continuous event-driven monitoring, SAST, SCA, secret defense & guardrails"
+        actions={
+          <>
+            <select
+              value={selectedRepo}
+              onChange={(e) => handleRepoChange(e.target.value)}
+              disabled={loading || scanning}
+              className="rounded-lg border px-2.5 py-1.5 text-xs outline-none transition"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
             >
-              <Save className="h-3.5 w-3.5" />
-              {saving ? "Saving..." : "Save Policy"}
-            </button>
-          )}
-        </div>
-      </header>
+              {repos.length === 0 && <option value="default">Default Repository Policy</option>}
+              {repos.map((r) => (
+                <option key={r.id} value={r.id} style={{ backgroundColor: "var(--orion-surface)" }}>
+                  {r.full_name}
+                </option>
+              ))}
+            </select>
+
+            {activeTab === "findings" && (
+              <>
+                <button
+                  disabled={repoOverview?.repo_id !== selectedRepo}
+                  onClick={() => {
+                    const config = repoOverview?.monitoring_config;
+                    setMonitoringEnabled(Boolean(repoOverview?.monitoring_enabled));
+                    setAutoRepair(config?.auto_repair ?? false);
+                    setScanFrequency(config?.scan_frequency ?? "hourly");
+                    setMonitoredBranches(config?.monitored_branches.join(", ") ?? repos.find(r => r.id === selectedRepo)?.default_branch ?? "main");
+                    setActiveScanners(config?.active_scanners ?? ["sast", "sca", "secrets", "workflows"]);
+                    setShowMonitoringModal(true);
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90"
+                  style={{
+                    backgroundColor: "var(--orion-input)",
+                    borderColor: "var(--orion-border)",
+                    color: "var(--orion-text)",
+                  }}
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Monitoring: {repoOverview?.monitoring_enabled ? "Enrolled" : "Disabled"}
+                </button>
+
+                <button
+                  onClick={handleTriggerScan}
+                  disabled={scanning || selectedRepo === "default"}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#4CAF74] text-[#171717] px-3 py-1.5 text-xs font-semibold hover:bg-[#439C66] transition disabled:opacity-40"
+                >
+                  <Play className={`h-3 w-3 ${scanning ? "animate-spin" : ""}`} />
+                  {scanning ? "Scanning..." : "Scan Now"}
+                </button>
+              </>
+            )}
+
+            {activeTab === "policy" && (
+              <button
+                onClick={handleSavePolicy}
+                disabled={saving}
+                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-40"
+                style={{
+                  backgroundColor: "var(--orion-accent)",
+                  color: "var(--orion-accent-fg)",
+                }}
+              >
+                <Save className="h-3.5 w-3.5" />
+                {saving ? "Saving..." : "Save Policy"}
+              </button>
+            )}
+          </>
+        }
+      />
 
       {/* Tabs */}
-      <div className="flex items-center gap-4 px-6 border-b border-[#303030] bg-[#1C1C1C]">
+      <div
+        className="flex items-center gap-4 border-b px-6"
+        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
+      >
         <button
           onClick={() => setActiveTab("findings")}
           className={`py-2 text-xs font-medium border-b-2 transition flex items-center gap-2 ${

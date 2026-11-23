@@ -20,10 +20,29 @@
     --orion-text-secondary: #99999F;
     --orion-accent: #10A37F;
     --orion-accent-foreground: #FFFFFF;
+
     --orion-font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --orion-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
     --orion-font-size: 14px;
+    --orion-line-height-body: 1.6;
     --orion-density-pad: 0.95rem;
     --orion-motion-duration: 150ms;
+
+    --orion-space-1: 4px;
+    --orion-space-2: 8px;
+    --orion-space-3: 12px;
+    --orion-space-4: 16px;
+    --orion-space-5: 20px;
+    --orion-space-6: 24px;
+    --orion-space-8: 32px;
+    --orion-space-10: 40px;
+
+    --orion-titlebar-h: 42px;
+    --orion-header-h: 50px;
+    --orion-rail-w: 54px;
+    --orion-sidebar-w: 308px;
+    --orion-chat-max-w: 780px;
+    --orion-composer-radius: 26px;
 
     --bg-primary: var(--orion-bg);
     --bg-sidebar: var(--orion-sidebar);
@@ -52,8 +71,30 @@
     color: var(--orion-text);
     font-family: var(--orion-font-family);
     font-size: var(--orion-font-size);
+    line-height: var(--orion-line-height-body);
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+  }
+
+  .orion-page-title {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    color: var(--orion-text);
+  }
+
+  .orion-section-heading {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    color: var(--orion-text);
+  }
+
+  .orion-caption {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--orion-text-secondary);
   }
 
   ::-webkit-scrollbar {

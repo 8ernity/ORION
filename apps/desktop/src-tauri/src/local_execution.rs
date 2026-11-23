@@ -41,18 +41,20 @@ impl ExecutionEngine {
         }
 
         // Probe local docker CLI / daemon with quick check
-        let docker_check = Command::new("docker")
-            .arg("info")
-            .output();
+        let mut docker_probe = Command::new("docker");
+        docker_probe.arg("info");
+        crate::hide_windows_console(&mut docker_probe);
+        let docker_check = docker_probe.output();
 
         let docker_available = match docker_check {
             Ok(out) => out.status.success(),
             Err(_) => false,
         };
 
-        let git_check = Command::new("git")
-            .arg("--version")
-            .output();
+        let mut git_probe = Command::new("git");
+        git_probe.arg("--version");
+        crate::hide_windows_console(&mut git_probe);
+        let git_check = git_probe.output();
 
         let git_available = match git_check {
             Ok(out) => out.status.success(),
@@ -111,6 +113,7 @@ impl ExecutionEngine {
         for a in args {
             docker_cmd.arg(a);
         }
+        crate::hide_windows_console(&mut docker_cmd);
 
         let output = docker_cmd.output().map_err(|e| format!("Failed to spawn container execution: {e}"))?;
 

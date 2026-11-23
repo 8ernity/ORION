@@ -128,17 +128,20 @@ fn apply_windows_autostart(enabled: bool, minimized: bool) -> Result<(), String>
         } else {
             format!("\"{}\"", exe_path.to_string_lossy())
         };
-        let out = Command::new("reg")
-            .args(["add", run_key, "/v", "ORIONDesktop", "/t", "REG_SZ", "/d", &val, "/f"])
+        let mut add_cmd = Command::new("reg");
+        add_cmd.args(["add", run_key, "/v", "ORIONDesktop", "/t", "REG_SZ", "/d", &val, "/f"]);
+        crate::hide_windows_console(&mut add_cmd);
+        let out = add_cmd
             .output()
             .map_err(|e| format!("Failed to update Windows startup registry: {e}"))?;
         if !out.status.success() {
             return Err(format!("Registry update failed: {}", String::from_utf8_lossy(&out.stderr)));
         }
     } else {
-        let _ = Command::new("reg")
-            .args(["delete", run_key, "/v", "ORIONDesktop", "/f"])
-            .output();
+        let mut del_cmd = Command::new("reg");
+        del_cmd.args(["delete", run_key, "/v", "ORIONDesktop", "/f"]);
+        crate::hide_windows_console(&mut del_cmd);
+        let _ = del_cmd.output();
     }
     Ok(())
 }

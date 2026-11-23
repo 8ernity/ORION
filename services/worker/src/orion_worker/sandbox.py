@@ -17,6 +17,10 @@ from orion_api.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+_WIN_SUBPROCESS_KWARGS: dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+)
+
 
 def _git_environment() -> dict[str, str]:
     """No ambient credentials, host hooks, templates, or global Git filters."""
@@ -66,6 +70,7 @@ async def _safe_run_subprocess(
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **_WIN_SUBPROCESS_KWARGS,
         )
         if timeout is not None:
             stdout, stderr = await asyncio.wait_for(_bounded_communicate(proc), timeout=timeout)
@@ -81,6 +86,7 @@ async def _safe_run_subprocess(
                     env=env,
                     capture_output=True,
                     timeout=timeout,
+                    **_WIN_SUBPROCESS_KWARGS,
                 )
                 return res.returncode, res.stdout, res.stderr
             except subprocess.TimeoutExpired as exc:
@@ -124,8 +130,15 @@ def repair_runner_diagnostic() -> str:
         (["image", "inspect", image], "The pinned runner image is unavailable locally on the repair worker."),
     ):
         try:
-            result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=3, check=False)
+            result = subprocess.run(
+                [docker, *args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
+                **_WIN_SUBPROCESS_KWARGS,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return failure
         if result.returncode:
@@ -320,6 +333,7 @@ class LocalIsolatedSandboxAdapter:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=sys.platform != "win32",
+                    **_WIN_SUBPROCESS_KWARGS,
                 )
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
                     _bounded_communicate(proc), timeout=effective_timeout
@@ -335,6 +349,7 @@ class LocalIsolatedSandboxAdapter:
                             env=sanitized_env,
                             capture_output=True,
                             timeout=effective_timeout,
+                            **_WIN_SUBPROCESS_KWARGS,
                         )
                     except subprocess.TimeoutExpired as exc:
                         raise TimeoutError(f"Command timed out after {effective_timeout}s") from exc
@@ -357,7 +372,11 @@ class LocalIsolatedSandboxAdapter:
             if proc:
                 with contextlib.suppress(Exception):
                     if sys.platform == "win32":
-                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            capture_output=True,
+                            **_WIN_SUBPROCESS_KWARGS,
+                        )
                     else:
                         os.killpg(proc.pid, signal.SIGKILL)
                     await proc.wait()
@@ -371,7 +390,11 @@ class LocalIsolatedSandboxAdapter:
             if proc and proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     if sys.platform == "win32":
-                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            capture_output=True,
+                            **_WIN_SUBPROCESS_KWARGS,
+                        )
                     else:
                         os.killpg(proc.pid, signal.SIGKILL)
                     await proc.wait()

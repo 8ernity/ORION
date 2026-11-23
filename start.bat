@@ -44,15 +44,10 @@ call uv run alembic upgrade head
 if errorlevel 1 goto :failed
 
 echo.
-echo [*] Checking Redis and Celery broker status...
-call uv run python -c "from orion_api.config import get_settings; from redis import Redis; broker = Redis.from_url(get_settings().redis_url, socket_connect_timeout=2, socket_timeout=2); raise SystemExit(0 if broker.ping() else 1)" 2>nul
+echo [*] Starting ORION monitoring services...
+call uv run python scripts/start_monitoring.py
 if errorlevel 1 (
-    echo   [INFO] The configured Redis broker did not answer PING.
-    echo          Monitoring jobs will wait. After Redis is available, relaunch ORION to start the worker and scheduler.
-) else (
-    echo   [+] Redis detected! Launching Celery background worker...
-    start "ORION Celery Worker" cmd /k "title ORION Celery Worker && uv run celery -A orion_worker.tasks worker --loglevel=INFO -P solo"
-    start "ORION Outbox Scheduler" cmd /k "title ORION Outbox Scheduler && uv run celery -A orion_worker.tasks beat --loglevel=INFO"
+    echo   [INFO] Queued scans will wait. Retry with: uv run python scripts/start_monitoring.py
 )
 
 echo.

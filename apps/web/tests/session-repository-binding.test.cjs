@@ -67,6 +67,9 @@ function mount(sessionId = null) {
       if (name === 'react') return react;
       if (name === 'next/navigation') return { useSearchParams: () => new URLSearchParams(query ? `session=${query}` : '') };
       if (name === '../lib/api-client') return { api };
+      const chatComponents = ['ChatComposer', 'ChatWorkSwitcher', 'ConversationMessage'];
+      const component = chatComponents.find(key => name === '../components/chat/' + key);
+      if (component) return { [component]: component };
       if (name === 'lucide-react') return new Proxy({}, { get: (_target, key) => key });
       if (name === 'next/image') return 'Image';
       if (name.includes('workspace-view')) return { WorkspaceView: 'WorkspaceView' };
@@ -75,26 +78,27 @@ function mount(sessionId = null) {
     },
   });
   function render() { cursor = 0; tree = exports.TestHome(); pendingEffects.splice(0).forEach((fn) => fn()); }
-  function find(predicate, node = tree) {
+  function find(predicate, node) {
     if (!node || typeof node !== 'object') return null;
     if (Array.isArray(node)) { for (const child of node) { const result = find(predicate, child); if (result) return result; } return null; }
     return predicate(node) ? node : find(predicate, node.props?.children);
   }
   async function settle() { for (let i = 0; i < 3; i++) { await new Promise(setImmediate); render(); } }
   render();
+  const composer = () => find(node => node.type === 'ChatComposer', tree).props;
   return {
     calls, api, sessions, settle, render,
     loadDefaults: (repoId) => {
       preferences = { general: { default_repo_id: repoId, default_mode: 'chat' }, personalization: {} };
       render();
     },
-    selector: () => find((node) => node.type === 'select' && node.props['aria-label'] === 'Active repository'),
+    composer,
     setConfirm: (value) => { confirm = value; },
     navigate: (id) => { query = id; render(); },
     async send(text) {
-      find((node) => node.type === 'textarea').props.onChange({ target: { value: text } });
+      composer().onPromptChange(text);
       render();
-      find((node) => node.type === 'textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+      composer().onSend([]);
       await settle();
     },
   };
@@ -103,7 +107,7 @@ function mount(sessionId = null) {
 test('loading an existing conversation makes its repository authoritative for follow-ups', async () => {
   const app = mount('existing');
   await app.settle();
-  assert.equal(app.selector().props.value, 'repo-b');
+  assert.equal(app.composer().activeRepoId, 'repo-b');
   await app.send('Inspect another file');
   assert.equal(app.calls[0].operation, 'post');
   assert.equal(app.calls[0].id, 'existing');
@@ -113,11 +117,11 @@ test('repository switching requires confirmation and starts a session in the rep
   const app = mount('existing');
   await app.settle();
   app.setConfirm(false);
-  app.selector().props.onChange({ target: { value: 'repo-a' } });
+  app.composer().onSelectRepository('repo-a');
   app.render();
-  assert.equal(app.selector().props.value, 'repo-b');
+  assert.equal(app.composer().activeRepoId, 'repo-b');
   app.setConfirm(true);
-  app.selector().props.onChange({ target: { value: 'repo-a' } });
+  app.composer().onSelectRepository('repo-a');
   await app.settle();
   await app.send('Read source');
   assert.equal(app.calls[0].operation, 'create');
@@ -129,7 +133,7 @@ test('repository switching requires confirmation and starts a session in the rep
 test('a new session sends the selected repository workspace instead of a default workspace', async () => {
   const app = mount();
   await app.settle();
-  app.selector().props.onChange({ target: { value: 'repo-b' } });
+  app.composer().onSelectRepository('repo-b');
   app.loadDefaults('repo-a');
   await app.settle();
   await app.send('Explain source');

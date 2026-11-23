@@ -2,7 +2,7 @@ import { useState, useEffect, Suspense } from "react";
 import { parseDesktopRoute, DesktopRoute } from "./router";
 import { DesktopHeader } from "./components/DesktopHeader";
 import { BackendConnectionModal } from "./components/BackendConnectionModal";
-import { AuthProvider } from "@web/components/auth/AuthProvider";
+import { AuthProvider, useAuth } from "@web/components/auth/AuthProvider";
 import { AuthGate } from "@web/components/auth/AuthGate";
 import { ThemeProvider } from "@web/components/theme/ThemeProvider";
 import OrionHomePage from "@web/app/page";
@@ -39,7 +39,8 @@ function renderRouteContent(route: DesktopRoute) {
   }
 }
 
-export function App() {
+function DesktopShellContent() {
+  const { user } = useAuth();
   const [currentRoute, setCurrentRoute] = useState<DesktopRoute>(() =>
     parseDesktopRoute(window.location.pathname + window.location.search)
   );
@@ -51,22 +52,33 @@ export function App() {
     return "http://127.0.0.1:8000";
   });
   const [dockerAvailable, setDockerAvailable] = useState(false);
+  const [backendReachable, setBackendReachable] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const refreshStatus = async () => {
+  const refreshStatus = async (includeLocalRuntime = true) => {
     try {
+      let target = backendUrl;
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         const { invoke } = await import("@tauri-apps/api/core");
-        const status = await invoke<{ docker_available: boolean }>("check_local_runtime_status");
-        setDockerAvailable(status.docker_available);
+        if (includeLocalRuntime) {
+          const status = await invoke<{ docker_available: boolean }>("check_local_runtime_status");
+          setDockerAvailable(status.docker_available);
+        }
         const profile = await invoke<{ url: string }>("get_backend_target");
         if (profile?.url) {
+          target = profile.url;
           setBackendUrl(profile.url);
           localStorage.setItem("orion_active_api_url", profile.url);
         }
       }
+      const probe = await fetch(`${target.replace(/\/+$/, "")}/health/live`, {
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => null);
+      setBackendReachable(Boolean(probe && probe.ok));
     } catch {
-      setDockerAvailable(false);
+      if (includeLocalRuntime) {
+        setDockerAvailable(false);
+      }
     }
   };
 
@@ -87,30 +99,30 @@ export function App() {
   };
 
   useEffect(() => {
-    refreshStatus();
+    const timer = window.setTimeout(() => {
+      void refreshStatus(true);
+    }, 0);
+    const interval = window.setInterval(() => {
+      void refreshStatus(false);
+    }, 20000);
     const handlePopState = () => {
       setCurrentRoute(parseDesktopRoute(window.location.pathname + window.location.search));
     };
     const handleOpenConnectionModal = () => setIsModalOpen(true);
     const handleOpenSettings = () => navigateToSettings("sandbox", "sandbox-limits");
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
-        e.preventDefault();
-        navigateToSettings("general");
-      }
-    };
 
     window.addEventListener("popstate", handlePopState);
     window.addEventListener("orion:open-connection-settings", handleOpenSettings);
     window.addEventListener("orion:open-backend-modal", handleOpenConnectionModal);
-    window.addEventListener("keydown", handleKeyDown);
 
     return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("orion:open-connection-settings", handleOpenSettings);
       window.removeEventListener("orion:open-backend-modal", handleOpenConnectionModal);
-      window.removeEventListener("keydown", handleKeyDown);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSaveBackend = async (newUrl: string) => {
@@ -120,11 +132,12 @@ export function App() {
     }
     setBackendUrl(newUrl);
     localStorage.setItem("orion_active_api_url", newUrl);
+    void refreshStatus();
   };
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden select-none"
+      className="flex h-screen w-screen flex-col overflow-hidden"
       style={{
         backgroundColor: "var(--orion-bg)",
         color: "var(--orion-text)",
@@ -134,26 +147,26 @@ export function App() {
         backendUrl={backendUrl}
         isLocalBackend={backendUrl.includes("8001") || backendUrl.includes("localhost") || backendUrl.includes("127.0.0.1")}
         dockerAvailable={dockerAvailable}
-        onOpenSettings={() => navigateToSettings("sandbox", "sandbox-limits")}
-        onRefreshStatus={refreshStatus}
+        backendReachable={backendReachable}
+        activeWorkspaceName={user?.workspaces?.[0]?.workspace_name ?? null}
+        onOpenSettings={(section, highlight) => navigateToSettings(section || "sandbox", highlight)}
+        onOpenConnectionModal={() => setIsModalOpen(true)}
+        onRefreshStatus={() => void refreshStatus(true)}
       />
+
       <div className="flex-1 min-h-0 overflow-hidden relative">
-        <AuthProvider>
-          <ThemeProvider>
-            <AuthGate>
-              <Suspense
-                fallback={
-                  <div
-                    className="flex-1"
-                    style={{ backgroundColor: "var(--orion-bg)" }}
-                  />
-                }
-              >
-                {renderRouteContent(currentRoute)}
-              </Suspense>
-            </AuthGate>
-          </ThemeProvider>
-        </AuthProvider>
+        <AuthGate>
+          <Suspense
+            fallback={
+              <div
+                className="flex-1 h-full w-full"
+                style={{ backgroundColor: "var(--orion-bg)" }}
+              />
+            }
+          >
+            {renderRouteContent(currentRoute)}
+          </Suspense>
+        </AuthGate>
       </div>
 
       <BackendConnectionModal
@@ -163,5 +176,15 @@ export function App() {
         onSave={handleSaveBackend}
       />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <ThemeProvider>
+        <DesktopShellContent />
+      </ThemeProvider>
+    </AuthProvider>
   );
 }

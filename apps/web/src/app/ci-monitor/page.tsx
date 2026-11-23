@@ -1,9 +1,8 @@
 "use client";
 
-import Image from "next/image";
-
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { PageHeader } from "../../components/layout/PageHeader";
 import { useSearchParams } from "next/navigation";
 import {
   Activity,
@@ -139,47 +138,61 @@ function CIMonitorContent() {
 
   return (
     <div
-      className="flex h-screen flex-1 flex-col overflow-hidden select-none"
+      className="flex h-screen flex-1 flex-col overflow-hidden"
       style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
     >
-      <header
-        className="flex h-12 items-center justify-between border-b px-6"
-        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
-      >
-        <div className="flex items-center gap-3">
-          <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
-          <div>
-            <h1 className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>Autonomous CI Monitor</h1>
-            <p className="text-[10px] font-mono" style={{ color: "var(--orion-text-secondary)" }}>
-              Exact-commit failure intake → isolated repair → verified Draft PR
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-[10px] font-mono text-[#C7C7C7]">
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-              className="h-3 w-3 accent-[#4CAF74]"
-            />
-            Auto-refresh 15s
-          </label>
-          <button
-            onClick={() => selectedRepoId && loadRuns(selectedRepoId)}
-            disabled={loading || !selectedRepoId}
-            className="flex items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#C7C7C7] transition hover:bg-[#2D2D2D] disabled:opacity-50"
-          >
-            <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        title="Autonomous CI Monitor"
+        subtitle="Exact-commit failure intake → isolated repair → verified Draft PR"
+        actions={
+          <>
+            <label
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text-secondary)",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#4CAF74]"
+              />
+              Auto-refresh 15s
+            </label>
+            <button
+              onClick={() => selectedRepoId && loadRuns(selectedRepoId)}
+              disabled={loading || !selectedRepoId}
+              className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-50"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          </>
+        }
+      />
 
       {message && (
-        <div className="flex items-center justify-between border-b border-[#383838] bg-[#242424] px-6 py-2 text-xs text-[#F5F5F5]">
+        <div
+          className="flex items-center justify-between border-b px-6 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+            color: "var(--orion-text)",
+          }}
+        >
           <span>{message}</span>
-          <button onClick={() => setMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
+          <button
+            onClick={() => setMessage(null)}
+            style={{ color: "var(--orion-text-secondary)" }}
+          >
             &times;
           </button>
         </div>

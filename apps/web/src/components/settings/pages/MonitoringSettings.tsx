@@ -86,6 +86,30 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
     };
   }, [selectedRepo, loadRepoState]);
 
+  useEffect(() => {
+    if (loading) return;
+    let mounted = true;
+    let refreshing = false;
+    const timer = window.setInterval(async () => {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
+      try {
+        const request = activeLoad.current;
+        const includeScans = Boolean(selectedRepoId && loadedRepoId === selectedRepoId);
+        const [status, history] = await Promise.all([
+          api.getMonitoringStatus().catch(() => null),
+          includeScans ? api.listRepoScans(selectedRepoId).catch(() => null) : null,
+        ]);
+        if (!mounted) return;
+        setMonitorStatus(status);
+        if (includeScans && request === activeLoad.current) setScans(history);
+      } finally {
+        refreshing = false;
+      }
+    }, 10000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [loading, selectedRepoId, loadedRepoId]);
+
   const handleSave = async () => {
     if (!selectedRepo || loadedRepoId !== selectedRepoId) return;
     setSaving(true);

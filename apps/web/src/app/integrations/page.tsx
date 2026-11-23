@@ -1,8 +1,8 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { PageHeader } from "../../components/layout/PageHeader";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -383,69 +383,80 @@ export default function IntegrationsPage() {
       className="flex h-screen flex-1 flex-col overflow-hidden"
       style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
     >
-      {/* Header */}
-      <header
-        className="flex h-14 items-center justify-between border-b px-6"
-        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
-      >
-        <div className="flex items-center gap-3">
-          <Image unoptimized
-            src="/logo.png"
-            alt="ORION Logo"
-            width={28}
-            height={28}
-            style={{ width: "28px", height: "28px", objectFit: "contain" }}
-          />
-          <div>
-            <h1 className="text-sm font-medium" style={{ color: "var(--orion-text)" }}>Integrations & Credentials Center</h1>
-            <p className="text-[11px]" style={{ color: "var(--orion-text-secondary)" }}>
-              Live AI Provider Connectivity & GitHub App Authentication
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {currentUser ? (
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-mono text-[#F5F5F5] bg-[#2A2A2A] px-2.5 py-1 rounded border border-[#3A3A3A] flex items-center gap-1.5">
-                <UserIcon className="h-3.5 w-3.5 text-[#4CAF74]" />
-                {currentUser.display_name}
-              </span>
+      <PageHeader
+        title="Integrations & Credentials"
+        subtitle="AI provider connectivity & GitHub App authentication"
+        actions={
+          <>
+            {currentUser ? (
+              <div className="flex items-center gap-2">
+                <span
+                  className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--orion-input)",
+                    borderColor: "var(--orion-border)",
+                    color: "var(--orion-text)",
+                  }}
+                >
+                  <UserIcon className="h-3.5 w-3.5 text-[#4CAF74]" />
+                  {currentUser.display_name}
+                </span>
+                <button
+                  onClick={handleLogout}
+                  disabled={loading}
+                  title="Log out"
+                  className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs hover:text-[#D96B6B] transition"
+                  style={{
+                    backgroundColor: "var(--orion-input)",
+                    borderColor: "var(--orion-border)",
+                    color: "var(--orion-text-secondary)",
+                  }}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
               <button
-                onClick={handleLogout}
-                disabled={loading}
-                title="Log out"
-                className="flex items-center gap-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] px-2.5 py-1.5 text-xs text-[#949494] hover:text-[#D96B6B] hover:bg-[#382424] transition"
+                onClick={handleConnectGitHub}
+                disabled={isConnectingGitHub || loading}
+                className="flex items-center gap-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white font-medium px-3 py-1.5 text-xs transition shadow-sm"
               >
-                <LogOut className="h-3.5 w-3.5" />
+                <LinkIcon className="h-3.5 w-3.5" />
+                {needsGitHubSetup ? "Set up GitHub" : "Connect GitHub"}
               </button>
-            </div>
-          ) : (
-            <button
-              onClick={handleConnectGitHub}
-              disabled={isConnectingGitHub || loading}
-              className="flex items-center gap-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white font-medium px-3 py-1.5 text-xs transition shadow-sm"
-            >
-              <LinkIcon className="h-3.5 w-3.5" />
-              {needsGitHubSetup ? "Set up GitHub" : "Connect GitHub"}
-            </button>
-          )}
+            )}
 
-          <button
-            onClick={loadData}
-            disabled={loading}
-            className="flex items-center gap-1.5 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] px-3 py-1.5 text-xs text-[#C7C7C7] hover:text-[#F5F5F5] hover:bg-[#383838] transition"
-          >
-            <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh Status
-          </button>
-        </div>
-      </header>
+            <button
+              onClick={loadData}
+              disabled={loading}
+              className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-90"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh Status
+            </button>
+          </>
+        }
+      />
 
       {configMessage && (
-        <div className="bg-[#242424] border-b border-[#383838] px-6 py-2.5 text-xs text-[#F5F5F5] flex items-center justify-between">
+        <div
+          className="border-b px-6 py-2.5 text-xs flex items-center justify-between"
+          style={{
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+            color: "var(--orion-text)",
+          }}
+        >
           <span>{configMessage}</span>
-          <button onClick={() => setConfigMessage(null)} className="text-[#949494] hover:text-[#F5F5F5]">
+          <button
+            onClick={() => setConfigMessage(null)}
+            style={{ color: "var(--orion-text-secondary)" }}
+          >
             &times;
           </button>
         </div>

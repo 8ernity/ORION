@@ -1,7 +1,9 @@
 """Health and readiness check endpoints."""
 
+import asyncio
 import shutil
 import subprocess
+import sys
 import time
 
 import httpx
@@ -167,7 +169,14 @@ async def readiness_probe(response: Response) -> ReadinessResponse:
     docker_ok = False
     if docker_exe:
         try:
-            res = subprocess.run(["docker", "info"], capture_output=True, timeout=2.0)
+            creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            res = await asyncio.to_thread(
+                subprocess.run,
+                [docker_exe, "info"],
+                capture_output=True,
+                timeout=2.0,
+                creationflags=creationflags,
+            )
             docker_ok = res.returncode == 0
         except Exception:
             docker_ok = False

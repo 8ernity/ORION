@@ -27,6 +27,10 @@ if "%API_STATUS%"=="active" (
 )
 
 :: 2. Launch the desktop executable
+echo [*] Starting ORION monitoring services...
+call uv run python scripts/start_monitoring.py
+if errorlevel 1 echo   [INFO] Queued scans will wait. Retry with: uv run python scripts/start_monitoring.py
+
 set "EXE_PATH=apps\desktop\src-tauri\target\release\orion-desktop.exe"
 if not exist "%EXE_PATH%" (
     set "EXE_PATH=orion-desktop.exe"

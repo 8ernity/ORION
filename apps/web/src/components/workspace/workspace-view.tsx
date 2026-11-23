@@ -1,7 +1,5 @@
 "use client";
 
-import Image from "next/image";
-
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -16,7 +14,6 @@ import {
   RefreshCw,
   Save,
   Send,
-  Terminal as TerminalIcon,
   X,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
@@ -26,7 +23,9 @@ import {
   SessionSummary,
   WorkspaceFileNode,
 } from "../../types/contracts";
-import { MarkdownView } from "../common/MarkdownView";
+import { PageHeader } from "../layout/PageHeader";
+import { ChatWorkSwitcher } from "../chat/ChatWorkSwitcher";
+import { ConversationMessage } from "../chat/ConversationMessage";
 
 interface OpenTab {
   path: string;
@@ -94,8 +93,68 @@ export function WorkspaceView({
   >([]);
   const [runningCommand, setRunningCommand] = useState(false);
 
+  // Resizable panel geometry
+  const [chatWidthPct, setChatWidthPct] = useState(36);
+  const [consoleHeight, setConsoleHeight] = useState(220);
+  const [draggingSplit, setDraggingSplit] = useState<"chat" | "console" | null>(null);
+
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const rightPaneRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const terminalEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const savedChat = Number(localStorage.getItem("orion_work_chat_width_pct"));
+        if (Number.isFinite(savedChat) && savedChat >= 26 && savedChat <= 54) {
+          setChatWidthPct(savedChat);
+        }
+        const savedConsole = Number(localStorage.getItem("orion_work_console_height"));
+        if (Number.isFinite(savedConsole) && savedConsole >= 140 && savedConsole <= 420) {
+          setConsoleHeight(savedConsole);
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!draggingSplit) return;
+    const handleMove = (e: MouseEvent) => {
+      if (draggingSplit === "chat" && splitContainerRef.current) {
+        const rect = splitContainerRef.current.getBoundingClientRect();
+        if (rect.width > 0) {
+          const pct = Math.min(54, Math.max(26, ((e.clientX - rect.left) / rect.width) * 100));
+          const rounded = Math.round(pct * 10) / 10;
+          setChatWidthPct(rounded);
+          try {
+            localStorage.setItem("orion_work_chat_width_pct", String(rounded));
+          } catch {
+            // Ignore
+          }
+        }
+      } else if (draggingSplit === "console" && rightPaneRef.current) {
+        const rect = rightPaneRef.current.getBoundingClientRect();
+        const nextH = Math.min(420, Math.max(140, Math.round(rect.bottom - e.clientY)));
+        setConsoleHeight(nextH);
+        try {
+          localStorage.setItem("orion_work_console_height", String(nextH));
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    const handleUp = () => setDraggingSplit(null);
+    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("mouseup", handleUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMove);
+      window.removeEventListener("mouseup", handleUp);
+    };
+  }, [draggingSplit]);
 
   // Only real terminal executions that look like verification commands are shown
   // as checks; nothing is synthesized or pre-marked as passing.
@@ -387,163 +446,132 @@ export function WorkspaceView({
 
   return (
     <div
-      className="flex-1 flex flex-col h-full overflow-hidden"
+      className={`flex-1 flex flex-col h-full overflow-hidden ${draggingSplit ? "select-none" : ""}`}
       style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
     >
-      
       {/* 1. Top Navigation & Status Bar */}
-      <header
-        className="flex h-12 items-center justify-between border-b px-4 shrink-0"
-        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
-      >
-        <div className="flex items-center gap-3">
+      <PageHeader
+        title={session?.title || "Engineering Workspace"}
+        leftExtra={
           <div className="flex items-center gap-2">
-            <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
-            <h1 className="text-xs font-semibold max-w-xs truncate" style={{ color: "var(--orion-text)" }}>
-              {session?.title || "Engineering Workspace"}
-            </h1>
+            {repositoryName && (
+              <div
+                className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] whitespace-nowrap"
+                style={{
+                  backgroundColor: "var(--orion-input)",
+                  borderColor: "var(--orion-border)",
+                  color: "var(--orion-text-secondary)",
+                }}
+              >
+                <GitBranch className="h-3 w-3 shrink-0" />
+                <span className="font-mono truncate max-w-[160px]" title={session?.pinned_commit_sha || undefined}>
+                  {repositoryName}{session?.pinned_commit_sha ? ` @ ${session.pinned_commit_sha.slice(0, 12)}` : ""}
+                </span>
+              </div>
+            )}
+            <div
+              className="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] whitespace-nowrap"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text-secondary)",
+              }}
+            >
+              <Cpu className="h-3 w-3 shrink-0" />
+              <span className="font-mono truncate max-w-[140px]" title={session?.model || undefined}>
+                {session?.model || "gemini:gemini-2.0-flash"}
+              </span>
+            </div>
           </div>
-          <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#262626] border border-[#303030] text-[11px] text-[#C7C7C7]">
-            <GitBranch className="h-3 w-3 text-[#949494]" />
-            <span className="font-mono" title={session?.pinned_commit_sha || undefined}>
-              {repositoryName}{session?.pinned_commit_sha ? ` @ ${session.pinned_commit_sha.slice(0, 12)}` : ""}
-            </span>
-          </div>
-          <div className="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#262626] border border-[#303030] text-[11px] text-[#C7C7C7]">
-            <Cpu className="h-3 w-3 text-[#949494]" />
-            <span className="font-mono">{session?.model || "gemini:gemini-2.0-flash"}</span>
-          </div>
+        }
+        center={
+          <ChatWorkSwitcher
+            mode={viewMode}
+            onChange={(next) => {
+              if (onTabChange) {
+                onTabChange(next);
+              } else if (next === "chat") {
+                router.push(sessionId ? `/?session=${sessionId}` : "/");
+              }
+            }}
+          />
+        }
+        actions={
+          <>
+            <button
+              onClick={() => sessionId && loadWorkspaceData(sessionId)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition hover:opacity-90"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
+              title="Sync Workspace & Diff"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sync</span>
+            </button>
+            <button
+              onClick={() => router.push("/mission-control")}
+              className="px-2.5 py-1.5 rounded-lg border text-xs font-medium transition hover:opacity-90"
+              style={{
+                backgroundColor: "var(--orion-surface-hover)",
+                borderColor: "var(--orion-border-strong)",
+                color: "var(--orion-text)",
+              }}
+            >
+              Mission Control
+            </button>
+          </>
+        }
+      />
+      {sourceError && (
+        <div role="alert" className="border-b border-amber-700 bg-amber-950 px-4 py-2 text-sm text-amber-100">
+          {sourceError}
         </div>
-
-        {/* Centered Chat / Work segmented control */}
-        <div className="flex items-center rounded-full bg-[#292929] p-1 border border-[#303030]">
-          <button
-            onClick={() => onTabChange ? onTabChange("chat") : router.push(sessionId ? `/?session=${sessionId}` : "/")}
-            className={`rounded-full px-5 py-1 text-xs font-medium transition duration-150 ${
-              viewMode === "chat"
-                ? "bg-[#404040] text-[#F5F5F5] shadow-xs"
-                : "text-[#949494] hover:text-[#F5F5F5]"
-            }`}
-          >
-            Chat
-          </button>
-          <button
-            onClick={() => onTabChange ? onTabChange("work") : undefined}
-            className={`rounded-full px-5 py-1 text-xs font-medium transition duration-150 ${
-              viewMode === "work"
-                ? "bg-[#404040] text-[#F5F5F5] shadow-xs"
-                : "text-[#949494] hover:text-[#F5F5F5]"
-            }`}
-          >
-            Work
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => sessionId && loadWorkspaceData(sessionId)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#262626] hover:bg-[#2D2D2D] text-xs text-[#C7C7C7] transition"
-            title="Sync Workspace & Diff"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Sync</span>
-          </button>
-          <button
-            onClick={() => router.push("/mission-control")}
-            className="px-2.5 py-1 rounded bg-[#383838] border border-[#404040] text-xs text-[#F5F5F5] hover:bg-[#404040] transition"
-          >
-            Mission Control
-          </button>
-        </div>
-      </header>
-      {sourceError && <div role="alert" className="border-b border-amber-700 bg-amber-950 px-4 py-2 text-sm text-amber-100">{sourceError}</div>}
+      )}
 
       {/* 2. Main Workspace Split (Left: Agent Chat, Right: Editor + Console) */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        
+      <div ref={splitContainerRef} className="flex-1 flex min-h-0 overflow-hidden">
         {/* LEFT PANEL: Agent Conversation */}
-        <div className="w-[38%] border-r border-[#303030] flex flex-col bg-[#202020] shrink-0">
-          <div className="px-3 py-2 border-b border-[#303030] flex items-center justify-between bg-[#1D1D1D]">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-[#F5F5F5]">Agent Conversation</span>
-            </div>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#949494]">
+        <div
+          className="border-r flex flex-col shrink-0 min-w-[260px]"
+          style={{
+            width: `${chatWidthPct}%`,
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+          }}
+        >
+          <div
+            className="px-3.5 py-2 border-b flex items-center justify-between"
+            style={{
+              backgroundColor: "var(--orion-surface)",
+              borderColor: "var(--orion-border)",
+            }}
+          >
+            <span className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>
+              Agent Conversation
+            </span>
+            <span
+              className="text-[11px] font-mono px-2 py-0.5 rounded border"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text-secondary)",
+              }}
+            >
               {session?.mode || "autonomous"}
             </span>
           </div>
 
           {/* Messages Timeline */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
             {messages.length === 0 ? (
-              <div className="text-center py-12 text-xs text-[#666666]">
+              <div className="text-center py-12 text-xs" style={{ color: "var(--orion-text-muted)" }}>
                 No messages yet. Send an instruction below to start autonomous engineering.
               </div>
             ) : (
-              messages.map((m) => {
-                const isUser = m.role === "user";
-                return (
-                  <div
-                    key={m.id}
-                    className={`flex flex-col rounded-xl p-3 text-xs ${
-                      isUser
-                        ? "bg-[#262626] border border-[#303030] text-[#F5F5F5] ml-4"
-                        : "bg-[#1D1D1D] border border-[#2A2A2A] text-[#C7C7C7] mr-2"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="font-semibold text-[11px] text-[#F5F5F5] flex items-center gap-1.5">
-                        {!isUser && <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION" className="h-3.5 w-3.5 object-contain" />}
-                        {isUser ? "You" : "ORION Agent"}
-                      </span>
-                      <span className="text-[10px] text-[#666666] font-mono">
-                        {new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    </div>
-
-                    {/* Reasoning Section (if available) */}
-                    {m.reasoning_content && (
-                      <div className="mb-2 p-2 rounded bg-[#171717] border border-[#303030] font-mono text-[11px] text-[#C7C7C7]">
-                        <div className="text-[10px] text-[#F5F5F5] font-sans font-medium mb-1 flex items-center gap-1">
-                          <Cpu className="h-3 w-3 text-[#949494]" />
-                          <span>Agent Reasoning & Plan</span>
-                        </div>
-                        <div className="whitespace-pre-wrap">{m.reasoning_content}</div>
-                      </div>
-                    )}
-
-                    {/* Tool Invocation Record */}
-                    {m.tool_call_json && (
-                      <div className="mb-2 p-2 rounded bg-[#171717] border border-[#2A2A2A] text-[11px] font-mono text-[#C7C7C7]">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-[#D4A557] flex items-center gap-1">
-                            <TerminalIcon className="h-3 w-3" />
-                            Tool: {m.tool_call_json.tool}
-                          </span>
-                          {m.tool_call_json.exit_code !== undefined && (
-                            <span className={`px-1.5 py-0.2 rounded text-[10px] ${
-                              m.tool_call_json.exit_code === 0 ? "bg-[#4CAF74]/20 text-[#4CAF74]" : "bg-[#D96B6B]/20 text-[#D96B6B]"
-                            }`}>
-                              exit {m.tool_call_json.exit_code}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[#666666] text-[10px]">
-                          {JSON.stringify(m.tool_call_json.arguments)}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Main Content Markdown */}
-                    {isUser ? (
-                      <div className="whitespace-pre-wrap leading-relaxed text-[#ECECEC]">
-                        {m.content}
-                      </div>
-                    ) : (
-                      <MarkdownView content={m.content} />
-                    )}
-                  </div>
-                );
-              })
+              messages.map((m) => <ConversationMessage key={m.id} message={m} />)
             )}
             <div ref={messagesEndRef} />
           </div>
@@ -551,7 +579,11 @@ export function WorkspaceView({
           {/* Chat Composer */}
           <form
             onSubmit={handleSendMessage}
-            className="p-3 border-t border-[#303030] bg-[#1D1D1D] flex gap-2"
+            className="p-3 border-t flex items-center gap-2"
+            style={{
+              backgroundColor: "var(--orion-surface)",
+              borderColor: "var(--orion-border)",
+            }}
           >
             <input
               type="text"
@@ -559,31 +591,68 @@ export function WorkspaceView({
               onChange={(e) => setChatInput(e.target.value)}
               placeholder="Instruct agent (e.g., 'run pytest', 'fix auth.py')..."
               disabled={sendingMessage}
-              className="flex-1 rounded-lg border border-[#303030] bg-[#262626] px-3 py-2 text-xs text-[#F5F5F5] placeholder-[#666666] focus:border-[#404040] focus:outline-none"
+              className="flex-1 rounded-xl border px-3 py-2 text-[13px] focus:outline-none transition"
+              style={{
+                backgroundColor: "var(--orion-input)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
             />
             <button
               type="submit"
               disabled={sendingMessage || !chatInput.trim()}
-              className="rounded-lg bg-[#F5F5F5] text-[#171717] px-3 py-2 text-xs font-medium hover:bg-[#E5E5E5] disabled:opacity-30 transition active:scale-95"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full disabled:opacity-30 transition active:scale-95"
+              style={{
+                backgroundColor: "var(--orion-accent)",
+                color: "var(--orion-accent-fg)",
+              }}
+              aria-label="Send agent instruction"
             >
               {sendingMessage ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
             </button>
           </form>
         </div>
 
-        {/* RIGHT PANEL: Editor (Top 60%) + Integrated Console (Bottom 40%) */}
-        <div className="flex-1 flex flex-col min-w-0 bg-[#171717]">
-          
+        {/* Vertical Split Resize Handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize conversation and editor panels"
+          onMouseDown={() => setDraggingSplit("chat")}
+          className="w-1 shrink-0 cursor-col-resize transition-colors hover:bg-[var(--orion-border-strong)]"
+          style={{
+            backgroundColor: draggingSplit === "chat" ? "var(--orion-border-strong)" : "transparent",
+          }}
+          title="Drag to resize conversation pane"
+        />
+
+        {/* RIGHT PANEL: Editor + Integrated Console */}
+        <div
+          ref={rightPaneRef}
+          className="flex-1 flex flex-col min-w-0"
+          style={{ backgroundColor: "var(--orion-bg)" }}
+        >
           {/* Top Half: File Tree + Code Editor */}
-          <div className="flex-1 flex min-h-0 border-b border-[#303030]">
-            
+          <div className="flex-1 flex min-h-0 border-b" style={{ borderColor: "var(--orion-border)" }}>
             {/* File Explorer (Left sidebar in right panel) */}
-            <div className="w-52 border-r border-[#303030] bg-[#202020] flex flex-col shrink-0">
-              <div className="px-3 py-2 border-b border-[#303030] flex items-center justify-between text-xs font-semibold text-[#949494]">
+            <div
+              className="w-52 border-r flex flex-col shrink-0"
+              style={{
+                backgroundColor: "var(--orion-surface)",
+                borderColor: "var(--orion-border)",
+              }}
+            >
+              <div
+                className="px-3 py-2 border-b flex items-center justify-between text-[11px] font-semibold tracking-wide"
+                style={{
+                  borderColor: "var(--orion-border)",
+                  color: "var(--orion-text-secondary)",
+                }}
+              >
                 <span>FILES</span>
                 <button
                   onClick={() => sessionId && api.getWorkspaceFiles(sessionId).then(setFileTree)}
-                  className="hover:text-[#F5F5F5] transition"
+                  className="hover:text-[var(--orion-text)] transition"
                   title="Refresh File Tree"
                 >
                   <RefreshCw className="h-3 w-3" />
@@ -591,17 +660,25 @@ export function WorkspaceView({
               </div>
               <div className="flex-1 overflow-y-auto p-2">
                 {fileTree.length === 0 ? (
-                  <div className="text-center py-6 text-xs text-[#666666]">Empty workspace.</div>
+                  <div className="text-center py-6 text-xs" style={{ color: "var(--orion-text-muted)" }}>
+                    Empty workspace.
+                  </div>
                 ) : (
                   renderFileTree(fileTree)
                 )}
               </div>
             </div>
 
-            {/* Monaco / Code Editor & Diff Tab Area */}
-            <div className="flex-1 flex flex-col min-w-0 bg-[#171717]">
+            {/* Code Editor & Diff Tab Area */}
+            <div className="flex-1 flex flex-col min-w-0" style={{ backgroundColor: "var(--orion-bg)" }}>
               {/* Tab Header Bar */}
-              <div className="flex items-center justify-between border-b border-[#303030] bg-[#202020] px-2 h-9 overflow-x-auto">
+              <div
+                className="flex items-center justify-between border-b px-2 h-9 overflow-x-auto"
+                style={{
+                  backgroundColor: "var(--orion-surface)",
+                  borderColor: "var(--orion-border)",
+                }}
+              >
                 <div className="flex items-center gap-1 overflow-x-auto">
                   {openTabs.map((tab) => {
                     const isActive = activeTabPath === tab.path;
@@ -610,17 +687,18 @@ export function WorkspaceView({
                       <div
                         key={tab.path}
                         onClick={() => setActiveTabPath(tab.path)}
-                        className={`group flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-t border-b-2 cursor-pointer transition select-none ${
-                          isActive
-                            ? "bg-[#262626] border-[#F5F5F5] text-[#F5F5F5]"
-                            : "border-transparent text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
-                        }`}
+                        className="group flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-t border-b-2 cursor-pointer transition select-none"
+                        style={{
+                          backgroundColor: isActive ? "var(--orion-input)" : "transparent",
+                          borderColor: isActive ? "var(--orion-text)" : "transparent",
+                          color: isActive ? "var(--orion-text)" : "var(--orion-text-secondary)",
+                        }}
                       >
                         <span>{tab.name}</span>
                         {tabDirty && <span className="h-1.5 w-1.5 rounded-full bg-[#D4A557]" />}
                         <button
                           onClick={(e) => handleCloseTab(e, tab.path)}
-                          className="rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-[#383838] hover:text-[#F5F5F5]"
+                          className="rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-[var(--orion-surface-hover)]"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -634,11 +712,15 @@ export function WorkspaceView({
                   <button
                     onClick={handleSaveFile}
                     disabled={savingFile || !isDirty}
-                    className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs transition ${
+                    className="flex items-center gap-1 px-2.5 py-1 rounded text-xs transition"
+                    style={
                       isDirty
-                        ? "bg-[#F5F5F5] text-[#171717] hover:bg-[#E5E5E5] shadow"
-                        : "text-[#666666] hover:text-[#949494]"
-                    }`}
+                        ? {
+                            backgroundColor: "var(--orion-accent)",
+                            color: "var(--orion-accent-fg)",
+                          }
+                        : { color: "var(--orion-text-muted)" }
+                    }
                     title="Save to Sandbox (Ctrl+S)"
                   >
                     <Save className="h-3.5 w-3.5" />
@@ -648,7 +730,7 @@ export function WorkspaceView({
               </div>
 
               {/* Editor Workspace Content */}
-              <div className="flex-1 relative overflow-hidden bg-[#171717]">
+              <div className="flex-1 relative overflow-hidden" style={{ backgroundColor: "var(--orion-bg)" }}>
                 {activeTab ? (
                   <textarea
                     value={activeTab.content}
@@ -659,11 +741,15 @@ export function WorkspaceView({
                         handleSaveFile();
                       }
                     }}
-                    className="w-full h-full p-4 bg-[#171717] text-[#F5F5F5] font-mono text-xs leading-relaxed resize-none focus:outline-none border-none select-text"
+                    className="w-full h-full p-4 font-mono text-[13px] leading-relaxed resize-none focus:outline-none border-none select-text"
+                    style={{
+                      backgroundColor: "var(--orion-bg)",
+                      color: "var(--orion-text)",
+                    }}
                     spellCheck={false}
                   />
                 ) : (
-                  <div className="h-full flex items-center justify-center text-xs text-[#666666]">
+                  <div className="h-full flex items-center justify-center text-xs" style={{ color: "var(--orion-text-muted)" }}>
                     Select a file from the explorer on the left to edit.
                   </div>
                 )}
@@ -671,45 +757,76 @@ export function WorkspaceView({
             </div>
           </div>
 
-          {/* Bottom Half: Multi-Tab Console (Terminal, Tests, Diff, Logs) */}
-          <div className="h-56 flex flex-col bg-[#141414] shrink-0">
+          {/* Horizontal Console Resize Handle */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize integrated console height"
+            onMouseDown={() => setDraggingSplit("console")}
+            className="h-1 shrink-0 cursor-row-resize transition-colors hover:bg-[var(--orion-border-strong)]"
+            style={{
+              backgroundColor: draggingSplit === "console" ? "var(--orion-border-strong)" : "transparent",
+            }}
+            title="Drag to resize bottom console"
+          />
+
+          {/* Bottom Half: Multi-Tab Console (Terminal, Tests, Diff) */}
+          <div
+            className="flex flex-col shrink-0"
+            style={{
+              height: `${consoleHeight}px`,
+              backgroundColor: "var(--orion-bg)",
+            }}
+          >
             {/* Console Tabs */}
-            <div className="flex items-center justify-between border-b border-[#303030] px-3 bg-[#1D1D1D] h-8">
-              <div className="flex items-center gap-4 text-xs">
+            <div
+              className="flex items-center justify-between border-b px-3 h-8"
+              style={{
+                backgroundColor: "var(--orion-surface)",
+                borderColor: "var(--orion-border)",
+              }}
+            >
+              <div className="flex items-center gap-4 text-xs h-full">
                 {[
                   { id: "terminal", label: "Terminal (Sandbox)" },
                   { id: "git", label: `Git Diff ${gitDiff.trim() ? "(Modified)" : ""}` },
                   { id: "tests", label: "Verification Checks" },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => setActiveConsoleTab(t.id as "terminal" | "git" | "tests")}
-                    className={`h-full border-b-2 px-1 text-xs font-medium transition ${
-                      activeConsoleTab === t.id
-                        ? "border-[#F5F5F5] text-[#F5F5F5]"
-                        : "border-transparent text-[#949494] hover:text-[#F5F5F5]"
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+                ].map((t) => {
+                  const active = activeConsoleTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      onClick={() => setActiveConsoleTab(t.id as "terminal" | "git" | "tests")}
+                      className="h-full border-b-2 px-1 text-xs font-medium transition"
+                      style={{
+                        borderColor: active ? "var(--orion-text)" : "transparent",
+                        color: active ? "var(--orion-text)" : "var(--orion-text-secondary)",
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
               </div>
-              <span className="text-[10px] font-mono text-[#666666]">
+              <span className="text-[11px] font-mono" style={{ color: "var(--orion-text-muted)" }}>
                 Sandbox: {session?.sandbox_id || "Active"}
               </span>
             </div>
 
             {/* TAB: TERMINAL */}
             {activeConsoleTab === "terminal" && (
-              <div className="flex-1 flex flex-col p-2 overflow-hidden font-mono text-xs bg-[#141414]">
+              <div
+                className="flex-1 flex flex-col p-2.5 overflow-hidden font-mono text-xs select-text"
+                style={{ backgroundColor: "var(--orion-bg)" }}
+              >
                 <div className="flex-1 overflow-y-auto space-y-2 pr-1">
                   {terminalHistory.map((entry, idx) => (
                     <div key={idx} className="space-y-0.5">
-                      <div className="flex items-center gap-2 text-[#949494]">
-                        <span className="text-[#C7C7C7]">$</span>
-                        <span className="text-[#F5F5F5]">{entry.command}</span>
+                      <div className="flex items-center gap-2" style={{ color: "var(--orion-text-secondary)" }}>
+                        <span>$</span>
+                        <span style={{ color: "var(--orion-text)" }}>{entry.command}</span>
                         <span
-                          className={`ml-auto text-[10px] px-1 py-0.2 rounded ${
+                          className={`ml-auto text-[10px] px-1.5 py-0.5 rounded ${
                             entry.result.exit_code === 0
                               ? "bg-[#4CAF74]/20 text-[#4CAF74]"
                               : "bg-[#D96B6B]/20 text-[#D96B6B]"
@@ -719,7 +836,13 @@ export function WorkspaceView({
                         </span>
                       </div>
                       {entry.result.stdout && (
-                        <pre className="text-[#C7C7C7] whitespace-pre-wrap pl-3 border-l border-[#303030] text-[11px]">
+                        <pre
+                          className="whitespace-pre-wrap pl-3 border-l text-[11px]"
+                          style={{
+                            color: "var(--orion-text)",
+                            borderColor: "var(--orion-border)",
+                          }}
+                        >
                           {entry.result.stdout}
                         </pre>
                       )}
@@ -734,28 +857,38 @@ export function WorkspaceView({
                 </div>
 
                 {/* Command Input Field */}
-                <form onSubmit={handleExecTerminal} className="mt-2 flex items-center gap-2 border-t border-[#262626] pt-2">
-                  <span className="text-[#949494]">$</span>
+                <form
+                  onSubmit={handleExecTerminal}
+                  className="mt-2 flex items-center gap-2 border-t pt-2"
+                  style={{ borderColor: "var(--orion-border)" }}
+                >
+                  <span style={{ color: "var(--orion-text-secondary)" }}>$</span>
                   <input
                     type="text"
                     value={terminalInput}
                     onChange={(e) => setTerminalInput(e.target.value)}
                     placeholder="Enter sandbox shell command (e.g. pytest, git status, ls)..."
                     disabled={runningCommand}
-                    className="flex-1 bg-transparent text-xs text-[#F5F5F5] placeholder-[#666666] focus:outline-none"
+                    className="flex-1 bg-transparent text-xs focus:outline-none"
+                    style={{ color: "var(--orion-text)" }}
                   />
-                  {runningCommand && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#949494]" />}
+                  {runningCommand && <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--orion-text-secondary)" }} />}
                 </form>
               </div>
             )}
 
             {/* TAB: GIT DIFF */}
             {activeConsoleTab === "git" && (
-              <div className="flex-1 p-3 overflow-y-auto font-mono text-xs bg-[#141414]">
+              <div
+                className="flex-1 p-3 overflow-y-auto font-mono text-xs select-text"
+                style={{ backgroundColor: "var(--orion-bg)" }}
+              >
                 {gitDiff.trim() ? (
-                  <pre className="whitespace-pre-wrap text-[#C7C7C7]">{gitDiff}</pre>
+                  <pre className="whitespace-pre-wrap" style={{ color: "var(--orion-text)" }}>
+                    {gitDiff}
+                  </pre>
                 ) : (
-                  <div className="text-[#666666] py-6 text-center">
+                  <div className="py-6 text-center" style={{ color: "var(--orion-text-muted)" }}>
                     Working tree is clean. No uncommitted modifications in sandbox.
                   </div>
                 )}
@@ -764,22 +897,31 @@ export function WorkspaceView({
 
             {/* TAB: VERIFICATION CHECKS */}
             {activeConsoleTab === "tests" && (
-              <div className="flex-1 p-3 overflow-y-auto font-mono text-xs bg-[#141414] space-y-2">
+              <div
+                className="flex-1 p-3 overflow-y-auto font-mono text-xs space-y-2 select-text"
+                style={{ backgroundColor: "var(--orion-bg)" }}
+              >
                 {checkRuns.length === 0 ? (
-                  <div className="text-[#666666] py-6 text-center">
+                  <div className="py-6 text-center" style={{ color: "var(--orion-text-muted)" }}>
                     No verification commands have been executed in this session. Run
-                    <span className="mx-1 text-[#C7C7C7]">pytest</span>
+                    <span className="mx-1" style={{ color: "var(--orion-text)" }}>pytest</span>
                     or another check from the terminal to record a real result.
                   </div>
                 ) : (
                   checkRuns.map((entry, idx) => (
                     <div
                       key={`${entry.command}-${idx}`}
-                      className="flex items-center justify-between gap-3 p-2 rounded bg-[#202020] border border-[#303030]"
+                      className="flex items-center justify-between gap-3 p-2 rounded border"
+                      style={{
+                        backgroundColor: "var(--orion-surface)",
+                        borderColor: "var(--orion-border)",
+                      }}
                     >
                       <div className="min-w-0">
-                        <div className="text-[#F5F5F5] truncate">{entry.command}</div>
-                        <div className="text-[10px] text-[#737373] truncate">
+                        <div className="truncate" style={{ color: "var(--orion-text)" }}>
+                          {entry.command}
+                        </div>
+                        <div className="text-[10px] truncate" style={{ color: "var(--orion-text-muted)" }}>
                           {new Date(entry.executedAt).toLocaleString()}
                         </div>
                       </div>
@@ -790,23 +932,26 @@ export function WorkspaceView({
                             : "bg-red-500/20 text-red-400"
                         }`}
                       >
-                        {entry.result.exit_code === 0 ? "PASSED" : "FAILED"} (exit{" "}
-                        {entry.result.exit_code})
+                        {entry.result.exit_code === 0 ? "PASSED" : "FAILED"} (exit {entry.result.exit_code})
                       </span>
                     </div>
                   ))
                 )}
               </div>
             )}
-
           </div>
-
         </div>
-
       </div>
 
       {/* 3. Bottom Status Bar */}
-      <footer className="h-6 border-t border-[#303030] px-3 bg-[#1D1D1D] flex items-center justify-between text-[11px] text-[#949494] font-mono shrink-0">
+      <footer
+        className="h-6 border-t px-3 flex items-center justify-between text-[11px] font-mono shrink-0"
+        style={{
+          backgroundColor: "var(--orion-surface)",
+          borderColor: "var(--orion-border)",
+          color: "var(--orion-text-secondary)",
+        }}
+      >
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-[#4CAF74]" />
@@ -814,12 +959,11 @@ export function WorkspaceView({
           </span>
           <span>Target: {session?.repo_id ? "Enrolled Repository" : "Ephemeral Workspace"}</span>
         </div>
-        <div className="flex items-center gap-3 text-[#666666]">
+        <div className="flex items-center gap-3" style={{ color: "var(--orion-text-muted)" }}>
           <span>Mode: {session?.mode || "autonomous"}</span>
           <span>Draft PRs Only</span>
         </div>
       </footer>
-
     </div>
   );
 }
