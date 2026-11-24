@@ -26,6 +26,20 @@ import {
   TaskSummary,
   WorkspaceFileNode,
 } from "../types/contracts";
+import type {
+  AccountProfile,
+  AuditEventRecord,
+  AuthSessionItem,
+  DeviceRegistrationItem,
+  ExportJobSummary,
+  NotificationPreferencesData,
+  NotificationsListResponse,
+  PreferencesEnvelope,
+  ShortcutsEnvelope,
+  UsageSummary,
+  UserPreferencesData,
+  WorkspacePreferencesData,
+} from "../types/settings";
 
 import { getSupabaseAccessToken } from "./supabase";
 
@@ -770,6 +784,306 @@ export class OrionApiClient {
   async listRepoScans(repoId: string): Promise<ScanResponse[]> {
     const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/scans`));
     if (!res.ok) throw new Error(`Failed to list scans: ${res.statusText}`);
+    return res.json();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings, Profile, Sessions, Preferences, Notifications, Audit, Exports
+  // ---------------------------------------------------------------------------
+
+  private async throwError(res: Response, fallback: string): Promise<never> {
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail ? String(body.detail) : `${fallback}: ${res.statusText}`;
+    throw new ApiError(detail, res.status);
+  }
+
+  async getMyProfile(): Promise<AccountProfile> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/profile"));
+    if (!res.ok) await this.throwError(res, "Failed to load profile");
+    return res.json();
+  }
+
+  async updateMyProfile(payload: { display_name: string; avatar_url?: string | null }): Promise<AccountProfile> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/profile"), {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to update profile");
+    return res.json();
+  }
+
+  async deleteMyAccount(confirmation: string): Promise<{ status: string; sessions_revoked: number }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/account"), {
+      method: "DELETE",
+      body: JSON.stringify({ confirmation }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to delete account");
+    return res.json();
+  }
+
+  async listMySessions(): Promise<AuthSessionItem[]> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/sessions"));
+    if (!res.ok) await this.throwError(res, "Failed to list active sessions");
+    return res.json();
+  }
+
+  async revokeMySession(sessionId: string): Promise<{ session_id: string; revoked: boolean }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/users/me/sessions/${sessionId}`), {
+      method: "DELETE",
+    });
+    if (!res.ok) await this.throwError(res, "Failed to revoke session");
+    return res.json();
+  }
+
+  async revokeOtherSessions(): Promise<{
+    revoked_count: number;
+    orion_sessions_revoked: boolean;
+    provider_sessions_revoked: boolean;
+    notice: string;
+  }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/sessions/revoke-others"), {
+      method: "POST",
+    });
+    if (!res.ok) await this.throwError(res, "Failed to revoke other sessions");
+    return res.json();
+  }
+
+  async revokeAllSessions(): Promise<{
+    revoked_count: number;
+    orion_sessions_revoked: boolean;
+    provider_sessions_revoked: boolean;
+    notice: string;
+  }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/sessions/revoke-all"), {
+      method: "POST",
+    });
+    if (!res.ok) await this.throwError(res, "Failed to revoke all sessions");
+    return res.json();
+  }
+
+  async getUserPreferences(): Promise<PreferencesEnvelope<UserPreferencesData>> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/preferences"));
+    if (!res.ok) await this.throwError(res, "Failed to load user preferences");
+    return res.json();
+  }
+
+  async updateUserPreferences(
+    preferences: Record<string, unknown>,
+    expectedVersion?: number
+  ): Promise<PreferencesEnvelope<UserPreferencesData>> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/preferences"), {
+      method: "PATCH",
+      body: JSON.stringify({ preferences, expected_version: expectedVersion }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to save user preferences");
+    return res.json();
+  }
+
+  async getWorkspacePreferences(workspaceId: string): Promise<PreferencesEnvelope<WorkspacePreferencesData>> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/preferences`));
+    if (!res.ok) await this.throwError(res, "Failed to load workspace preferences");
+    return res.json();
+  }
+
+  async updateWorkspacePreferences(
+    workspaceId: string,
+    preferences: Record<string, unknown>,
+    expectedVersion?: number
+  ): Promise<PreferencesEnvelope<WorkspacePreferencesData>> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/preferences`), {
+      method: "PATCH",
+      body: JSON.stringify({ preferences, expected_version: expectedVersion }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to save workspace preferences");
+    return res.json();
+  }
+
+  async getMyShortcuts(): Promise<ShortcutsEnvelope> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/shortcuts"));
+    if (!res.ok) await this.throwError(res, "Failed to load keyboard shortcuts");
+    return res.json();
+  }
+
+  async updateMyShortcuts(
+    bindings: Record<string, string>,
+    expectedVersion?: number
+  ): Promise<ShortcutsEnvelope> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/shortcuts"), {
+      method: "PATCH",
+      body: JSON.stringify({ bindings, expected_version: expectedVersion }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to update keyboard shortcuts");
+    return res.json();
+  }
+
+  async resetMyShortcuts(): Promise<ShortcutsEnvelope> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/shortcuts/reset"), {
+      method: "POST",
+    });
+    if (!res.ok) await this.throwError(res, "Failed to reset keyboard shortcuts");
+    return res.json();
+  }
+
+  async listNotifications(unreadOnly = false): Promise<NotificationsListResponse> {
+    const res = await this.fetchAuth(
+      this.resolveUrl("/api/v1/notifications", { unread_only: unreadOnly ? "true" : undefined })
+    );
+    if (!res.ok) await this.throwError(res, "Failed to load notifications");
+    return res.json();
+  }
+
+  async markNotificationRead(id: string): Promise<{ id: string; is_read: boolean }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/notifications/${id}/read`), {
+      method: "POST",
+    });
+    if (!res.ok) await this.throwError(res, "Failed to mark notification read");
+    return res.json();
+  }
+
+  async markAllNotificationsRead(): Promise<{ marked_read: number }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/notifications/read-all"), {
+      method: "POST",
+    });
+    if (!res.ok) await this.throwError(res, "Failed to mark all notifications read");
+    return res.json();
+  }
+
+  async getNotificationPreferences(): Promise<PreferencesEnvelope<NotificationPreferencesData>> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/notifications/preferences"));
+    if (!res.ok) await this.throwError(res, "Failed to load notification preferences");
+    return res.json();
+  }
+
+  async updateNotificationPreferences(
+    preferences: Record<string, unknown>,
+    expectedVersion?: number
+  ): Promise<PreferencesEnvelope<NotificationPreferencesData>> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/notifications/preferences"), {
+      method: "PATCH",
+      body: JSON.stringify({ preferences, expected_version: expectedVersion }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to update notification preferences");
+    return res.json();
+  }
+
+  async listAuditEvents(filters?: {
+    repo_id?: string;
+    actor_id?: string;
+    action?: string;
+    decision?: string;
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<AuditEventRecord[]> {
+    const res = await this.fetchAuth(
+      this.resolveUrl("/api/v1/audit-events", {
+        repo_id: filters?.repo_id,
+        actor_id: filters?.actor_id,
+        action: filters?.action,
+        decision: filters?.decision,
+        date_from: filters?.date_from,
+        date_to: filters?.date_to,
+        limit: filters?.limit !== undefined ? String(filters.limit) : undefined,
+        offset: filters?.offset !== undefined ? String(filters.offset) : undefined,
+      })
+    );
+    if (!res.ok) await this.throwError(res, "Failed to load audit events");
+    return res.json();
+  }
+
+  async exportAuditEvents(repoId?: string, action?: string): Promise<Record<string, unknown>> {
+    const res = await this.fetchAuth(
+      this.resolveUrl("/api/v1/audit-events/export", { repo_id: repoId, action })
+    );
+    if (!res.ok) await this.throwError(res, "Failed to export audit logs");
+    return res.json();
+  }
+
+  async listDataExports(): Promise<ExportJobSummary[]> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/data/exports"));
+    if (!res.ok) await this.throwError(res, "Failed to list exports");
+    return res.json();
+  }
+
+  async createDataExport(
+    kind: "chat_history" | "settings" | "task_history" | "audit_logs",
+    workspaceId?: string
+  ): Promise<ExportJobSummary> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/data/exports"), {
+      method: "POST",
+      body: JSON.stringify({ kind, workspace_id: workspaceId }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to create export");
+    return res.json();
+  }
+
+  async downloadDataExport(exportId: string): Promise<Record<string, unknown>> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/data/exports/${exportId}`));
+    if (!res.ok) await this.throwError(res, "Failed to download export");
+    return res.json();
+  }
+
+  async archiveConversations(sessionIds: string[], allSessions = false): Promise<{ archived_count: number }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/data/conversations/archive"), {
+      method: "POST",
+      body: JSON.stringify({ session_ids: sessionIds, all_sessions: allSessions }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to archive conversations");
+    return res.json();
+  }
+
+  async deleteConversations(
+    sessionIds: string[],
+    allSessions = false,
+    confirmation?: string
+  ): Promise<{ deleted_count: number }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/data/conversations/delete"), {
+      method: "POST",
+      body: JSON.stringify({ session_ids: sessionIds, all_sessions: allSessions, confirmation }),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to delete conversations");
+    return res.json();
+  }
+
+  async listMyDevices(): Promise<DeviceRegistrationItem[]> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/users/me/devices"));
+    if (!res.ok) await this.throwError(res, "Failed to list registered devices");
+    return res.json();
+  }
+
+  async upsertMyDevice(
+    deviceId: string,
+    payload: { device_name: string; platform: string; app_version: string; preferences: Record<string, unknown> }
+  ): Promise<DeviceRegistrationItem> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/users/me/devices/${deviceId}`), {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) await this.throwError(res, "Failed to register device");
+    return res.json();
+  }
+
+  async getUsageSummary(workspaceId?: string): Promise<UsageSummary> {
+    const res = await this.fetchAuth(
+      this.resolveUrl("/api/v1/usage/summary", { workspace_id: workspaceId })
+    );
+    if (!res.ok) await this.throwError(res, "Failed to load usage summary");
+    return res.json();
+  }
+
+  async removeProviderCredential(provider: string, workspaceId?: string): Promise<{ provider: string; status: string }> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/models/${provider}`, { workspace_id: workspaceId }),
+      { method: "DELETE" }
+    );
+    if (!res.ok) await this.throwError(res, "Failed to remove provider credential");
+    return res.json();
+  }
+
+  async getReadiness(): Promise<{ status: string; dependencies: { name: string; status: string; details?: Record<string, unknown> }[] }> {
+    const res = await this.fetchAuth(this.resolveUrl("/health/ready"));
+    if (!res.ok) throw new Error("Failed to check readiness");
     return res.json();
   }
 }

@@ -107,9 +107,15 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // 3. Authenticated: Render protected app layout
   if (user) {
     return (
-      <div className={`flex ${containerClass} overflow-hidden`}>
+      <div
+        className={`flex ${containerClass} overflow-hidden`}
+        style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
+      >
         <Sidebar />
-        <main className="flex-1 flex flex-col h-full min-w-0 overflow-hidden bg-[#171717]">
+        <main
+          className="flex-1 flex flex-col h-full min-w-0 overflow-hidden"
+          style={{ backgroundColor: "var(--orion-bg)" }}
+        >
           {children}
         </main>
       </div>

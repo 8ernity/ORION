@@ -2,6 +2,7 @@ pub mod auth;
 pub mod backend;
 pub mod local_execution;
 pub mod repo_snapshot;
+pub mod settings;
 
 use tauri::{Emitter, Manager};
 
@@ -49,6 +50,10 @@ pub fn run() {
             repo_snapshot::prepare_repository_snapshot,
             local_execution::check_local_runtime_status,
             local_execution::request_container_execution,
+            settings::get_device_settings,
+            settings::save_device_settings,
+            settings::get_device_storage_stats,
+            settings::cleanup_device_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ORION desktop application");

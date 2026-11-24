@@ -18,7 +18,15 @@ from orion_api.auth.dependencies import (
     verify_workspace_access,
 )
 from orion_api.config import get_settings
-from orion_api.db.models import Installation, Message, Repository, Session, User
+from orion_api.db.models import (
+    Installation,
+    Message,
+    Repository,
+    Session,
+    User,
+    UserPreference,
+    WorkspacePreference,
+)
 from orion_api.db.session import get_db
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
 from orion_api.services.repository_source import RepositorySource, RepositorySourceError, session_source
@@ -32,6 +40,37 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
 logger = logging.getLogger(__name__)
+
+
+async def _load_personalization_context(
+    user_id: str,
+    workspace_id: str,
+    db: AsyncSession,
+) -> dict[str, Any]:
+    """Loads personal + workspace coding/formatting preferences (never security-authoritative)."""
+    merged: dict[str, Any] = {}
+    ws_pref = await db.scalar(
+        select(WorkspacePreference).where(WorkspacePreference.workspace_id == workspace_id)
+    )
+    if ws_pref and isinstance(ws_pref.preferences_json, dict):
+        ws_pers = ws_pref.preferences_json.get("personalization", {})
+        if isinstance(ws_pers, dict) and ws_pers.get("shared_instructions"):
+            merged["shared_instructions"] = ws_pers["shared_instructions"]
+
+    u_pref = await db.scalar(select(UserPreference).where(UserPreference.user_id == user_id))
+    if u_pref and isinstance(u_pref.preferences_json, dict):
+        u_pers = u_pref.preferences_json.get("personalization", {})
+        if isinstance(u_pers, dict):
+            for k in (
+                "coding_languages",
+                "framework_conventions",
+                "coding_style",
+                "response_verbosity",
+                "custom_instructions",
+            ):
+                if u_pers.get(k):
+                    merged[k] = u_pers[k]
+    return merged
 
 
 async def _workspace_runtime(workspace_id: str, db: AsyncSession) -> AgentExecutionRuntime:
@@ -304,6 +343,7 @@ async def create_session(
             repo_context = source.context() if source else None
 
             runtime = await _workspace_runtime(session.workspace_id, db)
+            personalization = await _load_personalization_context(user.id, session.workspace_id, db)
             turn_res = await runtime.run_turn(
                 session_id=session_id,
                 user_prompt=body.initial_prompt,
@@ -312,6 +352,7 @@ async def create_session(
                 mode=session.mode,
                 repo_context=repo_context,
                 repository_source=source,
+                personalization=personalization,
             )
             session.sandbox_id = runtime.sandbox_service._sessions.get(session.id)
 
@@ -568,6 +609,7 @@ async def post_message(
         repo_context = source.context() if source else None
 
         runtime = await _workspace_runtime(session.workspace_id, db)
+        personalization = await _load_personalization_context(user.id, session.workspace_id, db)
         turn_res = await runtime.run_turn(
             session_id=session_id,
             user_prompt=body.content,
@@ -576,6 +618,7 @@ async def post_message(
             mode=session.mode,
             repo_context=repo_context,
             repository_source=source,
+            personalization=personalization,
         )
         session.sandbox_id = runtime.sandbox_service._sessions.get(session.id)
 

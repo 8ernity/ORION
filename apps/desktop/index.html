@@ -5,8 +5,11 @@
     <link rel="icon" type="image/png" href="/icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ORION — Autonomous GitHub Security Monitoring</title>
+    <script>
+      (function(){try{var r=localStorage.getItem('orion_theme_snapshot');if(!r)return;var d=JSON.parse(r);var e=document.documentElement;if(d&&d.mode){e.classList.toggle('dark',d.mode==='dark');e.classList.toggle('light',d.mode==='light');e.style.colorScheme=d.mode;}if(d&&d.vars){for(var k in d.vars){e.style.setProperty(k,d.vars[k]);}if(d.vars['--orion-bg'])e.style.backgroundColor=d.vars['--orion-bg'];}}catch(_){}})();
+    </script>
   </head>
-  <body class="bg-[#0D0D0D] text-[#ECECEC] antialiased selection:bg-[#10A37F]/30 selection:text-white">
+  <body class="antialiased selection:bg-[#10A37F]/30 selection:text-white" style="background-color: var(--orion-bg, #0F0F11); color: var(--orion-text, #EDEDED);">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

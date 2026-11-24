@@ -33,7 +33,6 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
-import { SettingsModal } from "./settings-modal";
 import { useAuth } from "../auth/AuthProvider";
 
 export function Sidebar() {
@@ -48,7 +47,6 @@ export function Sidebar() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAllRepos, setShowAllRepos] = useState(false);
   const [sandboxStatus, setSandboxStatus] = useState<{
     label: string;
@@ -167,6 +165,18 @@ export function Sidebar() {
     }
   }, []);
 
+  useEffect(() => {
+    const handleToggle = () => {
+      setCollapsed((prev) => {
+        const next = !prev;
+        localStorage.setItem("orion_sidebar_collapsed", String(next));
+        return next;
+      });
+    };
+    window.addEventListener("orion:toggle-sidebar", handleToggle);
+    return () => window.removeEventListener("orion:toggle-sidebar", handleToggle);
+  }, []);
+
   const toggleCollapsed = () => {
     const next = !collapsed;
     setCollapsed(next);
@@ -262,19 +272,48 @@ export function Sidebar() {
     s.title.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const isSettingsActive = pathname.startsWith("/settings");
+
+  const openSettingsWorkspace = (section = "general") => {
+    if (typeof window !== "undefined" && !window.location.pathname.startsWith("/settings")) {
+      sessionStorage.setItem(
+        "orion_last_non_settings_url",
+        window.location.pathname + window.location.search
+      );
+    }
+    router.push(`/settings?section=${section}`);
+  };
+
+  const handleHomeOrLogoClick = (e: React.MouseEvent) => {
+    if (isSettingsActive && typeof window !== "undefined") {
+      const saved = sessionStorage.getItem("orion_last_non_settings_url");
+      if (saved && !saved.startsWith("/settings")) {
+        e.preventDefault();
+        router.push(saved);
+      }
+    }
+  };
+
   return (
     <>
       <div className="flex h-full select-none shrink-0 z-30">
         {/* ========================================================= */}
-        {/* 1. LEFT NAVIGATION RAIL (52px, #1D1D1D)                   */}
+        {/* 1. LEFT NAVIGATION RAIL (52px)                            */}
         {/* ========================================================= */}
-        <aside className="w-[52px] h-full flex flex-col items-center justify-between bg-[#1D1D1D] border-r border-[#292929] py-3 z-30 shrink-0">
+        <aside
+          className="w-[52px] h-full flex flex-col items-center justify-between border-r py-3 z-30 shrink-0"
+          style={{
+            backgroundColor: "var(--orion-rail)",
+            borderColor: "var(--orion-border)",
+          }}
+        >
           {/* Top Rail Navigation */}
           <div className="flex flex-col items-center gap-1 w-full px-1.5">
             {/* Logo */}
             <Link
               href="/"
-              className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[#2D2D2D] transition mb-2"
+              onClick={handleHomeOrLogoClick}
+              className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[var(--orion-surface-hover)] transition mb-2"
               title="ORION Home"
             >
               <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-6 w-6 object-contain" />
@@ -292,16 +331,24 @@ export function Sidebar() {
                 <Link
                   key={item.label}
                   href={item.href}
+                  onClick={item.href === "/" ? handleHomeOrLogoClick : undefined}
                   className={`group relative flex h-9 w-9 items-center justify-center rounded-lg transition duration-150 ${
                     isActive
-                      ? "bg-[#383838] text-[#F5F5F5]"
-                      : "text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
+                      ? "bg-[var(--orion-surface-selected)] text-[var(--orion-text)]"
+                      : "text-[var(--orion-text-secondary)] hover:bg-[var(--orion-surface-hover)] hover:text-[var(--orion-text)]"
                   }`}
                   title={item.label}
                 >
                   <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
                   {/* Tooltip */}
-                  <span className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded bg-[#333333] px-2 py-1 text-[11px] font-medium text-[#F5F5F5] opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border border-[#404040]">
+                  <span
+                    className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded px-2 py-1 text-[11px] font-medium opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border"
+                    style={{
+                      backgroundColor: "var(--orion-surface)",
+                      color: "var(--orion-text)",
+                      borderColor: "var(--orion-border)",
+                    }}
+                  >
                     {item.label}
                   </span>
                 </Link>
@@ -313,12 +360,25 @@ export function Sidebar() {
           <div className="flex flex-col items-center gap-2 w-full px-1.5">
             {/* Settings Trigger */}
             <button
-              onClick={() => setShowSettingsModal(true)}
-              className="group relative flex h-9 w-9 items-center justify-center rounded-lg text-[#949494] hover:bg-[#2D2D2D] hover:text-[#F5F5F5] transition duration-150"
+              type="button"
+              onClick={() => openSettingsWorkspace("general")}
+              aria-current={isSettingsActive ? "page" : undefined}
+              className={`group relative flex h-9 w-9 items-center justify-center rounded-lg transition duration-150 cursor-pointer ${
+                isSettingsActive
+                  ? "bg-[var(--orion-surface-selected)] text-[var(--orion-text)]"
+                  : "text-[var(--orion-text-secondary)] hover:bg-[var(--orion-surface-hover)] hover:text-[var(--orion-text)]"
+              }`}
               title="Settings"
             >
               <Settings className="h-[18px] w-[18px]" strokeWidth={1.75} />
-              <span className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded bg-[#333333] px-2 py-1 text-[11px] font-medium text-[#F5F5F5] opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border border-[#404040]">
+              <span
+                className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded px-2 py-1 text-[11px] font-medium opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border"
+                style={{
+                  backgroundColor: "var(--orion-surface)",
+                  color: "var(--orion-text)",
+                  borderColor: "var(--orion-border)",
+                }}
+              >
                 Settings
               </span>
             </button>
@@ -351,12 +411,17 @@ export function Sidebar() {
         </aside>
 
         {/* ========================================================= */}
-        {/* 2. SECONDARY SIDEBAR (260px, #202020, Collapsible)        */}
+        {/* 2. SECONDARY SIDEBAR (Hidden on /settings to avoid stacking) */}
         {/* ========================================================= */}
+        {!isSettingsActive && (
         <aside
-          className={`h-full flex flex-col bg-[#202020] border-r border-[#303030] transition-all duration-200 overflow-hidden shrink-0 ${
+          className={`h-full flex flex-col border-r transition-all duration-200 overflow-hidden shrink-0 ${
             collapsed ? "w-0 border-none" : "w-[260px]"
           }`}
+          style={{
+            backgroundColor: "var(--orion-sidebar)",
+            borderColor: "var(--orion-border)",
+          }}
         >
           {/* Header */}
           <div className="flex h-12 items-center justify-between px-3 border-b border-[#303030] shrink-0">
@@ -426,7 +491,7 @@ export function Sidebar() {
                     Integrations & Keys
                   </Link>
                   <button
-                    onClick={() => setShowSettingsModal(true)}
+                    onClick={() => openSettingsWorkspace("general")}
                     className="flex w-full items-center px-3 py-1.5 hover:bg-[#2D2D2D] hover:text-[#F5F5F5]"
                   >
                     Preferences
@@ -627,9 +692,10 @@ export function Sidebar() {
             </div>
           </div>
         </aside>
+        )}
 
         {/* Collapsed Sidebar Toggle (when secondary sidebar is collapsed) */}
-        {collapsed && (
+        {!isSettingsActive && collapsed && (
           <div className="absolute left-[56px] top-3 z-40">
             <button
               onClick={toggleCollapsed}
@@ -641,12 +707,6 @@ export function Sidebar() {
           </div>
         )}
       </div>
-
-      {/* Settings Modal */}
-      <SettingsModal
-        isOpen={showSettingsModal}
-        onClose={() => setShowSettingsModal(false)}
-      />
     </>
   );
 }

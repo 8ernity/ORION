@@ -16,7 +16,7 @@ from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, status
 from orion_api.auth.dependencies import get_current_user, get_user_workspace_ids, verify_workspace_access
 from orion_api.config import get_settings
-from orion_api.db.models import ProviderCredential, User, WorkspaceMember
+from orion_api.db.models import AuditEvent, ProviderCredential, User, WorkspaceMember
 from orion_api.db.session import get_db
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
 from orion_contracts.models import UserRole
@@ -305,6 +305,17 @@ async def configure_provider(
             is_active=True,
         )
         db.add(cred)
+    db.add(
+        AuditEvent(
+            workspace_id=target_ws_id,
+            repo_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="provider.credential_configured",
+            decision="allowed",
+            metadata_json={"provider": prov},
+        )
+    )
     await db.commit()
 
     # Deliberately do NOT mutate the process-global provider registry with this
@@ -316,3 +327,49 @@ async def configure_provider(
         prov,
     )
     return {"provider": body.provider, "status": "configured"}
+
+
+@router.delete("/{provider}", status_code=status.HTTP_200_OK)
+async def delete_provider_credential(
+    provider: str,
+    workspace_id: str | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Removes a configured workspace provider credential (Admin+ only)."""
+    user_ws_ids = await get_user_workspace_ids(user.id, db)
+    if not user_ws_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role in workspace required to remove provider credentials",
+        )
+    target_ws_id = workspace_id or sorted(user_ws_ids)[0]
+    await verify_workspace_access(target_ws_id, user, db, min_role=UserRole.ADMIN)
+
+    prov = provider.lower()
+    if prov not in DEFAULT_MODELS:
+        raise HTTPException(status_code=400, detail="Unknown model provider")
+
+    cred = await db.scalar(
+        select(ProviderCredential).where(
+            ProviderCredential.workspace_id == target_ws_id,
+            ProviderCredential.provider == prov,
+        )
+    )
+    if not cred:
+        raise HTTPException(status_code=404, detail="Provider credential not configured in this workspace")
+
+    await db.delete(cred)
+    db.add(
+        AuditEvent(
+            workspace_id=target_ws_id,
+            repo_id=None,
+            actor_type="user",
+            actor_id=user.id,
+            action="provider.credential_removed",
+            decision="allowed",
+            metadata_json={"provider": prov},
+        )
+    )
+    await db.commit()
+    return {"provider": prov, "status": "removed"}
