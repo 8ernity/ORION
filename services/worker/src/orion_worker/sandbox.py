@@ -25,11 +25,13 @@ def _git_environment() -> dict[str, str]:
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_COUNT": "3",
         "GIT_CONFIG_KEY_0": "core.hooksPath",
         "GIT_CONFIG_VALUE_0": os.devnull,
         "GIT_CONFIG_KEY_1": "init.templateDir",
         "GIT_CONFIG_VALUE_1": "",
+        "GIT_CONFIG_KEY_2": "core.longpaths",
+        "GIT_CONFIG_VALUE_2": "true",
         "GIT_TERMINAL_PROMPT": "0",
     }
 
@@ -197,11 +199,11 @@ class LocalIsolatedSandboxAdapter:
                     shutil.copy2(item, dest)
 
         # Initialize git inside sandbox for diff tracking
-        ret1, _, _ = await _safe_run_subprocess(
+        ret1, _, init_error = await _safe_run_subprocess(
             "git", "init", cwd=str(root), env=_git_environment()
         )
         if ret1 != 0:
-            raise SandboxExecutionError("Failed to initialize Git baseline")
+            raise SandboxExecutionError(f"Failed to initialize Git baseline: {_redact_output(init_error.decode(errors='replace')[:500])}")
 
         ret2, _, _ = await _safe_run_subprocess(
             "git", "add", ".", cwd=str(root), env=_git_environment()

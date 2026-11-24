@@ -64,10 +64,22 @@ services:
       - GITHUB_APP_PRIVATE_KEY=${GITHUB_APP_PRIVATE_KEY:-}
       - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-test-webhook-secret-do-not-use-in-prod}
       - GITHUB_INSTALLATION_ID=${GITHUB_INSTALLATION_ID:-}
+      - SESSION_SECRET
+      - CSRF_SECRET
+      - CREDENTIAL_ENCRYPTION_KEY
+      - SESSION_COOKIE_SECURE
+      - SANDBOX_ADAPTER
+      - SANDBOX_IMAGE_DIGEST
+      - ALLOWED_ORIGINS
+      - API_BASE_URL
+      - WEB_BASE_URL
+      - ORION_GITHUB_SETUP_DIR=/var/lib/orion/github-setup
+    volumes:
+      - github_setup:/var/lib/orion/github-setup
     ports:
       - "8000:8000"
 
-  worker:
+  worker: &worker-service
     build:
       context: ..
       dockerfile: infra/Dockerfile.worker
@@ -102,6 +114,23 @@ services:
       - GITHUB_APP_PRIVATE_KEY=${GITHUB_APP_PRIVATE_KEY:-}
       - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-test-webhook-secret-do-not-use-in-prod}
       - GITHUB_INSTALLATION_ID=${GITHUB_INSTALLATION_ID:-}
+      - SESSION_SECRET
+      - CSRF_SECRET
+      - CREDENTIAL_ENCRYPTION_KEY
+      - SESSION_COOKIE_SECURE
+      - SANDBOX_ADAPTER
+      - SANDBOX_IMAGE_DIGEST
+      - ALLOWED_ORIGINS
+      - API_BASE_URL
+      - WEB_BASE_URL
+      - ORION_GITHUB_SETUP_DIR=/var/lib/orion/github-setup
+    volumes:
+      - github_setup:/var/lib/orion/github-setup
+
+  beat:
+    <<: *worker-service
+    container_name: orion-beat
+    command: ["celery", "-A", "orion_worker.tasks", "beat", "--loglevel=info", "--schedule=/tmp/orion-celerybeat"]
 
   web:
     build:
@@ -117,4 +146,5 @@ services:
       - NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
 
 volumes:
+  github_setup:
   postgres_data:

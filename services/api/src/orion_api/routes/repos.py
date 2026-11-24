@@ -13,11 +13,9 @@ from orion_api.auth.dependencies import (
     get_user_workspace_ids,
     require_role,
 )
-from orion_api.config import get_settings
 from orion_api.db.models import Approval, AuditEvent, Installation, Repository, Run, Task, User
 from orion_api.db.session import get_db
 from orion_contracts.models import ApprovalStatus, RunStatus, UserRole
-from orion_worker.github_broker import get_installation_access_token
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -173,6 +171,7 @@ async def emergency_disable_repository(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
     repo.enabled = False
+    repo.enable_monitoring = False
 
     # Cancel all non-terminal tasks for this repo
     tasks_stmt = select(Task).where(
@@ -272,49 +271,16 @@ async def get_repository_snapshot_archive(
     if repo.workspace_id not in user_ws_ids:
         raise HTTPException(status_code=403, detail="Access denied to this repository's workspace")
 
-    settings = get_settings()
-    token = None
-    if settings.github_app_private_key and settings.github_app_id:
-        try:
-            token = await get_installation_access_token(
-                app_id=settings.github_app_id,
-                private_key_pem=settings.github_app_private_key,
-                installation_id=int(installation.github_installation_id),
-            )
-        except Exception as exc:
-            logger.warning("Could not obtain GitHub installation token for %s: %s", repo.full_name, exc)
+    from orion_api.services.repository_source import RepositorySource, RepositorySourceError
 
-    target_sha = sha
-    if not target_sha:
-        branch = repo.default_branch or "main"
-        url = f"https://api.github.com/repos/{repo.full_name}/commits/{branch}"
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "ORION-Autonomous-Platform",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            res_commit = await client.get(url, headers=headers)
-            if res_commit.status_code != 200:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Failed to resolve commit SHA for branch '{branch}' from GitHub: HTTP {res_commit.status_code}",
-                )
-            target_sha = res_commit.json().get("sha")
-
-    if not target_sha or len(target_sha) != 40:
-        raise HTTPException(status_code=400, detail="Invalid commit SHA for snapshot")
-
+    try:
+        source = RepositorySource(repo, installation, sha)
+        target_sha = await source.pin()
+        await source.tree()
+        req_headers = await source._headers()
+    except RepositorySourceError as exc:
+        raise exc.http_error() from exc
     tar_url = f"https://api.github.com/repos/{repo.full_name}/tarball/{target_sha}"
-    req_headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "ORION-Autonomous-Platform",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        req_headers["Authorization"] = f"Bearer {token}"
 
     client = httpx.AsyncClient(timeout=120.0, follow_redirects=True)
     try:

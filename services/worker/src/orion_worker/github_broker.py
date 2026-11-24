@@ -50,6 +50,8 @@ async def get_installation_access_token(
     private_key_pem: str | bytes,
     installation_id: int,
     base_url: str = "https://api.github.com",
+    repository_ids: list[int] | None = None,
+    permissions: dict[str, str] | None = None,
 ) -> str:
     """Requests a GitHub App installation access token using RS256 signed JWT."""
     jwt_token = generate_github_app_jwt(app_id, private_key_pem)
@@ -60,7 +62,12 @@ async def get_installation_access_token(
         "X-GitHub-Api-Version": "2022-11-28",
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
-        res = await client.post(url, headers=headers)
+        scope: dict[str, Any] = {}
+        if repository_ids is not None:
+            scope["repository_ids"] = repository_ids
+        if permissions is not None:
+            scope["permissions"] = permissions
+        res = await client.post(url, headers=headers, json=scope)
         res.raise_for_status()
         data = res.json()
         return str(data["token"])
@@ -142,12 +149,16 @@ class RealGitHubBroker:
         private_key_pem: str | bytes | None = None,
         base_url: str = "https://api.github.com",
         installation_id: int | None = None,
+        repository_ids: list[int] | None = None,
+        permissions: dict[str, str] | None = None,
     ) -> None:
         self.auth_token = auth_token or os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_APP_TOKEN") or ""
         settings = get_settings()
         self.app_id = app_id or settings.github_app_id
         self.private_key_pem = private_key_pem or settings.github_app_private_key
         self.installation_id = installation_id
+        self.repository_ids = repository_ids
+        self.permissions = permissions
         if not self.private_key_pem and settings.github_private_key_path:
             key_path = settings.github_private_key_path
             if key_path and os.path.exists(key_path):
@@ -164,11 +175,17 @@ class RealGitHubBroker:
         """Exchanges App private key for an installation-scoped access token."""
         if not self.app_id or not self.private_key_pem:
             raise ValueError("GitHub App ID and Private Key are required for installation authentication")
+        scope: dict[str, Any] = {}
+        if self.repository_ids is not None:
+            scope["repository_ids"] = self.repository_ids
+        if self.permissions is not None:
+            scope["permissions"] = self.permissions
         token = await get_installation_access_token(
             app_id=self.app_id,
             private_key_pem=self.private_key_pem,
             installation_id=installation_id,
             base_url=self.base_url,
+            **scope,
         )
         self.auth_token = token
         self._token_installation_id = int(installation_id)
@@ -401,9 +418,9 @@ class RealGitHubBroker:
                 "number": data.get("number"),
                 "title": data.get("title"),
                 "body": data.get("body"),
-                "head": head_branch,
-                "base": base_branch,
-                "draft": True,
+                "head": data.get("head", {}).get("ref"),
+                "base": data.get("base", {}).get("ref"),
+                "draft": data.get("draft") is True,
                 "html_url": data.get("html_url"),
             }
 

@@ -116,28 +116,22 @@ class GeminiAdapter:
                 tool_calls = m.get("tool_calls") or []
                 for tc in tool_calls:
                     fn = tc.get("function", {})
-                    parts.append(
-                        {
-                            "functionCall": {
-                                "name": fn.get("name"),
-                                "args": json.loads(fn.get("arguments", "{}"))
-                                if isinstance(fn.get("arguments"), str)
-                                else fn.get("arguments", {}),
-                            }
-                        }
-                    )
+                    fn_name = fn.get("name", "")
+                    fn_args = fn.get("arguments", "{}")
+                    parts.append({"text": f"[Action: {fn_name}({fn_args})]"})
                 if parts:
                     contents.append({"role": "model", "parts": parts})
             elif role == "tool":
+                tool_name = m.get("name", "unknown_tool")
+                tool_text = str(content)
+                if len(tool_text) > 8000:
+                    tool_text = tool_text[:8000] + "\n...[truncated]"
                 contents.append(
                     {
-                        "role": "function",
+                        "role": "user",
                         "parts": [
                             {
-                                "functionResponse": {
-                                    "name": m.get("name", "unknown_tool"),
-                                    "response": {"result": str(content)},
-                                }
+                                "text": f"[Tool Result for {tool_name}]:\n{tool_text}"
                             }
                         ],
                     }

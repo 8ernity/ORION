@@ -111,7 +111,15 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-async def _start_port_forwarder(target_base: str) -> asyncio.Server | None:
+async def _start_port_forwarder(target_base: str) -> list[asyncio.Server]:
+    """Starts dual-stack forwarders on the alternate web port (3001 or 3000) for OAuth redirects.
+
+    Serves an HTML client-side redirect page so OAuth URL fragments (#access_token=...)
+    are preserved and carried over to the active Web Dashboard.
+    """
+    servers: list[asyncio.Server] = []
+    listen_port = 3001 if "3000" in target_base else 3000
+
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             line = await reader.readline()
@@ -121,14 +129,36 @@ async def _start_port_forwarder(target_base: str) -> asyncio.Server | None:
                 h = await reader.readline()
                 if not h or h == b"\r\n":
                     break
-            redirect_to = f"{target_base.rstrip('/')}{path}"
+
+            dest_base = target_base.rstrip("/")
+            dest_url = f"{dest_base}{path}"
+            html_body = (
+                "<!DOCTYPE html>\n"
+                "<html>\n"
+                "<head>\n"
+                '  <meta charset="utf-8">\n'
+                "  <title>Redirecting to ORION...</title>\n"
+                "</head>\n"
+                '<body style="background:#121212;color:#eee;font-family:sans-serif;text-align:center;padding:50px;">\n'
+                "  <h2>Redirecting to ORION Web Dashboard...</h2>\n"
+                f'  <p>Connecting to {dest_url}... If you are not redirected, <a id="destLink" style="color:#4CAF74;" href="{dest_url}">click here</a>.</p>\n'
+                "  <script>\n"
+                f'    var target = "{dest_base}" + window.location.pathname + window.location.search + window.location.hash;\n'
+                '    var link = document.getElementById("destLink");\n'
+                "    if (link) link.href = target;\n"
+                "    window.location.replace(target);\n"
+                "  </script>\n"
+                "</body>\n"
+                "</html>"
+            )
+            html_bytes = html_body.encode("utf-8")
             response = (
-                f"HTTP/1.1 302 Found\r\n"
-                f"Location: {redirect_to}\r\n"
-                f"Content-Length: 0\r\n"
+                f"HTTP/1.1 200 OK\r\n"
+                f"Content-Type: text/html; charset=utf-8\r\n"
+                f"Content-Length: {len(html_bytes)}\r\n"
                 f"Connection: close\r\n"
                 f"\r\n"
-            ).encode("utf-8")
+            ).encode("utf-8") + html_bytes
             writer.write(response)
             await writer.drain()
         except Exception:
@@ -138,10 +168,14 @@ async def _start_port_forwarder(target_base: str) -> asyncio.Server | None:
             with suppress(Exception):
                 await writer.wait_closed()
 
-    try:
-        return await asyncio.start_server(_handle, "127.0.0.1", 3001)
-    except Exception:
-        return None
+    for host in ("127.0.0.1", "::1"):
+        try:
+            srv = await asyncio.start_server(_handle, host, listen_port)
+            servers.append(srv)
+        except Exception:
+            pass
+
+    return servers
 
 
 @asynccontextmanager
@@ -149,17 +183,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown lifecycle."""
     configure_logging()
     settings = get_settings()
-    forwarder: asyncio.Server | None = None
+    forwarders: list[asyncio.Server] = []
     if settings.app_env in ("development", "test"):
         # Auto-create tables in local/test mode
         with suppress(Exception):
             await init_db()
         if settings.app_env == "development":
-            forwarder = await _start_port_forwarder(settings.web_base_url)
+            forwarders = await _start_port_forwarder(settings.web_base_url)
     try:
         yield
     finally:
-        if forwarder:
+        for forwarder in forwarders:
             forwarder.close()
             with suppress(Exception):
                 await forwarder.wait_closed()

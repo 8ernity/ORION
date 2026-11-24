@@ -391,6 +391,7 @@ class Session(Base):
     permission_profile: Mapped[str] = mapped_column(String(50), default="standard", nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="active", nullable=False, index=True)
     sandbox_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    pinned_commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

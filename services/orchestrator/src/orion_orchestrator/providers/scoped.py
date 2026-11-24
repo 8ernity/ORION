@@ -22,7 +22,7 @@ from orion_orchestrator.providers.registry import ProviderRegistry
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-3.1-flash-lite",
     "groq": "qwen/qwen3.8-27b",
-    "openrouter": "anthropic/claude-3.5-sonnet",
+    "openrouter": "deepseek/deepseek-chat",
     "cloudflare": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "openai": "gpt-4o",
     "anthropic": "claude-3-5-sonnet-20241022",

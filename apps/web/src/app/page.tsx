@@ -48,7 +48,11 @@ function OrionHomeContent() {
   // Active in-place conversation state
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [currentSession, setCurrentSession] = useState<SessionSummary | null>(null);
+  const [loadingSession, setLoadingSession] = useState(false);
+  const sessionLoadVersion = useRef(0);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
+  const activeRepoId = currentSession ? currentSession.repo_id || "" : selectedRepo;
+  const activeRepository = repos.find((repo) => repo.id === activeRepoId);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
@@ -101,6 +105,8 @@ function OrionHomeContent() {
     } else {
       // Cleared URL -> return to fresh greeting
       const frame = requestAnimationFrame(() => {
+        sessionLoadVersion.current += 1;
+        setLoadingSession(false);
         setCurrentSessionId(null);
         setCurrentSession(null);
         setMessages([]);
@@ -112,6 +118,8 @@ function OrionHomeContent() {
   // Listen for "orion:new-task" and "orion:session-selected" events from sidebar
   useEffect(() => {
     const handleNewTaskEvent = () => {
+      sessionLoadVersion.current += 1;
+      setLoadingSession(false);
       setCurrentSessionId(null);
       setCurrentSession(null);
       setMessages([]);
@@ -137,21 +145,43 @@ function OrionHomeContent() {
   }, []);
 
   async function loadSession(id: string) {
+    const version = ++sessionLoadVersion.current;
+    setLoadingSession(true);
+    setCurrentSession(null);
+    setMessages([]);
     try {
       setCurrentSessionId(id);
       const [sess, msgs] = await Promise.all([
         api.getSession(id),
         api.listMessages(id),
       ]);
+      if (version !== sessionLoadVersion.current) return;
       setCurrentSession(sess);
+      setSelectedRepo(sess.repo_id || "");
       setMessages(msgs);
       if (sess.model) {
         setModel(sess.model);
       }
     } catch (err) {
-      console.error("Failed to load session:", err);
+      if (version === sessionLoadVersion.current) {
+        setError(err instanceof Error ? err.message : "Failed to load session");
+      }
+    } finally {
+      if (version === sessionLoadVersion.current) setLoadingSession(false);
     }
   };
+
+  function selectRepository(repoId: string) {
+    if (submitting || sendingMessage || loadingSession || repoId === activeRepoId) return;
+    if (currentSessionId && !window.confirm("Switch repository and start a new conversation? The existing conversation will keep its original repository.")) return;
+    sessionLoadVersion.current += 1;
+    setCurrentSessionId(null);
+    setCurrentSession(null);
+    setMessages([]);
+    setError(null);
+    setSelectedRepo(repoId);
+    window.history.pushState(null, "", "/");
+  }
 
   // Auto-scroll chat to bottom when messages change
   useEffect(() => {
@@ -169,17 +199,19 @@ function OrionHomeContent() {
   // Handle submit: In-place session creation or multi-turn posting
   const handleSendMessage = async (customPrompt?: string) => {
     const textToSubmit = customPrompt || prompt;
-    if (!textToSubmit.trim() || submitting || sendingMessage) return;
+    if (!textToSubmit.trim() || submitting || sendingMessage || loadingSession || (currentSessionId && !currentSession)) return;
 
     try {
       setError(null);
 
       // Case 1: First turn on home page -> Create session and keep conversation in-place!
       if (!currentSessionId) {
+        if (selectedRepo && !activeRepository) throw new Error("The selected repository is no longer available. Select an authorized repository.");
         setSubmitting(true);
         const session = await api.createSession({
           title: textToSubmit.trim().split("\n")[0].slice(0, 48) || "New Task",
           repo_id: selectedRepo || null,
+          workspace_id: activeRepository?.workspace_id,
           model,
           mode: activeTab === "chat" ? "interactive" : "autonomous",
           permission_profile: "standard",
@@ -320,10 +352,15 @@ function OrionHomeContent() {
         <div className="flex items-center gap-1 shrink-0 rounded-full bg-[#242424] px-2.5 py-1 text-[11px] text-[#A0A0A0] border border-[#3A3A3A]">
           <FolderGit2 className="h-3 w-3 text-[#8E8E8E]" />
           <select
-            value={selectedRepo}
-            onChange={(e) => setSelectedRepo(e.target.value)}
+            aria-label="Active repository"
+            title={currentSessionId ? "Repository bound to this conversation. Switching starts a new conversation." : "Repository for the new conversation"}
+            value={activeRepoId}
+            disabled={submitting || sendingMessage || loadingSession}
+            onChange={(e) => selectRepository(e.target.value)}
             className="bg-transparent text-[11px] text-[#C7C7C7] focus:outline-none cursor-pointer max-w-[110px] truncate"
           >
+            <option value="">No repository</option>
+            {activeRepoId && !activeRepository && <option value={activeRepoId}>Unavailable repository ({activeRepoId})</option>}
             {repos.map((r) => (
               <option key={r.id} value={r.id} className="bg-[#262626] text-[#F5F5F5]">
                 {r.full_name}
@@ -498,6 +535,10 @@ function OrionHomeContent() {
               </button>
               <span className="text-xs font-medium text-[#F5F5F5] truncate max-w-[200px]">
                 {currentSession?.title || "Conversation"}
+              </span>
+              <span className="text-xs text-[#A0A0A0] truncate max-w-[280px]" title={currentSession?.pinned_commit_sha || undefined}>
+                {loadingSession ? "Loading session…" : activeRepository?.full_name || currentSession?.repo_id || "No repository"}
+                {currentSession?.pinned_commit_sha ? ` @ ${currentSession.pinned_commit_sha.slice(0, 12)}` : ""}
               </span>
             </div>
           ) : (

@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-import contextlib
+import asyncio
 import logging
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
-import httpx
-from orion_api.config import get_settings
 from orion_api.db.models import Installation, Repository, SecurityScan, VulnerabilityFinding
-from orion_worker.github_broker import get_installation_access_token
-from orion_worker.repo_checkout import RepositoryCheckoutError, fetch_repository_at_sha
+from orion_api.services.finding_repair import queue_finding_repair, repair_ineligibility
+from orion_worker.github_broker import RealGitHubBroker
+from orion_worker.repo_checkout import RepositoryCheckoutError
 from orion_worker.security_scanner import SecurityScanningEngine, sanitize_secret_text
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,85 +27,23 @@ async def resolve_repo_snapshot(
     repo: Repository,
     installation: Installation,
     base_dir: str | Path | None = None,
+    *,
+    commit_sha: str | None = None,
+    branch: str | None = None,
 ) -> tuple[str, str]:
-    """Retrieves an authorized repository snapshot at pinned commit SHA.
-
-    Returns a tuple of (snapshot_directory_path, commit_sha).
-    Never executes untrusted code on the host.
-    """
-    settings = get_settings()
-    token = None
-    target_sha = "main"
+    """Resolve source with the same installation broker used by agent sessions."""
+    from orion_api.services.repository_source import RepositorySource, RepositorySourceError
 
     try:
-        # Check if GitHub App private key is configured
-        if settings.github_app_private_key and settings.github_app_id:
-            token = await get_installation_access_token(
-                app_id=settings.github_app_id,
-                private_key_pem=settings.github_app_private_key,
-                installation_id=int(installation.github_installation_id),
-            )
-    except Exception as exc:
-        logger.warning("Could not obtain GitHub installation token for %s: %s", repo.full_name, exc)
-
-    # 1. If we have a token, resolve commit SHA and fetch exact tarball
-    if token:
-        try:
-            branch = repo.default_branch or "main"
-            url = f"https://api.github.com/repos/{repo.full_name}/commits/{branch}"
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                res = await client.get(
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/vnd.github+json",
-                        "User-Agent": "ORION-Autonomous-Platform",
-                        "X-GitHub-Api-Version": "2022-11-28",
-                    },
-                )
-                if res.status_code == 200:
-                    target_sha = res.json().get("sha", "0" * 40)
-                    checkout_path = await fetch_repository_at_sha(
-                        repo_full_name=repo.full_name,
-                        sha=target_sha,
-                        token=token,
-                        base_dir=base_dir,
-                    )
-                    return checkout_path, target_sha
-        except Exception as exc:
-            logger.warning("Remote tarball fetch failed for %s at %s: %s", repo.full_name, branch, exc)
-
-    # 2. Check public repository access without token if private token failed or was unconfigured
-    try:
-        branch = repo.default_branch or "main"
-        url = f"https://api.github.com/repos/{repo.full_name}/commits/{branch}"
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            res = await client.get(
-                url,
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "User-Agent": "ORION-Autonomous-Platform",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-            )
-            if res.status_code == 200:
-                target_sha = res.json().get("sha", "")
-                if target_sha and len(target_sha) == 40:
-                    checkout_path = await fetch_repository_at_sha(
-                        repo_full_name=repo.full_name,
-                        sha=target_sha,
-                        token="",
-                        base_dir=base_dir,
-                    )
-                    return checkout_path, target_sha
-    except Exception as exc:
-        logger.warning("Public repository checkout failed for %s: %s", repo.full_name, exc)
-
-    # Fail closed: never create fake files or synthetic findings
-    raise RepositoryCheckoutError(
-        f"REPOSITORY_SNAPSHOT_FAILED: Unable to materialize snapshot for repository '{repo.full_name}'. "
-        f"Ensure GitHub App is authorized or the repository is accessible."
-    )
+        source = RepositorySource(repo, installation, commit_sha)
+        if branch and not commit_sha:
+            commit = await source._get(f"commits/{quote(branch, safe='')}")
+            source.sha = str(commit.get("sha", ""))
+        sha = await source.pin()
+        snapshot = await source.snapshot(base_dir=str(base_dir) if base_dir else None)
+        return snapshot, sha
+    except RepositorySourceError as exc:
+        raise RepositoryCheckoutError(f"{exc.detail['code']}: {exc}") from exc
 
 
 class SecurityService:
@@ -120,6 +59,7 @@ class SecurityService:
         scan_type: str = "manual",
         custom_commit_sha: str | None = None,
         custom_branch: str | None = None,
+        scan_id: str | None = None,
     ) -> SecurityScan:
         """Executes full or incremental security scan against repository snapshot."""
         start_time = time.time()
@@ -137,15 +77,21 @@ class SecurityService:
 
         repo, installation = row
         branch = custom_branch or repo.default_branch or "main"
+        existing_scan = await db.get(SecurityScan, scan_id) if scan_id else None
+        active_scanners = list((repo.monitoring_config_json or {}).get("active_scanners", ["sast", "sca", "secrets", "workflows"]))
 
         # 2. Prepare Snapshot
+        download_dir = tempfile.TemporaryDirectory(prefix="orion-scan-")
         try:
-            snapshot_dir, resolved_sha = await resolve_repo_snapshot(repo, installation)
-            commit_sha = custom_commit_sha or resolved_sha
+            snapshot_dir, resolved_sha = await resolve_repo_snapshot(
+                repo, installation, base_dir=download_dir.name, commit_sha=custom_commit_sha, branch=branch
+            )
+            commit_sha = resolved_sha
         except RepositoryCheckoutError as err:
+            download_dir.cleanup()
             logger.error("Failed to prepare repository snapshot for scan: %s", err)
-            scan = SecurityScan(
-                id=str(uuid4()),
+            scan = existing_scan or SecurityScan(
+                id=scan_id or str(uuid4()),
                 repo_id=repo.id,
                 workspace_id=repo.workspace_id,
                 commit_sha=custom_commit_sha or "0" * 40,
@@ -158,13 +104,16 @@ class SecurityService:
                 error_message=str(err),
                 completed_at=datetime.utcnow(),
             )
+            scan.status = "failed"
+            scan.error_message = str(err)
+            scan.completed_at = datetime.utcnow()
             db.add(scan)
             await db.commit()
             return scan
 
         # 3. Create Scan Record in DB
-        scan = SecurityScan(
-            id=str(uuid4()),
+        scan = existing_scan or SecurityScan(
+            id=scan_id or str(uuid4()),
             repo_id=repo.id,
             workspace_id=repo.workspace_id,
             commit_sha=commit_sha,
@@ -173,33 +122,41 @@ class SecurityService:
             status="running",
             scanners_executed=["sast", "sca", "secrets", "workflows"],
         )
+        scan.commit_sha = commit_sha
+        scan.status = "running"
+        scan.error_message = None
+        scan.scanners_executed = active_scanners
         db.add(scan)
         await db.flush()
 
         try:
             # 4. Run Scanner Engine on Sandbox Directory
-            raw_findings = self.engine.scan_directory(
+            coverage: dict[str, Any] = {}
+            raw_findings = await asyncio.to_thread(self.engine.scan_directory,
                 repo_root=Path(snapshot_dir),
                 repo_id=repo.id,
+                active_scanners=active_scanners,
+                coverage=coverage,
             )
 
-            # 5. Ingest GitHub Alerts if token available
-            token = None
-            settings = get_settings()
-            if settings.github_app_private_key and settings.github_app_id:
-                with contextlib.suppress(Exception):
-                    token = await get_installation_access_token(
-                        app_id=settings.github_app_id,
-                        private_key_pem=settings.github_app_private_key,
-                        installation_id=int(installation.github_installation_id),
-                    )
+            download_dir.cleanup()
 
-            if token:
+            # 5. Ingest GitHub Alerts if token available
+            alert_status: dict[str, Any] = {}
+            try:
+                broker = RealGitHubBroker(installation_id=int(installation.github_installation_id), repository_ids=[int(repo.github_repo_id)])
+                await broker._ensure_token()
+                if broker._token_installation_id != int(installation.github_installation_id):
+                    raise ValueError("Installation token required")
                 gh_alerts = await self.engine.ingest_github_alerts(
                     repo_full_name=repo.full_name,
-                    token=token,
+                    token=broker.auth_token,
+                    statuses=alert_status,
                 )
-                raw_findings.extend(gh_alerts)
+                raw_findings.extend(f for f in gh_alerts if {"secret": "secrets"}.get(f.category, f.category) in active_scanners)
+            except Exception:
+                alert_status = {name: {"status": "unavailable", "code": "GITHUB_ALERT_AUTH_FAILED"} for name in ("github_dependabot", "github_secret_scanning", "github_code_scanning")}
+            scan.scanners_executed = [*active_scanners, {"coverage": coverage, "github_alerts": alert_status}]
 
             # 6. Reconcile with Database Findings
             now = datetime.utcnow()
@@ -217,6 +174,7 @@ class SecurityService:
                 # Check if finding already tracked
                 existing_stmt = select(VulnerabilityFinding).where(
                     VulnerabilityFinding.repo_id == repo.id,
+                    VulnerabilityFinding.branch == branch,
                     VulnerabilityFinding.fingerprint == fp,
                 )
                 existing_res = await db.execute(existing_stmt)
@@ -227,6 +185,10 @@ class SecurityService:
                     existing.last_seen_at = now
                     existing.commit_sha = commit_sha
                     existing.scan_id = scan.id
+                    existing.line_start = f.line_start
+                    existing.line_end = f.line_end
+                    existing.sanitized_evidence = sanitize_secret_text(f.sanitized_evidence)
+                    existing.ai_proposed_patch = f.ai_proposed_patch
                     if existing.status == "resolved":
                         existing.status = "open"
                         existing.resolved_at = None
@@ -264,6 +226,11 @@ class SecurityService:
                     )
                     db.add(finding_rec)
 
+                recorded = existing or finding_rec
+                if (repo.enable_monitoring and (repo.monitoring_config_json or {}).get("auto_repair")
+                    and f.severity in {"critical", "high"} and not repair_ineligibility(repo, recorded)):
+                    await queue_finding_repair(db, repo, recorded, automatic=True)
+
                 # Count severities
                 sev = f.severity.lower()
                 if sev == "critical":
@@ -283,6 +250,13 @@ class SecurityService:
             )
             open_findings_res = await db.execute(open_findings_stmt)
             for old_finding in open_findings_res.scalars().all():
+                category = {"secret": "secrets", "workflow": "workflows"}.get(old_finding.category, old_finding.category)
+                if category not in active_scanners:
+                    continue
+                if old_finding.scanner.startswith("github_") and alert_status.get(old_finding.scanner, {}).get("status") != "completed":
+                    continue
+                if not old_finding.scanner.startswith("github_") and old_finding.file_path not in coverage.get("files_scanned", []):
+                    continue
                 if old_finding.fingerprint not in active_fingerprints:
                     old_finding.status = "resolved"
                     old_finding.resolved_at = now
@@ -291,6 +265,9 @@ class SecurityService:
             # 8. Complete Scan
             duration = round(time.time() - start_time, 2)
             scan.status = "completed"
+            if any(v.get("status") != "completed" for v in alert_status.values()) or coverage.get("files_skipped"):
+                scan.status = "partial"
+                scan.error_message = "Some source files or GitHub alert sources could not be inspected; see scanner coverage. Existing findings from unavailable sources were preserved."
             scan.duration_seconds = duration
             scan.findings_count = len(active_fingerprints)
             scan.critical_count = critical_cnt
@@ -308,6 +285,7 @@ class SecurityService:
 
         except Exception as exc:
             logger.error("Security scan failed on %s: %s", repo.full_name, exc, exc_info=True)
+            download_dir.cleanup()
             scan.status = "failed"
             scan.error_message = str(exc)
             scan.duration_seconds = round(time.time() - start_time, 2)
@@ -399,6 +377,7 @@ class SecurityService:
             "repo_id": repo.id,
             "repo_full_name": repo.full_name,
             "monitoring_enabled": repo.enable_monitoring,
+            "monitoring_config": repo.monitoring_config_json,
             "last_scanned_sha": repo.last_scanned_sha[:7] if repo.last_scanned_sha else None,
             "last_scanned_at": repo.last_scanned_at.isoformat() if repo.last_scanned_at else None,
             "scan_status": last_scan.status if last_scan else "idle",

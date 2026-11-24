@@ -46,6 +46,8 @@ export function WorkspaceView({
 }) {
   const router = useRouter();
   const [session, setSession] = useState<SessionSummary | null>(null);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [repositoryName, setRepositoryName] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId || null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
 
@@ -105,8 +107,16 @@ export function WorkspaceView({
 
   // 1. Initialize or load session
   useEffect(() => {
+    let cancelled = false;
     async function init() {
       try {
+        setSourceError(null);
+        setSession(null);
+        setMessages([]);
+        setFileTree([]);
+        setOpenTabs([]);
+        setActiveTabPath(null);
+        setTerminalHistory([]);
         let currentId = sessionId;
         if (!currentId) {
           const sessions = await api.listSessions();
@@ -124,27 +134,33 @@ export function WorkspaceView({
 
         if (currentId) {
           const s = await api.getSession(currentId);
+          if (cancelled) return;
           setSession(s);
+          const repositories = await api.listRepos();
+          if (cancelled) return;
+          setRepositoryName(repositories.find((repo) => repo.id === s.repo_id)?.full_name || s.repo_id || "No repository");
           const [msgs, files, diffData] = await Promise.all([
             api.listMessages(currentId), api.getWorkspaceFiles(currentId), api.getWorkspaceDiff(currentId),
           ]);
+          if (cancelled) return;
           setMessages(msgs);
           setFileTree(files);
           setGitDiff(diffData.diff || "");
         }
       } catch (err) {
-        console.error("Workspace init error:", err);
+        if (!cancelled) setSourceError(err instanceof Error ? err.message : "Unable to load repository source");
       }
     }
     init();
+    return () => { cancelled = true; };
   }, [sessionId]);
 
   const loadWorkspaceData = async (id: string) => {
     try {
       const [msgs, files, diffData] = await Promise.all([
-        api.listMessages(id).catch(() => []),
-        api.getWorkspaceFiles(id).catch(() => []),
-        api.getWorkspaceDiff(id).catch(() => ({ diff: "" })),
+        api.listMessages(id),
+        api.getWorkspaceFiles(id),
+        api.getWorkspaceDiff(id),
       ]);
       setMessages(msgs);
       setFileTree(files);
@@ -158,7 +174,7 @@ export function WorkspaceView({
         }
       }
     } catch (err) {
-      console.error("Failed to load workspace data:", err);
+      setSourceError(err instanceof Error ? err.message : "Unable to load repository source");
     }
   };
 
@@ -189,7 +205,7 @@ export function WorkspaceView({
       setOpenTabs((prev) => [...prev, newTab]);
       setActiveTabPath(path);
     } catch (err) {
-      console.error("Failed to open file:", err);
+      setSourceError(err instanceof Error ? err.message : "Unable to read source file");
     }
   };
 
@@ -383,7 +399,9 @@ export function WorkspaceView({
           </div>
           <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#262626] border border-[#303030] text-[11px] text-[#C7C7C7]">
             <GitBranch className="h-3 w-3 text-[#949494]" />
-            <span className="font-mono">main</span>
+            <span className="font-mono" title={session?.pinned_commit_sha || undefined}>
+              {repositoryName}{session?.pinned_commit_sha ? ` @ ${session.pinned_commit_sha.slice(0, 12)}` : ""}
+            </span>
           </div>
           <div className="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#262626] border border-[#303030] text-[11px] text-[#C7C7C7]">
             <Cpu className="h-3 w-3 text-[#949494]" />
@@ -432,6 +450,7 @@ export function WorkspaceView({
           </button>
         </div>
       </header>
+      {sourceError && <div role="alert" className="border-b border-amber-700 bg-amber-950 px-4 py-2 text-sm text-amber-100">{sourceError}</div>}
 
       {/* 2. Main Workspace Split (Left: Agent Chat, Right: Editor + Console) */}
       <div className="flex-1 flex min-h-0 overflow-hidden">

@@ -78,7 +78,7 @@ class ProviderRegistry:
                 name="openrouter",
                 base_url="https://openrouter.ai/api/v1",
                 api_key=openrouter_key,
-                default_model="anthropic/claude-3.5-sonnet",
+                default_model="deepseek/deepseek-chat",
             )
         )
 

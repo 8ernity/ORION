@@ -26,13 +26,22 @@ def is_port_in_use(port: int) -> bool:
 def is_orion_api(port: int) -> bool:
     try:
         req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/health/live",
+            f"http://127.0.0.1:{port}/openapi.json",
             headers={"User-Agent": "ORION-PortCheck"},
         )
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                return bool(data.get("status") == "ok")
+                paths = data.get("paths", {})
+                required_routes = {
+                    "/api/v1/auth/me": "get",
+                    "/api/v1/github/health": "get",
+                    "/api/v1/security/monitoring/status": "get",
+                    "/api/v1/sessions": "post",
+                }
+                return data.get("info", {}).get("title") == "ORION API" and all(
+                    method in paths.get(route, {}) for route, method in required_routes.items()
+                )
     except Exception:
         pass
     return False

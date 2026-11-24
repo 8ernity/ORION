@@ -5,13 +5,14 @@ import contextlib
 import fnmatch
 import logging
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from celery import Celery
+from celery.signals import heartbeat_sent
 from orion_api.config import get_settings
-from orion_api.db.models import Installation, RepoPolicy, Repository, Run, Task
+from orion_api.db.models import Installation, RepoPolicy, Repository, Run, SecurityScan, Task
 from orion_api.db.session import get_db_context
 from orion_api.leases import (
     LEASE_HEARTBEAT_SECONDS,
@@ -29,7 +30,7 @@ from orion_orchestrator.gateway import MockModelGateway, ModelGateway
 from orion_orchestrator.providers.scoped import build_workspace_gateway
 from orion_orchestrator.state import GraphState
 from orion_policy.broker import ToolBroker
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 
 from orion_worker.github_broker import (
     RealGitHubBroker,
@@ -66,7 +67,17 @@ celery_app.conf.beat_schedule = {
         "task": "orion.reap_outbox",
         "schedule": 60.0,
     },
+    "reconcile-monitoring-schedules-every-5m": {
+        "task": "orion.reconcile_monitoring_schedules",
+        "schedule": 300.0,
+    },
 }
+
+
+@heartbeat_sent.connect
+def monitoring_worker_heartbeat(**kwargs: Any) -> None:
+    from orion_api.services.monitoring import record_monitor_heartbeat
+    record_monitor_heartbeat("worker")
 
 
 async def _build_untrusted_input(
@@ -352,6 +363,24 @@ async def _execute_leased_run(
         return {"status": "failed", "reason": "No policy configured for repository"}
 
     policy = RepoPolicySpec.model_validate(policy_row.policy_json)
+    finding_context = None
+    if workflow_type == WorkflowType.SECURITY_REMEDIATION and task.source_kind == "vulnerability":
+        from orion_api.db.models import VulnerabilityFinding
+        from orion_api.services.finding_repair import repair_ineligibility
+        from orion_api.services.monitoring import monitoring_allows
+
+        finding = await db.get(VulnerabilityFinding, task.source_id)
+        automatic = (run.failure_context_json or {}).get("automatic_finding_repair")
+        if (not finding or not installation.verified_at or repair_ineligibility(repo, finding)
+            or finding.commit_sha != run.base_commit_sha or finding.branch != run.head_branch
+            or (automatic and (not (repo.monitoring_config_json or {}).get("auto_repair")
+                or not monitoring_allows(repo, finding.branch)))):
+            run.status = RunStatus.BLOCKED.value
+            await db.commit()
+            return {"status": "blocked", "reason": "Finding, pinned source or repair consent changed."}
+        finding_context = {"path": finding.file_path, "fingerprint": finding.fingerprint,
+                           "branch": finding.branch, "finding_id": finding.id, "automatic": bool(automatic)}
+        policy.require_approval_for_draft_pr = True
     policy.require_approval_for_draft_pr = policy.require_approval_for_draft_pr or repo.require_approval
     policy.max_runtime_minutes = min(
         policy.max_runtime_minutes, repo.max_runtime_minutes, settings.max_runtime_minutes
@@ -366,7 +395,14 @@ async def _execute_leased_run(
         await db.commit()
         return {"status": "failed", "reason": "Repository policy is disabled"}
 
-    github = get_github_broker_for_installation(int(installation.github_installation_id))
+    if finding_context:
+        permissions = {"contents": "read"}
+        if run.delivery_checkpoint_encrypted:
+            permissions = {"contents": "write", "pull_requests": "write"}
+        github = RealGitHubBroker(installation_id=int(installation.github_installation_id),
+                                  repository_ids=[int(repo.github_repo_id)], permissions=permissions)
+    else:
+        github = get_github_broker_for_installation(int(installation.github_installation_id))
     try:
         await github.authenticate_as_installation(int(installation.github_installation_id))
     except Exception as exc:  # noqa: BLE001 - never run untrusted code without auth
@@ -389,6 +425,8 @@ async def _execute_leased_run(
         return {"status": final.status.value, "error": final.error}
 
     untrusted_input = await _build_untrusted_input(run, task, repo, github)
+    if finding_context:
+        untrusted_input["verified_finding"] = finding_context
 
     # Exact-SHA verification: the GitHub workflow run must be a real failure at
     # the same commit recorded on this run.
@@ -514,15 +552,97 @@ def execute_task(self: Any, task_id: str, run_id: str) -> dict[str, Any]:
         raise self.retry(exc=exc, countdown=10) from exc
 
 
+async def run_security_scan_async(
+    repo_id: str,
+    scan_type: str = "push",
+    commit_sha: str | None = None,
+    delivery_id: str | None = None,
+    branch: str | None = None,
+    scan_id: str | None = None,
+) -> dict[str, Any]:
+    from orion_api.services.security_service import get_security_service
+
+    async with get_db_context() as db:
+        from orion_api.services.monitoring import monitoring_allows
+        repo = await db.get(Repository, repo_id)
+        if repo is None:
+            return {"status": "cancelled", "reason": "Repository no longer exists"}
+        target_branch = branch or repo.default_branch
+        if scan_type != "manual" and not monitoring_allows(repo, target_branch):
+            if scan_id:
+                await db.execute(update(SecurityScan).where(SecurityScan.id == scan_id).values(status="cancelled", error_message="Monitoring consent or branch policy changed"))
+                await db.commit()
+            return {"status": "cancelled", "reason": "Monitoring consent or branch policy changed"}
+        if scan_id:
+            now = datetime.utcnow()
+            claimed = await db.execute(update(SecurityScan).where(
+                SecurityScan.id == scan_id,
+                or_(SecurityScan.status.in_(["queued", "failed"]), (SecurityScan.status == "running") & (SecurityScan.created_at < now - timedelta(minutes=30))),
+            ).values(status="running", created_at=now))
+            await db.commit()
+            if getattr(claimed, "rowcount", 0) != 1:
+                return {"scan_id": scan_id, "status": "duplicate_or_in_progress"}
+        sec_service = get_security_service()
+        scan = await sec_service.execute_scan(
+            repo_id=repo_id,
+            db=db,
+            scan_type=scan_type,
+            custom_commit_sha=commit_sha,
+            custom_branch=target_branch,
+            scan_id=scan_id,
+        )
+        if scan.status == "failed":
+            raise RuntimeError(f"SECURITY_SCAN_FAILED: {scan.error_message}")
+        return {
+            "scan_id": scan.id,
+            "repo_id": repo_id,
+            "status": scan.status,
+            "findings_count": scan.findings_count,
+            "critical_count": scan.critical_count,
+            "high_count": scan.high_count,
+            "delivery_id": delivery_id,
+        }
+
+
+@celery_app.task(name="orion.security_scan", bind=True, max_retries=3)
+def execute_security_scan(
+    self: Any,
+    repo_id: str,
+    scan_type: str = "push",
+    commit_sha: str | None = None,
+    delivery_id: str | None = None,
+    branch: str | None = None,
+    scan_id: str | None = None,
+) -> dict[str, Any]:
+    """Asynchronous security scan execution dispatched via transactional outbox."""
+    logger.info("Worker executing security scan", extra={"repo_id": repo_id, "scan_type": scan_type, "commit_sha": commit_sha})
+    try:
+        return asyncio.run(run_security_scan_async(repo_id, scan_type, commit_sha, delivery_id, branch, scan_id))
+    except Exception as exc:
+        logger.error(
+            "Worker failed security scan", exc_info=True, extra={"repo_id": repo_id}
+        )
+        raise self.retry(exc=exc, countdown=15) from exc
+
+
 async def _publish_task_event(event_type: str, payload: dict[str, Any]) -> None:
     """Broker acknowledgement callable for the transactional outbox."""
-    if event_type != "task.dispatched":
+    if event_type == "task.dispatched":
+        task_id = payload.get("task_id")
+        run_id = payload.get("run_id")
+        if not task_id or not run_id:
+            raise ValueError("task.dispatched payload is missing task_id/run_id")
+        execute_task.delay(str(task_id), str(run_id))
+    elif event_type == "security_scan.dispatched":
+        repo_id = payload.get("repo_id")
+        if not repo_id:
+            raise ValueError("security_scan.dispatched payload is missing repo_id")
+        scan_type = payload.get("scan_type", "event")
+        commit_sha = payload.get("commit_sha")
+        delivery_id = payload.get("delivery_id")
+        execute_security_scan.delay(str(repo_id), str(scan_type), commit_sha, delivery_id, payload.get("branch"), payload.get("scan_id"))
+    else:
         raise ValueError(f"UNKNOWN_OUTBOX_EVENT: no consumer for '{event_type}'")
-    task_id = payload.get("task_id")
-    run_id = payload.get("run_id")
-    if not task_id or not run_id:
-        raise ValueError("task.dispatched payload is missing task_id/run_id")
-    execute_task.delay(str(task_id), str(run_id))
 
 
 async def _dispatch_outbox_async() -> int:
@@ -545,3 +665,18 @@ def dispatch_outbox() -> int:
 def reap_outbox() -> int:
     """Periodic recoverer for stolen/crashed outbox claims."""
     return asyncio.run(_reap_outbox_async())
+
+
+async def _reconcile_monitoring_schedules_async() -> int:
+    """Finds all repositories with continuous monitoring enabled and dispatches scans if due."""
+    async with get_db_context() as db:
+        from orion_api.services.monitoring import reconcile_schedules, record_monitor_heartbeat
+        count = await reconcile_schedules(db)
+        await asyncio.to_thread(record_monitor_heartbeat, "scheduler")
+        return count
+
+
+@celery_app.task(name="orion.reconcile_monitoring_schedules")
+def reconcile_monitoring_schedules() -> int:
+    """Periodic task ensuring continuous security monitoring runs for enrolled repos."""
+    return asyncio.run(_reconcile_monitoring_schedules_async())

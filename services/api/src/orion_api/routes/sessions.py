@@ -21,6 +21,7 @@ from orion_api.config import get_settings
 from orion_api.db.models import Installation, Message, Repository, Session, User
 from orion_api.db.session import get_db
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
+from orion_api.services.repository_source import RepositorySource, RepositorySourceError, session_source
 from orion_api.services.sandbox_service import get_sandbox_service
 from orion_contracts.models import UserRole
 from orion_orchestrator.agent_runtime import AgentExecutionRuntime
@@ -81,6 +82,7 @@ class SessionResponse(BaseModel):
     permission_profile: str
     status: str
     sandbox_id: str | None
+    pinned_commit_sha: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -148,6 +150,7 @@ async def list_sessions(
             permission_profile=s.permission_profile,
             status=s.status,
             sandbox_id=s.sandbox_id,
+            pinned_commit_sha=s.pinned_commit_sha,
             created_at=s.created_at,
             updated_at=s.updated_at,
         )
@@ -157,6 +160,37 @@ async def list_sessions(
 
 VALID_MODES = {"autonomous", "interactive", "plan_only", "read_only"}
 VALID_PROFILES = {"read_only", "draft_pr", "maintainer", "standard"}
+
+
+async def _authorized_source(session_id: str, user: User, db: AsyncSession) -> RepositorySource:
+    session = await db.get(Session, session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    source = await session_source(session, user, db)
+    if source is None:
+        raise HTTPException(status_code=409, detail={"code": "NO_SESSION_REPOSITORY", "message": "Select a repository in a new session."})
+    return source
+
+
+@router.get("/{session_id}/source/tree")
+async def get_session_source_tree(
+    session_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return await (await _authorized_source(session_id, user, db)).tree()
+    except RepositorySourceError as exc:
+        raise exc.http_error() from exc
+
+
+@router.get("/{session_id}/source/content")
+async def get_session_source_content(
+    session_id: str, path: str = Query(..., min_length=1),
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return await (await _authorized_source(session_id, user, db)).read_file(path)
+    except RepositorySourceError as exc:
+        raise exc.http_error() from exc
 
 
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
@@ -187,6 +221,11 @@ async def create_session(
         )
 
     ws_id = body.workspace_id
+    if body.repo_id and not ws_id:
+        selected_repo = await db.get(Repository, body.repo_id)
+        if not selected_repo:
+            raise HTTPException(status_code=404, detail="Repository not found")
+        ws_id = selected_repo.workspace_id
     if not ws_id or ws_id == "default-workspace":
         ws_id = sorted(user_ws_ids)[0]
 
@@ -196,8 +235,8 @@ async def create_session(
     # Validate that repo_id belongs to the active workspace and has an active installation (Finding OR-08)
     repo_obj: Repository | None = None
     installation_obj: Installation | None = None
-    repo_snapshot_path: str | None = None
-    pinned_sha: str = "main"
+    source: RepositorySource | None = None
+    pinned_sha: str | None = None
 
     if body.repo_id:
         repo_stmt = (
@@ -218,21 +257,16 @@ async def create_session(
             )
         repo_obj, installation_obj = repo_row
         try:
-            from orion_api.services.security_service import resolve_repo_snapshot
-
-            repo_snapshot_path, pinned_sha = await resolve_repo_snapshot(repo_obj, installation_obj)
-        except Exception as exc:
-            logger.error("Failed to materialize repository %s: %s", repo_obj.full_name, exc)
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"REPOSITORY_SNAPSHOT_FAILED: Could not materialize repository '{repo_obj.full_name}': {exc}",
-            ) from exc
+            source = RepositorySource(repo_obj, installation_obj)
+            pinned_sha = await source.pin()
+            await source.tree()
+        except RepositorySourceError as exc:
+            raise exc.http_error() from exc
 
     session_id = str(uuid4())
-
-    # Initialize sandbox with repo snapshot
-    sandbox_service = get_sandbox_service()
-    sandbox_id = await sandbox_service.ensure_session_sandbox(session_id, repo_ref=repo_snapshot_path)
+    sandbox_id = None
+    if source is None:
+        sandbox_id = await get_sandbox_service().ensure_session_sandbox(session_id)
 
     title = body.title
     if title == "New Session" and body.initial_prompt:
@@ -250,6 +284,7 @@ async def create_session(
         permission_profile=body.permission_profile,
         status="active",
         sandbox_id=sandbox_id,
+        pinned_commit_sha=pinned_sha,
     )
     db.add(session)
     await db.flush()
@@ -266,14 +301,7 @@ async def create_session(
 
         # Run real multi-turn agent reasoning and LLM completion
         try:
-            repo_context = None
-            if repo_obj:
-                repo_context = {
-                    "repo_id": repo_obj.id,
-                    "full_name": repo_obj.full_name,
-                    "default_branch": repo_obj.default_branch,
-                    "pinned_sha": pinned_sha,
-                }
+            repo_context = source.context() if source else None
 
             runtime = await _workspace_runtime(session.workspace_id, db)
             turn_res = await runtime.run_turn(
@@ -283,7 +311,9 @@ async def create_session(
                 model=session.model,
                 mode=session.mode,
                 repo_context=repo_context,
+                repository_source=source,
             )
+            session.sandbox_id = runtime.sandbox_service._sessions.get(session.id)
 
             tool_calls_payload = None
             if turn_res.tool_calls:
@@ -313,7 +343,13 @@ async def create_session(
                 verification_json=turn_res.verification,
             )
             db.add(agent_msg)
+        except RepositorySourceError as exc:
+            await db.rollback()
+            raise exc.http_error() from exc
         except Exception as exc:
+            if source is not None:
+                await db.rollback()
+                raise RepositorySourceError("REPOSITORY_AGENT_FAILED", "Repository analysis stopped before completion.", 502, error_type=type(exc).__name__).http_error() from exc
             import logging
 
             logging.getLogger("orion_api.sessions").error("Session agent error: %s", exc)
@@ -339,6 +375,7 @@ async def create_session(
         permission_profile=session.permission_profile,
         status=session.status,
         sandbox_id=session.sandbox_id,
+        pinned_commit_sha=session.pinned_commit_sha,
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -369,6 +406,7 @@ async def get_session(
         permission_profile=session.permission_profile,
         status=session.status,
         sandbox_id=session.sandbox_id,
+        pinned_commit_sha=session.pinned_commit_sha,
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -421,6 +459,7 @@ async def update_session(
         permission_profile=session.permission_profile,
         status=session.status,
         sandbox_id=session.sandbox_id,
+        pinned_commit_sha=session.pinned_commit_sha,
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -498,6 +537,11 @@ async def post_message(
 
     await _verify_session_access(session, user, db, min_role=UserRole.MAINTAINER)
 
+    try:
+        source = await session_source(session, user, db)
+    except RepositorySourceError as exc:
+        raise exc.http_error() from exc
+
     user_msg = Message(
         id=str(uuid4()),
         session_id=session_id,
@@ -514,23 +558,14 @@ async def post_message(
     )
     prior_messages = prior_result.scalars().all()
     history = [
-        {"role": "user" if m.role not in ("user", "assistant") else m.role, "content": m.content}
+        {"role": "user" if m.role not in ("user", "assistant") else m.role, "content": m.content, "verification": m.verification_json}
         for m in prior_messages
         if m.id != user_msg.id
     ]
 
     # Execute multi-turn agent reasoning and sandbox tools
     try:
-        repo_context = None
-        if session.repo_id:
-            repo = await db.get(Repository, session.repo_id)
-            if repo:
-                repo_context = {
-                    "repo_id": repo.id,
-                    "full_name": repo.full_name,
-                    "default_branch": repo.default_branch,
-                    "pinned_sha": repo.last_scanned_sha or "HEAD",
-                }
+        repo_context = source.context() if source else None
 
         runtime = await _workspace_runtime(session.workspace_id, db)
         turn_res = await runtime.run_turn(
@@ -540,7 +575,9 @@ async def post_message(
             model=session.model,
             mode=session.mode,
             repo_context=repo_context,
+            repository_source=source,
         )
+        session.sandbox_id = runtime.sandbox_service._sessions.get(session.id)
 
         # Persist complete tool-call history
         tool_calls_payload = None
@@ -570,7 +607,13 @@ async def post_message(
             tool_call_json=tool_calls_payload,
             verification_json=turn_res.verification,
         )
+    except RepositorySourceError as exc:
+        await db.rollback()
+        raise exc.http_error() from exc
     except Exception as exc:
+        if source is not None:
+            await db.rollback()
+            raise RepositorySourceError("REPOSITORY_AGENT_FAILED", "Repository analysis stopped before completion.", 502, error_type=type(exc).__name__).http_error() from exc
         import logging
 
         logging.getLogger("orion_api.sessions").error("Post message agent error: %s", exc)
@@ -580,7 +623,6 @@ async def post_message(
             role="assistant",
             content=f"Agent response failed: {exc}. Please verify provider credentials in Integrations.",
         )
-    db.add(assistant_msg)
     db.add(assistant_msg)
     await db.commit()
     await db.refresh(assistant_msg)

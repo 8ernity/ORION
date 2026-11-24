@@ -101,6 +101,7 @@ async def handle_installation_lifecycle(
             repos_res = await db.execute(repos_stmt)
             for repo in repos_res.scalars().all():
                 repo.enabled = False
+                repo.enable_monitoring = False
                 # Cancel running tasks
                 tasks_stmt = select(Task).where(
                     Task.repo_id == repo.id,
@@ -139,6 +140,7 @@ async def handle_installation_lifecycle(
                 target_repo = repo_res.scalar_one_or_none()
                 if target_repo:
                     target_repo.enabled = False
+                    target_repo.enable_monitoring = False
         await db.commit()
         return "Removed repositories disabled"
 
@@ -391,7 +393,8 @@ async def github_webhook_endpoint(
             duplicate=False,
         )
 
-    if not repo.enabled:
+    read_only_monitor = workflow_type == WorkflowType.SECURITY_REMEDIATION and repo.enable_monitoring and (repo.monitoring_config_json or {}).get("read_only_enrollment") is True
+    if not repo.enabled and not read_only_monitor:
         return WebhookIntakeResult(
             accepted=True,
             status_code=202,
@@ -449,28 +452,24 @@ async def github_webhook_endpoint(
                 delivery_id=x_github_delivery,
                 duplicate=False,
             )
-        try:
-            from orion_api.services.security_service import get_security_service
-
-            sec_service = get_security_service()
-            scan = await sec_service.execute_scan(
-                repo.id,
-                db,
-                scan_type="push" if x_github_event == "push" else "event",
-                custom_commit_sha=head_sha if head_sha != "0" * 40 else None,
-            )
-            return WebhookIntakeResult(
-                accepted=True,
-                status_code=200,
-                reason=(
-                    f"Continuous security scan completed for {repo_full_name}: "
-                    f"{scan.findings_count} findings ({scan.critical_count} critical, {scan.high_count} high)"
-                ),
-                delivery_id=x_github_delivery,
-                duplicate=False,
-            )
-        except Exception as exc:
-            logger.warning("Automated webhook security scan failed on %s: %s", repo_full_name, exc)
+        from orion_api.services.monitoring import enqueue_scan, monitoring_allows
+        branch_name = branch_name.removeprefix("refs/heads/") or repo.default_branch
+        if x_github_event == "push" and (repo.monitoring_config_json or {}).get("scan_frequency", "push") != "push":
+            return WebhookIntakeResult(accepted=True, status_code=202, reason="Repository uses scheduled scans", delivery_id=x_github_delivery, duplicate=False)
+        if not monitoring_allows(repo, branch_name):
+            return WebhookIntakeResult(accepted=True, status_code=202, reason="Branch is not enrolled for security monitoring", delivery_id=x_github_delivery, duplicate=False)
+        # Persist the queued scan and its publication atomically.
+        scan_commit = head_sha if head_sha != "0" * 40 else None
+        await enqueue_scan(db, repo, branch_name, "push" if x_github_event == "push" else "event", commit_sha=scan_commit,
+                           key=f"security-webhook:{repo.id}:{branch_name}:{scan_commit or x_github_delivery}:{x_github_event}")
+        await db.commit()
+        return WebhookIntakeResult(
+            accepted=True,
+            status_code=202,
+            reason=f"Continuous security scan queued for {repo_full_name} via transactional outbox",
+            delivery_id=x_github_delivery,
+            duplicate=False,
+        )
 
     if (
         workflow_type

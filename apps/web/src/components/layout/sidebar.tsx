@@ -62,7 +62,7 @@ export function Sidebar() {
     let mounted = true;
     const checkSandboxHealth = async () => {
       try {
-        const res = await fetch("http://127.0.0.1:8001/health/ready").catch(() => null);
+        const res = await fetch(`${api.baseUrl}/health/ready`).catch(() => null);
         if (!res) {
           if (mounted) {
             setSandboxStatus({

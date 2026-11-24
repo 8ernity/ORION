@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
-from typing import Any
-from uuid import uuid4
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from orion_api.auth.crypto import decrypt_token
 from orion_api.auth.dependencies import (
     get_current_user,
     get_user_workspace_ids,
@@ -14,6 +16,7 @@ from orion_api.auth.dependencies import (
 )
 from orion_api.db.models import Approval, Repository, SecurityScan, User, VulnerabilityFinding
 from orion_api.db.session import get_db
+from orion_api.services.finding_repair import queue_finding_repair
 from orion_api.services.security_service import get_security_service
 from orion_contracts.models import ApprovalStatus, UserRole
 from pydantic import BaseModel, Field
@@ -84,13 +87,17 @@ class UpdateFindingStatusRequest(BaseModel):
 
 
 class MonitoringEnrollmentRequest(BaseModel):
+    auto_repair: bool = False
     enabled: bool
-    scan_frequency: str = "push"  # "push", "daily", "weekly"
-    monitored_branches: list[str] = ["main"]
-    active_scanners: list[str] = ["sast", "sca", "secrets", "workflows"]
+    scan_frequency: Literal["push", "hourly", "daily", "weekly"] = "push"
+    monitored_branches: list[str] = Field(default_factory=lambda: ["main"], min_length=1, max_length=20)
+    active_scanners: list[Literal["sast", "sca", "secrets", "workflows"]] = Field(default=["sast", "sca", "secrets", "workflows"], min_length=1)
 
 
 class RemediationProposalResponse(BaseModel):
+    run_id: str
+    status: str
+    error: str | None = None
     finding_id: str
     title: str
     severity: str
@@ -99,7 +106,13 @@ class RemediationProposalResponse(BaseModel):
     candidate_patch: str
     approval_required: bool = True
     approval_id: str | None = None
-    verification_passed: bool = True
+    verification_passed: bool = False
+
+
+@router.get("/api/v1/security/monitoring/status")
+async def get_monitoring_status(user: User = Depends(get_current_user)) -> dict[str, object]:
+    from orion_api.services.monitoring import monitoring_health
+    return await asyncio.to_thread(monitoring_health)
 
 
 # ---------------------------------------------------------------------------
@@ -286,8 +299,9 @@ async def trigger_manual_scan(
 
     await verify_workspace_access(repo.workspace_id, user, db, min_role=UserRole.MAINTAINER)
 
-    service = get_security_service()
-    scan = await service.execute_scan(repo_id, db, scan_type="manual")
+    from orion_api.services.monitoring import enqueue_scan
+    scan = await enqueue_scan(db, repo, repo.default_branch or "main", "manual")
+    await db.commit()
 
     return ScanResponse(
         id=scan.id,
@@ -323,26 +337,36 @@ async def configure_continuous_monitoring(
 
     await verify_workspace_access(repo.workspace_id, user, db, min_role=UserRole.MAINTAINER)
 
+    if body.enabled and body.auto_repair and (not repo.enabled or not repo.enable_repair):
+        raise HTTPException(status_code=409, detail="Enable repository automation and repair before automatic security repairs.")
+
+    previously_enabled = repo.enable_monitoring
+    previous_config = repo.monitoring_config_json
     repo.enable_monitoring = body.enabled
     repo.monitoring_config_json = {
+        "read_only_enrollment": body.enabled,
+        "auto_repair": body.enabled and body.auto_repair,
         "scan_frequency": body.scan_frequency,
         "monitored_branches": body.monitored_branches,
         "active_scanners": body.active_scanners,
     }
+    from orion_api.services.monitoring import enqueue_scan, monitored_branches
+    jobs = []
+    if body.enabled and (not previously_enabled or previous_config != repo.monitoring_config_json):
+        branches = monitored_branches(repo)
+        if set(branches) != set(body.monitored_branches) or any(any(char in b for char in "*?[]") or not b.strip() or len(b) > 100 or b.startswith("-") or ".." in b for b in body.monitored_branches):
+            raise HTTPException(status_code=422, detail="Select valid branches allowed by this repository's policy.")
+        for branch in branches:
+            job = await enqueue_scan(db, repo, branch, "baseline", key=None)
+            jobs.append({"id": job.id, "status": job.status})
     await db.commit()
-
-    # Trigger baseline scan if newly enabled
-    if body.enabled:
-        service = get_security_service()
-        try:
-            await service.execute_scan(repo_id, db, scan_type="baseline")
-        except Exception as exc:
-            logger.warning("Baseline scan on enrollment failed: %s", exc)
 
     return {
         "repo_id": repo.id,
         "monitoring_enabled": repo.enable_monitoring,
         "config": repo.monitoring_config_json,
+        "baseline_jobs": jobs,
+        "execution": "queued; requires the background worker and scheduler" if jobs else ("enrolled" if body.enabled else "disabled"),
     }
 
 
@@ -388,90 +412,22 @@ async def create_remediation_proposal(
 
     await verify_workspace_access(finding.workspace_id, user, db, min_role=UserRole.MAINTAINER)
 
-    # Candidate patch generation
-    candidate_patch = finding.ai_proposed_patch
-    if not candidate_patch:
-        candidate_patch = (
-            f"--- a/{finding.file_path}\n"
-            f"+++ b/{finding.file_path}\n"
-            f"@@ -{finding.line_start or 1},1 +{finding.line_start or 1},1 @@\n"
-            f"-{finding.sanitized_evidence or '# vulnerable line'}\n"
-            f"+# Remediated: {finding.title}\n"
-            f"+# Follow guidance: {finding.remediation_guidance[:60]}\n"
-        )
-
-    # Create Approval Request to enforce Safety Gate
-    import hashlib
-    from datetime import datetime, timedelta
-
-    from orion_api.db.models import Run, Task, ToolAction
-
-    task_id = str(uuid4())
-    run_id = str(uuid4())
-    action_id = str(uuid4())
-    arg_hash = hashlib.sha256(candidate_patch.encode("utf-8")).hexdigest()
-
-    remediation_task = Task(
-        id=task_id,
-        workspace_id=finding.workspace_id,
-        repo_id=repo_id,
-        workflow_type="SECURITY_REMEDIATION",
-        source_kind="vulnerability",
-        source_id=finding.id,
-        semantic_key=f"remediate:{finding.id}:{arg_hash[:16]}",
-        objective=f"Remediate {finding.title} in {finding.file_path}",
-        status="awaiting_approval",
-    )
-    db.add(remediation_task)
-
-    remediation_run = Run(
-        id=run_id,
-        task_id=task_id,
-        status="awaiting_approval",
-        base_commit_sha=finding.commit_sha,
-    )
-    db.add(remediation_run)
-
-    tool_action = ToolAction(
-        id=str(uuid4()),
-        run_id=run_id,
-        action_id=action_id,
-        argument_hash=arg_hash,
-        tool="create_draft_pr",
-        risk_class="R2",
-        policy_decision="requires_approval",
-        status="needs_approval",
-        proposal_json={"patch": candidate_patch, "file": finding.file_path},
-    )
-    db.add(tool_action)
-
-    approval_id = str(uuid4())
-    approval = Approval(
-        id=approval_id,
-        run_id=run_id,
-        action_id=action_id,
-        argument_hash=arg_hash,
-        required_role="maintainer",
-        status=ApprovalStatus.PENDING.value,
-        expires_at=datetime.utcnow() + timedelta(days=7),
-    )
-    db.add(approval)
+    repo = await db.get(Repository, repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    try:
+        run = await queue_finding_repair(db, repo, finding, automatic=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await db.commit()
-
+    approval = await db.scalar(select(Approval).where(Approval.run_id == run.id,
+                                                       Approval.status == ApprovalStatus.PENDING.value))
+    checkpoint = json.loads(decrypt_token(run.delivery_checkpoint_encrypted)) if run.delivery_checkpoint_encrypted else {}
     return RemediationProposalResponse(
-        finding_id=finding.id,
-        title=finding.title,
-        severity=finding.severity,
-        affected_file=finding.file_path,
-        root_cause_explanation=(
-            finding.ai_explanation
-            or f"Vulnerability detected in {finding.file_path} at line {finding.line_start}. "
-               f"Issue relates to {finding.cwe or 'insecure coding practice'}."
-        ),
-        candidate_patch=candidate_patch,
-        approval_required=True,
-        approval_id=approval_id,
-        verification_passed=True,
+        run_id=run.id, status=run.status, error=(run.result_json or {}).get("error"),
+        finding_id=finding.id, title=finding.title, severity=finding.severity, affected_file=finding.file_path,
+        root_cause_explanation=finding.remediation_guidance, candidate_patch=checkpoint.get("diff", ""),
+        approval_id=approval.id if approval else None, verification_passed=bool(checkpoint),
     )
 
 

@@ -1,0 +1,132 @@
+........................................................................ [ 27%]
+................................FE...................................... [ 55%]
+........................................................................ [ 82%]
+.............................................                            [100%]
+=================================== ERRORS ====================================
+_______ ERROR at teardown of test_readiness_probe_returns_dependencies ________
+  + Exception Group Traceback (most recent call last):
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\_pytest\runner.py", line 361, in from_call
+  |     result: TResult | None = func()
+  |                              ^^^^^^
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\_pytest\runner.py", line 250, in <lambda>
+  |     lambda: runtest_hook(item=item, **kwds),
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\pluggy\_caller.py", line 197, in __call__
+  |     return self._hookexec(
+  |            ^^^^^^^^^^^^^^^
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\pluggy\_manager.py", line 183, in _hookexec
+  |     return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\_pytest\logging.py", line 886, in pytest_runtest_teardown
+  |     yield
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\_pytest\capture.py", line 911, in pytest_runtest_teardown
+  |     return (yield)
+  |             ^^^^^
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\_pytest\runner.py", line 199, in pytest_runtest_teardown
+  |     item.session._setupstate.teardown_exact(nextitem)
+  |   File "D:\Projects\ORION\.venv\Lib\site-packages\_pytest\runner.py", line 579, in teardown_exact
+  |     raise exceptions[0]
+  | ExceptionGroup: errors while tearing down <Coroutine test_readiness_probe_returns_dependencies> (3 sub-exceptions)
+  +-+---------------- 1 ----------------
+    | Traceback (most recent call last):
+    |   File "D:\Projects\ORION\.venv\Lib\site-packages\pytest_asyncio\plugin.py", line 425, in finalizer
+    |     runner.run(async_finalizer(), context=context)
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py", line 118, in run
+    |     return self._loop.run_until_complete(task)
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 641, in run_until_complete
+    |     self.run_forever()
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 608, in run_forever
+    |     self._run_once()
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 1898, in _run_once
+    |     event_list = self._selector.select(timeout)
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "D:\Projects\ORION\.tmp\run_tests.py", line 21, in select
+    |     raise RuntimeError("Network I/O unavailable in fixture test loop")
+    | RuntimeError: Network I/O unavailable in fixture test loop
+    +---------------- 2 ----------------
+    | Traceback (most recent call last):
+    |   File "D:\Projects\ORION\.venv\Lib\site-packages\pytest_asyncio\plugin.py", line 425, in finalizer
+    |     runner.run(async_finalizer(), context=context)
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py", line 118, in run
+    |     return self._loop.run_until_complete(task)
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 641, in run_until_complete
+    |     self.run_forever()
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 608, in run_forever
+    |     self._run_once()
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 1898, in _run_once
+    |     event_list = self._selector.select(timeout)
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "D:\Projects\ORION\.tmp\run_tests.py", line 21, in select
+    |     raise RuntimeError("Network I/O unavailable in fixture test loop")
+    | RuntimeError: Network I/O unavailable in fixture test loop
+    +---------------- 3 ----------------
+    | Traceback (most recent call last):
+    |   File "D:\Projects\ORION\.venv\Lib\site-packages\pytest_asyncio\plugin.py", line 425, in finalizer
+    |     runner.run(async_finalizer(), context=context)
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py", line 118, in run
+    |     return self._loop.run_until_complete(task)
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 641, in run_until_complete
+    |     self.run_forever()
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 608, in run_forever
+    |     self._run_once()
+    |   File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 1898, in _run_once
+    |     event_list = self._selector.select(timeout)
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "D:\Projects\ORION\.tmp\run_tests.py", line 21, in select
+    |     raise RuntimeError("Network I/O unavailable in fixture test loop")
+    | RuntimeError: Network I/O unavailable in fixture test loop
+    +------------------------------------
+================================== FAILURES ===================================
+__________________ test_readiness_probe_returns_dependencies __________________
+.venv\Lib\site-packages\pytest_asyncio\plugin.py:570: in runtest
+    super().runtest()
+.venv\Lib\site-packages\pytest_asyncio\plugin.py:906: in inner
+    runner.run(coro, context=context)
+C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py:641: in run_until_complete
+    self.run_forever()
+C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py:608: in run_forever
+    self._run_once()
+C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py:1898: in _run_once
+    event_list = self._selector.select(timeout)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.tmp\run_tests.py:21: in select
+    raise RuntimeError("Network I/O unavailable in fixture test loop")
+E   RuntimeError: Network I/O unavailable in fixture test loop
+============================== warnings summary ===============================
+tests/integration/test_api_health.py::test_readiness_probe_returns_dependencies
+  D:\Projects\ORION\.venv\Lib\site-packages\pytest_asyncio\plugin.py:1055: RuntimeWarning: An exception occurred during teardown of an asyncio.Runner. The reason is likely that you closed the underlying event loop in a test, which prevents the cleanup of asynchronous generators by the runner.
+  This warning will become an error in future versions of pytest-asyncio. Please ensure that your tests don't close the event loop. Here is the traceback of the exception triggered during teardown:
+  Traceback (most recent call last):
+    File "D:\Projects\ORION\.venv\Lib\site-packages\pytest_asyncio\plugin.py", line 1053, in _scoped_runner
+      runner.__exit__(None, None, None)
+    File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py", line 63, in __exit__
+      self.close()
+    File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py", line 71, in close
+      _cancel_all_tasks(loop)
+    File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py", line 201, in _cancel_all_tasks
+      loop.run_until_complete(tasks.gather(*to_cancel, return_exceptions=True))
+    File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 641, in run_until_complete
+      self.run_forever()
+    File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 608, in run_forever
+      self._run_once()
+    File "C:\Users\arpan\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py", line 1898, in _run_once
+      event_list = self._selector.select(timeout)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "D:\Projects\ORION\.tmp\run_tests.py", line 21, in select
+      raise RuntimeError("Network I/O unavailable in fixture test loop")
+  RuntimeError: Network I/O unavailable in fixture test loop
+  
+  
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/integration/test_api_health.py::test_readiness_probe_returns_dependencies
+ERROR tests/integration/test_api_health.py::test_readiness_probe_returns_dependencies
+1 failed, 259 passed, 1 warning, 1 error in 308.59s (0:05:08)

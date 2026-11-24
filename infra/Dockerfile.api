@@ -13,6 +13,8 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml README.md ./
 COPY packages/ ./packages/
 COPY services/ ./services/
+COPY alembic.ini ./
+COPY infra/migrations/ ./infra/migrations/
 
 RUN uv pip install --system -e .
 

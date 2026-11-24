@@ -36,6 +36,20 @@ os.environ["ENABLE_SANDBOX_EXECUTION"] = "true"
 os.environ["SANDBOX_ADAPTER"] = "local_isolated"
 os.environ["ENABLE_GITHUB_WRITE_ACTIONS"] = "false"
 
+# Clear live provider credentials so tests do not make ambient network calls to LLMs
+for _k in [
+    "OPENROUTER_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+]:
+    os.environ.pop(_k, None)
+
 from orion_api.db.models import Base  # noqa: E402
 from orion_api.db.session import get_db  # noqa: E402
 from orion_api.main import create_app  # noqa: E402

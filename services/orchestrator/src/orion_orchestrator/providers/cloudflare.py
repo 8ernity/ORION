@@ -74,6 +74,16 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
             retryable=status_code >= 500,
         )
 
+    @staticmethod
+    def _sanitize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        sanitized: list[dict[str, Any]] = []
+        for m in messages:
+            sm = dict(m)
+            if sm.get("content") is None:
+                sm["content"] = ""
+            sanitized.append(sm)
+        return sanitized
+
     async def complete(
         self,
         *,
@@ -101,7 +111,7 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
 
         payload: dict[str, Any] = {
             "model": target_model,
-            "messages": messages,
+            "messages": self._sanitize_messages(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -207,7 +217,7 @@ class CloudflareWorkersAIAdapter(ProviderAdapter):
             }
             payload: dict[str, Any] = {
                 "model": target_model,
-                "messages": messages,
+                "messages": self._sanitize_messages(messages),
                 "temperature": temperature,
                 "max_tokens": max_tokens,
                 "stream": True,

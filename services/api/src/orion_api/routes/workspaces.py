@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from orion_api.auth.dependencies import get_current_user, verify_workspace_access
 from orion_api.db.models import Session, TerminalCommand, User, Workspace
 from orion_api.db.session import get_db
+from orion_api.services.repository_source import RepositorySourceError, session_source
 from orion_api.services.sandbox_service import get_sandbox_service
 from orion_contracts.models import UserRole
 from pydantic import BaseModel, Field
@@ -59,10 +60,18 @@ async def _resolve_sandbox_id(
             raise HTTPException(
                 status_code=403, detail="Session mode prohibits file writes and command execution"
             )
-        if session.sandbox_id:
-            return session.sandbox_id
         sandbox_service = get_sandbox_service()
-        return await sandbox_service.ensure_session_sandbox(session.id)
+        try:
+            source = await session_source(session, user, db)
+            if source:
+                sandbox_id = await sandbox_service.ensure_repository_sandbox(session.id, source)
+            else:
+                sandbox_id = await sandbox_service.ensure_session_sandbox(session.id)
+        except RepositorySourceError as exc:
+            raise exc.http_error() from exc
+        session.sandbox_id = sandbox_id
+        await db.commit()
+        return sandbox_id
 
     # 2. Check if workspace_id matches a registered workspace
     ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))

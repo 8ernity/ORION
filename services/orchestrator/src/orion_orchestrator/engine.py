@@ -28,6 +28,7 @@ from orion_orchestrator.locking import BranchLockManager
 from orion_orchestrator.state import GraphState
 from orion_orchestrator.workflows.ci_repair import CIRepairSpecialist
 from orion_orchestrator.workflows.dependency_update import DependencyUpdateSpecialist
+from orion_orchestrator.workflows.finding_repair import repair_finding
 from orion_orchestrator.workflows.issue_to_pr import IssueToPRSpecialist
 from orion_orchestrator.workflows.pr_review import PRReviewSpecialist
 
@@ -204,7 +205,11 @@ class OrchestrationEngine:
                 )
                 state = await issue_specialist.execute(state, policy, db, sandbox_id, verifier)
 
-            elif state.workflow_type in (WorkflowType.DEPENDENCY_UPDATE, WorkflowType.SECURITY_REMEDIATION):
+            elif state.workflow_type == WorkflowType.SECURITY_REMEDIATION and "verified_finding" in state.untrusted_input:
+                state = await repair_finding(state, policy, db, self.sandbox, sandbox_id, verifier, self.gateway, self.broker)
+            elif state.workflow_type == WorkflowType.DEPENDENCY_UPDATE or (
+                state.workflow_type == WorkflowType.SECURITY_REMEDIATION and state.untrusted_input.get("advisory")
+            ):
                 deps_specialist = DependencyUpdateSpecialist(
                     gateway=self.gateway,
                     broker=self.broker,
@@ -318,6 +323,13 @@ class OrchestrationEngine:
         )
         if policy_row:
             policy = RepoPolicySpec.model_validate(policy_row.policy_json)
+        finding = state.untrusted_input.get("verified_finding")
+        if finding:
+            policy.require_approval_for_draft_pr = True
+            path = finding["path"]
+            if (set(changed_files) != {path} or deleted_files
+                or hashlib.sha256(changed_files[path].encode()).hexdigest() != (state.result or {}).get("verified_content_sha256")):
+                raise PermissionError("The proposed delivery differs from the verified repair.")
         for path in list(changed_files) + deleted_files:
             if _path_is_prohibited(path, policy) or not any(
                 fnmatch.fnmatch(path, p) for p in policy.allowed_paths
@@ -344,6 +356,7 @@ class OrchestrationEngine:
                 "title": pr_title,
                 "repo_id": str(state.repo_id),
                 "base_commit_sha": state.base_commit_sha,
+                **({"base_branch": finding["branch"], "finding_id": finding["finding_id"], "verified_diff": diff_output} if finding else {}),
                 "files": {
                     path: hashlib.sha256(content.encode()).hexdigest()
                     for path, content in changed_files.items()
@@ -382,6 +395,17 @@ class OrchestrationEngine:
                 raise PermissionError(
                     "DRAFT_PR_NOT_CONSENTED: Repository has not opted in to draft pull requests."
                 )
+            if finding:
+                from orion_api.db.models import VulnerabilityFinding
+                from orion_api.services.finding_repair import repair_ineligibility
+                from orion_api.services.monitoring import monitoring_allows
+                current = await db.get(VulnerabilityFinding, finding["finding_id"], populate_existing=True)
+                if (not current or repair_ineligibility(repo_entity, current)
+                    or current.commit_sha != state.base_commit_sha or current.branch != finding["branch"]
+                    or (repo_entity.allowed_branches_json and not any(fnmatch.fnmatch(current.branch, p) for p in repo_entity.allowed_branches_json))
+                    or (finding["automatic"] and (not (repo_entity.monitoring_config_json or {}).get("auto_repair")
+                        or not monitoring_allows(repo_entity, current.branch)))):
+                    raise PermissionError("The finding, branch, or repository repair consent changed.")
             if not policy.enabled:
                 raise PermissionError("POLICY_DISABLED: Repository policy is disabled.")
 
@@ -396,6 +420,8 @@ class OrchestrationEngine:
                 raise PermissionError(
                     "INSTALLATION_INACTIVE: GitHub App installation is missing, suspended, or deleted."
                 )
+            if finding and (not installation.verified_at or installation.workspace_id != repo_entity.workspace_id):
+                raise PermissionError("The repair installation is no longer authorized for the workspace.")
             missing_permissions = [
                 permission
                 for permission in _REQUIRED_GITHUB_PERMISSIONS
@@ -444,7 +470,7 @@ class OrchestrationEngine:
                     f"```diff\n{diff_output}\n```"
                 ),
                 head_branch=target_branch,
-                base_branch=repo_entity.default_branch,
+                base_branch=finding["branch"] if finding else repo_entity.default_branch,
             )
             if not pr_res:
                 raise RuntimeError("create_draft_pr returned empty response")
@@ -559,7 +585,7 @@ class OrchestrationEngine:
         stmt = select(Task.status).where(Task.id == str(task_id))
         res = await db.execute(stmt)
         current_status = res.scalar_one_or_none()
-        return current_status == RunStatus.CANCELLED.value
+        return bool(current_status == RunStatus.CANCELLED.value)
 
     async def _record_event(
         self,
@@ -615,7 +641,7 @@ class OrchestrationEngine:
             run.finished_at = now
             run.cost_usd = state.estimated_cost_usd
             run.checks_json = checks
-            run.result_json = state.result or {}
+            run.result_json = {**(state.result or {}), **({"error": state.error} if state.error else {})}
             run.budget_json = {**(run.budget_json or {}), "tool_calls_used": state.tool_calls_count}
 
         task_stmt = select(Task).where(Task.id == str(state.task_id))

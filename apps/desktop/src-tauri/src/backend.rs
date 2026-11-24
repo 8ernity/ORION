@@ -29,12 +29,12 @@ impl Default for BackendProfile {
         Self {
             id: "local-dev".to_string(),
             name: "Local Development".to_string(),
-            url: "http://127.0.0.1:8001".to_string(),
+            url: "http://127.0.0.1:8000".to_string(),
             is_local: true,
             environment: "development".to_string(),
             user_id: None,
             workspace_id: None,
-            instance_id: Some("orion-api-local-8001".to_string()),
+            instance_id: Some("orion-api-local-8000".to_string()),
         }
     }
 }

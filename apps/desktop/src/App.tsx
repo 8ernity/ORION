@@ -41,9 +41,10 @@ export function App() {
   );
   const [backendUrl, setBackendUrl] = useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("orion_active_api_url") || "http://127.0.0.1:8001";
+      const cached = localStorage.getItem("orion_active_api_url");
+      if (cached && !cached.includes("8001")) return cached;
     }
-    return "http://127.0.0.1:8001";
+    return "http://127.0.0.1:8000";
   });
   const [dockerAvailable, setDockerAvailable] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);

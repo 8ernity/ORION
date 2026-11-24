@@ -1,10 +1,6 @@
 {
   "name": "orion-root",
   "private": true,
-  "workspaces": [
-    "apps/web",
-    "apps/desktop"
-  ],
   "scripts": {
     "web:dev": "npm run --prefix apps/web dev",
     "web:build": "npm run --prefix apps/web build",
@@ -12,3 +8,4 @@
     "desktop:build": "npm run --prefix apps/desktop build"
   }
 }
+

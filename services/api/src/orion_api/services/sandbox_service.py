@@ -1,12 +1,18 @@
 """Sandbox management and filesystem service for interactive workspaces."""
 
+import asyncio
 import shlex
+import tempfile
 import time
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 from orion_api.config import get_settings
 from orion_worker.sandbox import SandboxAdapter, get_default_sandbox_adapter
+
+if TYPE_CHECKING:
+    from orion_api.services.repository_source import RepositorySource
 
 _adapter: SandboxAdapter | None = None
 
@@ -25,6 +31,43 @@ class SandboxService:
     def __init__(self, adapter: SandboxAdapter | None = None) -> None:
         self.adapter = adapter or get_sandbox_adapter()
         self._sessions: dict[str, str] = {}
+        self._source_bindings: dict[str, tuple[str, str]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    async def ensure_repository_sandbox(self, session_id: str, source: "RepositorySource") -> str:
+        """Restore a repository session from its authorized immutable snapshot."""
+        from orion_api.services.repository_source import RepositorySourceError
+
+        await source.tree()
+        binding = (source.repo.id, str(source.sha))
+        async with self._locks.setdefault(session_id, asyncio.Lock()):
+            sandbox_id = self._sessions.get(session_id)
+            root = self.adapter.active_sandboxes.get(sandbox_id or "")
+            if (
+                sandbox_id and root and root.is_dir()
+                and self._source_bindings.get(session_id) == binding
+                and any(p.is_file() and ".git" not in p.relative_to(root).parts for p in root.rglob("*"))
+            ):
+                return sandbox_id
+            with tempfile.TemporaryDirectory(prefix="orion-src-") as download_dir:
+                snapshot = Path(await source.snapshot(base_dir=download_dir))
+                if not snapshot.is_dir() or not any(p.is_file() for p in snapshot.rglob("*")):
+                    raise RepositorySourceError("SOURCE_EMPTY", "Downloaded snapshot contains no source files.", 502)
+                # A restart must not destroy an older sandbox and its unsaved edits.
+                sandbox_id = await self.adapter.create(
+                    f"{session_id}-{uuid4().hex[:12]}", get_settings().sandbox_image_digest, {}
+                )
+                try:
+                    await self.adapter.checkout(sandbox_id, str(snapshot), str(source.sha))
+                except Exception as exc:
+                    await self.adapter.destroy(sandbox_id)
+                    raise RepositorySourceError("SANDBOX_PREPARATION_FAILED", str(exc), 503, repo_id=source.repo.id, commit_sha=source.sha) from exc
+                except BaseException:
+                    await self.adapter.destroy(sandbox_id)
+                    raise
+            self._sessions[session_id] = sandbox_id
+            self._source_bindings[session_id] = binding
+            return str(sandbox_id)
 
     async def ensure_session_sandbox(self, session_id: str, repo_ref: str | Path | None = None) -> str:
         """Ensures an isolated sandbox exists for the session and is populated."""

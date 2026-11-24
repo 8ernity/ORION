@@ -370,10 +370,10 @@ class OpenAICompatibleAdapter:
             return ["llama3.2:latest", "qwen2.5-coder:7b", "deepseek-r1:8b", "mistral:latest"]
         if "openrouter" in self.name.lower():
             return [
+                "deepseek/deepseek-chat",
                 "anthropic/claude-3.5-sonnet",
+                "meta-llama/llama-3.3-70b-instruct",
                 "openai/gpt-4o",
-                "google/gemini-2.0-flash-001",
-                "deepseek/deepseek-r1",
             ]
         # Standard OpenAI
         return ["gpt-4o", "gpt-4o-mini", "o3-mini", "gpt-4-turbo"]

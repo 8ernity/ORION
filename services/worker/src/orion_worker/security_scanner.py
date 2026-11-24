@@ -90,7 +90,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ),
     (
         "Private RSA/SSH Key",
-        re.compile(r"-----BEGIN (?:RSA|DSA|EC|OPENSSH|PRIVATE) KEY-----"),
+        re.compile(r"-----BEGIN (?:(?:RSA|DSA|EC|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----"),
         "CWE-312",
     ),
     (
@@ -149,8 +149,8 @@ def sanitize_secret_text(text: str) -> str:
     # Redact Private key contents
     if "-----BEGIN" in sanitized and "PRIVATE KEY-----" in sanitized:
         sanitized = re.sub(
-            r"-----BEGIN [A-Z ]+PRIVATE KEY-----[^-]+-----END [A-Z ]+PRIVATE KEY-----",
-            "-----BEGIN PRIVATE KEY-----\n[REDACTED SENSITIVE KEY CONTENT]\n-----END PRIVATE KEY-----",
+            r"-----BEGIN ((?:[A-Z]+ )*PRIVATE KEY)-----.*?-----END \1-----",
+            "[REDACTED PRIVATE KEY]",
             sanitized,
             flags=re.DOTALL,
         )
@@ -164,48 +164,35 @@ class SecretScanner:
     def scan_file(self, file_path: str, content: str) -> list[FindingRecord]:
         findings: list[FindingRecord] = []
         lines = content.splitlines()
+        in_test = any(part in {"tests", "__tests__", "fixtures"} for part in Path(file_path).parts)
 
         for idx, line in enumerate(lines, start=1):
             for name, pattern, cwe in SECRET_PATTERNS:
                 match = pattern.search(line)
                 if match:
-                    # Sanitize line evidence immediately
-                    sanitized_line = sanitize_secret_text(line.strip())
+                    is_key = name == "Private RSA/SSH Key"
+                    if is_key and line[match.end():].startswith(r"\n[REDACTED SENSITIVE KEY CONTENT]\n-----END PRIVATE KEY-----"):
+                        continue
+                    sanitized_line = f"{name}: ****"
+                    context = " in test or fixture code" if in_test else ""
                     findings.append(
                         FindingRecord(
                             category="secret",
                             scanner="gitleaks",
                             rule_id=f"secret-{name.lower().replace(' ', '-')}",
-                            title=f"Hardcoded Secret Detected: {name}",
-                            description=(
-                                f"A potentially active {name} was found committed in source code. "
-                                "Hardcoded secrets risk lateral movement and unauthorized repository/infrastructure access."
-                            ),
+                            title=f"Possible {name}{context}",
+                            description=f"A credential pattern matched{context}. Credential validity has not been established.",
                             severity="critical",
-                            confidence="high",
+                            confidence="low" if in_test else "medium",
                             file_path=file_path,
                             line_start=idx,
                             line_end=idx,
                             sanitized_evidence=sanitized_line,
                             remediation_guidance=(
-                                "1. Immediately revoke and rotate the exposed credential.\n"
-                                "2. Remove the credential from source control and commit history.\n"
-                                "3. Migrate to environment variables or secret management services (e.g. GitHub Secrets, AWS Secrets Manager)."
+                                "Check whether this value is synthetic or an issued credential. "
+                                "If it is an issued credential, revoke it and remove it from source."
                             ),
                             cwe=cwe,
-                            ai_explanation=(
-                                f"The file '{file_path}' contains a hardcoded {name} at line {idx}. "
-                                "Committing credentials directly into source repositories violates zero-trust principles "
-                                "and permits unauthorized access if the codebase is exposed or shared."
-                            ),
-                            ai_proposed_patch=(
-                                f"--- a/{file_path}\n"
-                                f"+++ b/{file_path}\n"
-                                f"@@ -{idx},1 +{idx},1 @@\n"
-                                f"-{sanitized_line}\n"
-                                f"+# Loaded securely from environment\n"
-                                f"+SECRET_TOKEN = os.getenv(\"ORION_SECRET_TOKEN\")\n"
-                            ),
                         )
                     )
         return findings
@@ -236,13 +223,38 @@ class PythonASTSecurityVisitor(ast.NodeVisitor):
         elif isinstance(node.func, ast.Attribute):
             func_name = node.func.attr
 
+        if isinstance(node.func, ast.Attribute) and func_name == "execute" and node.args:
+            query = node.args[0]
+            literal = ""
+            if isinstance(query, ast.JoinedStr) and any(isinstance(v, ast.FormattedValue) for v in query.values):
+                literal = " ".join(v.value for v in query.values if isinstance(v, ast.Constant) and isinstance(v.value, str))
+            elif (
+                isinstance(query, ast.BinOp) and isinstance(query.op, ast.Mod)
+                and isinstance(query.left, ast.Constant) and isinstance(query.left.value, str)
+            ):
+                literal = query.left.value
+            if re.search(r"\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b", literal, re.IGNORECASE):
+                self.findings.append(FindingRecord(
+                    category="sast", scanner="native-ast", rule_id="py-sql-injection-raw-query",
+                    title="SQL query constructed with string interpolation",
+                    description="Interpolating untrusted values into SQL can change the query.",
+                    severity="high", confidence="medium", file_path=self.file_path,
+                    line_start=node.lineno, line_end=node.end_lineno,
+                    sanitized_evidence=self._get_line_evidence(node.lineno),
+                    remediation_guidance="Pass values as bound query parameters.", cwe="CWE-89",
+                ))
+
         # 1. Command Injection: eval() / exec()
-        if func_name in ("eval", "exec"):
+        builtin_call = isinstance(node.func, ast.Name) or (
+            isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "builtins"
+        )
+        if builtin_call and func_name in ("eval", "exec"):
             evidence = self._get_line_evidence(node.lineno)
             self.findings.append(
                 FindingRecord(
                     category="sast",
-                    scanner="semgrep",
+                    scanner="native-ast",
                     rule_id="py-code-execution-eval-exec",
                     title="Arbitrary Code Execution via eval() or exec()",
                     description=(
@@ -273,7 +285,7 @@ class PythonASTSecurityVisitor(ast.NodeVisitor):
                 self.findings.append(
                     FindingRecord(
                         category="sast",
-                        scanner="semgrep",
+                        scanner="native-ast",
                         rule_id="py-insecure-deserialization-pickle",
                         title="Insecure Deserialization via pickle",
                         description="Unpickling untrusted data can lead to arbitrary remote code execution via __reduce__ payloads.",
@@ -298,7 +310,7 @@ class PythonASTSecurityVisitor(ast.NodeVisitor):
                     self.findings.append(
                         FindingRecord(
                             category="sast",
-                            scanner="semgrep",
+                            scanner="native-ast",
                             rule_id="py-insecure-yaml-load",
                             title="Unsafe YAML Deserialization",
                             description="yaml.load without yaml.SafeLoader can instantiate arbitrary Python objects.",
@@ -334,7 +346,7 @@ class PythonASTSecurityVisitor(ast.NodeVisitor):
                 self.findings.append(
                     FindingRecord(
                         category="sast",
-                        scanner="bandit",
+                        scanner="native-ast",
                         rule_id="py-subprocess-shell-true",
                         title="Command Injection Risk via Subprocess Shell Execution",
                         description="Executing commands with shell=True or os.system() enables command chaining and shell injection.",
@@ -361,7 +373,7 @@ class PythonASTSecurityVisitor(ast.NodeVisitor):
                 self.findings.append(
                     FindingRecord(
                         category="sast",
-                        scanner="bandit",
+                        scanner="native-ast",
                         rule_id="py-weak-cryptographic-hash",
                         title=f"Weak Cryptographic Hash Function: {func_name}",
                         description=f"{func_name.upper()} is cryptographically broken and vulnerable to collision attacks.",
@@ -395,41 +407,14 @@ class SASTScanner:
         except SyntaxError:
             pass
 
-        # Regex-based pattern checks for SQL Injection & Path Traversal
         for idx, line in enumerate(lines, start=1):
-            # SQL Injection via string formatting
-            if re.search(r"\.execute\(\s*f[\"'].*(?:SELECT|INSERT|UPDATE|DELETE|DROP).*{.*}", line, re.IGNORECASE) or \
-               re.search(r"\.execute\(\s*[\"'].*(?:SELECT|INSERT|UPDATE|DELETE).*%s.*[\"']\s*%", line, re.IGNORECASE):
-                evidence = sanitize_secret_text(line.strip())
-                findings.append(
-                    FindingRecord(
-                        category="sast",
-                        scanner="semgrep",
-                        rule_id="py-sql-injection-raw-query",
-                        title="SQL Injection via Formatted String Query",
-                        description="Executing dynamically formatted SQL statements allows arbitrary SQL query manipulation.",
-                        severity="critical",
-                        confidence="high",
-                        file_path=file_path,
-                        line_start=idx,
-                        line_end=idx,
-                        sanitized_evidence=evidence,
-                        remediation_guidance="Use parameterized queries or ORM query builders (e.g. cursor.execute(query, params)).",
-                        cwe="CWE-89",
-                        ai_explanation=(
-                            f"The query in '{file_path}' line {idx} interpolates parameters directly into the SQL string. "
-                            "Attackers can escape the string literal and execute arbitrary database commands."
-                        ),
-                    )
-                )
-
             # SSRF via unvalidated requests
             if re.search(r"\b(?:requests|httpx)\.(?:get|post|put|delete)\(\s*(?:url|target_url|input_url|request\.)", line) and "timeout" not in line:
                 evidence = sanitize_secret_text(line.strip())
                 findings.append(
                     FindingRecord(
                         category="sast",
-                        scanner="semgrep",
+                        scanner="native-heuristic",
                         rule_id="py-ssrf-missing-timeout",
                         title="Potential Server-Side Request Forgery (SSRF) or Unbounded Request",
                         description="HTTP request made to dynamic URL without explicit timeout or URL validation.",
@@ -457,7 +442,7 @@ class SASTScanner:
                 findings.append(
                     FindingRecord(
                         category="sast",
-                        scanner="semgrep",
+                        scanner="native-heuristic",
                         rule_id="js-react-dangerously-set-inner-html",
                         title="Cross-Site Scripting (XSS) via dangerouslySetInnerHTML",
                         description="Rendering unsanitized HTML directly into the DOM can lead to DOM-based XSS attacks.",
@@ -478,7 +463,7 @@ class SASTScanner:
                 findings.append(
                     FindingRecord(
                         category="sast",
-                        scanner="semgrep",
+                        scanner="native-heuristic",
                         rule_id="js-command-injection-exec",
                         title="Command Injection via child_process.exec()",
                         description="Executing shell commands constructed from template literals enables command injection.",
@@ -743,12 +728,15 @@ class WorkflowSecurityScanner:
 
         # 2. Unpinned 3rd-party Actions
         for idx, line in enumerate(lines, start=1):
-            match = re.search(r"uses:\s*([a-zA-Z0-9_\-]+/[a-zA-Z0-9_\-]+)@([a-zA-Z0-9_\-\.]+)", line)
+            match = re.match(
+                r"""^\s*(?:-\s*)?uses:\s*['"]?([\w.-]+/[\w.-]+(?:/[\w./-]+)?)@([^'"\s#]+)""",
+                line,
+            )
             if match:
                 action_name = match.group(1)
                 ref = match.group(2)
                 # If ref is not a 40-char commit SHA
-                if len(ref) != 40:
+                if not re.fullmatch(r"[0-9a-fA-F]{40}", ref):
                     evidence = sanitize_secret_text(line.strip())
                     findings.append(
                         FindingRecord(
@@ -794,9 +782,15 @@ class SecurityScanningEngine:
         repo_id: str,
         changed_files_only: list[str] | None = None,
         max_file_size_bytes: int = 512 * 1024,
+        active_scanners: list[str] | None = None,
+        coverage: dict[str, Any] | None = None,
+        expected_blobs: dict[str, str] | None = None,
     ) -> list[FindingRecord]:
         """Scans all eligible files in repo_root and returns deduplicated FindingRecords."""
         all_findings: list[FindingRecord] = []
+        enabled = set(active_scanners if active_scanners is not None else ["sast", "sca", "secrets", "workflows"])
+        if coverage is not None:
+            coverage.update({"files_scanned": [], "files_skipped": [], "scanners": sorted(enabled), "limitations": ["Native rules are heuristic leads, not proof of exploitability.", "Dependency checks use a limited offline advisory set; not a complete CVE audit."]})
         ignore_dirs = {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache", ".next", "dist", "build"}
 
         # Collect target file paths
@@ -821,31 +815,47 @@ class SecurityScanningEngine:
 
             # Skip large or binary files
             try:
+                if p.is_symlink() or not p.resolve().is_relative_to(repo_root.resolve()):
+                    continue
                 stat = p.stat()
                 if stat.st_size > max_file_size_bytes or stat.st_size == 0:
+                    if coverage is not None:
+                        coverage["files_skipped"].append(rel_path)
                     continue
-                content = p.read_text(encoding="utf-8", errors="ignore")
+                data = p.read_bytes()
+                if expected_blobs is not None:
+                    digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+                    if expected_blobs.get(rel_path) != digest:
+                        if coverage is not None:
+                            coverage["files_skipped"].append(rel_path)
+                        continue
+                content = data.decode("utf-8")
             except Exception:
+                if coverage is not None:
+                    coverage["files_skipped"].append(rel_path)
                 continue
+            if coverage is not None:
+                coverage["files_scanned"].append(rel_path)
 
             ext = p.suffix.lower()
             name = p.name.lower()
 
             # 1. Secret scanning on all text files
-            all_findings.extend(self.secret_scanner.scan_file(rel_path, content))
+            if "secrets" in enabled:
+                all_findings.extend(self.secret_scanner.scan_file(rel_path, content))
 
             # 2. SAST scanning
-            if ext == ".py":
+            if "sast" in enabled and ext == ".py":
                 all_findings.extend(self.sast_scanner.scan_python(rel_path, content))
-            elif ext in (".js", ".jsx", ".ts", ".tsx"):
+            elif "sast" in enabled and ext in (".js", ".jsx", ".ts", ".tsx"):
                 all_findings.extend(self.sast_scanner.scan_javascript(rel_path, content))
 
             # 3. SCA scanning on manifests
-            if name in ("requirements.txt", "requirements-dev.txt", "package.json"):
+            if "sca" in enabled and name in ("requirements.txt", "requirements-dev.txt", "requirements.in", "package.json"):
                 all_findings.extend(self.sca_scanner.scan_manifest(rel_path, content))
 
             # 4. CI/CD workflow security
-            if ".github/workflows" in rel_path and ext in (".yml", ".yaml"):
+            if "workflows" in enabled and ".github/workflows" in rel_path and ext in (".yml", ".yaml"):
                 all_findings.extend(self.workflow_scanner.scan_workflow(rel_path, content))
 
         return all_findings
@@ -855,9 +865,11 @@ class SecurityScanningEngine:
         repo_full_name: str,
         token: str,
         base_url: str = "https://api.github.com",
+        statuses: dict[str, Any] | None = None,
     ) -> list[FindingRecord]:
         """Ingests official Code Scanning, Dependabot, and Secret Scanning alerts from GitHub."""
         findings: list[FindingRecord] = []
+        statuses = statuses if statuses is not None else {}
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -866,11 +878,31 @@ class SecurityScanningEngine:
         }
 
         async with httpx.AsyncClient(timeout=15.0) as client:
+            async def fetch_alerts(endpoint: str, scanner: str) -> list[dict[str, Any]] | None:
+                collected: list[dict[str, Any]] = []
+                try:
+                    for page in range(1, 101):
+                        response = await client.get(f"{base_url}/repos/{repo_full_name}/{endpoint}", headers=headers, params={"state": "open", "per_page": 100, "page": page})
+                        if response.status_code != 200:
+                            statuses[scanner] = {"status": "unavailable", "http_status": response.status_code}
+                            return None
+                        data = response.json()
+                        if not isinstance(data, list):
+                            raise ValueError("Expected alert list")
+                        collected.extend(data)
+                        if "next" not in response.links:
+                            statuses[scanner] = {"status": "completed", "count": len(collected)}
+                            return collected
+                    statuses[scanner] = {"status": "partial", "code": "ALERT_PAGE_LIMIT"}
+                    return collected
+                except (httpx.HTTPError, ValueError):
+                    statuses[scanner] = {"status": "unavailable", "code": "ALERT_FETCH_FAILED"}
+                    return None
             # 1. Dependabot alerts
             try:
-                res = await client.get(f"{base_url}/repos/{repo_full_name}/dependabot/alerts?state=open", headers=headers)
-                if res.status_code == 200:
-                    for alert in res.json():
+                alerts = await fetch_alerts("dependabot/alerts", "github_dependabot")
+                if alerts is not None:
+                    for alert in alerts:
                         sec_advisory = alert.get("security_advisory", {})
                         dep = alert.get("dependency", {})
                         pkg = dep.get("package", {}).get("name", "dependency")
@@ -892,13 +924,14 @@ class SecurityScanningEngine:
                             )
                         )
             except Exception as exc:
+                statuses["github_dependabot"] = {"status": "unavailable", "code": "ALERT_PARSE_FAILED"}
                 logger.debug("Dependabot alert sync skipped for %s: %s", repo_full_name, exc)
 
             # 2. Secret scanning alerts
             try:
-                res = await client.get(f"{base_url}/repos/{repo_full_name}/secret-scanning/alerts?state=open", headers=headers)
-                if res.status_code == 200:
-                    for alert in res.json():
+                alerts = await fetch_alerts("secret-scanning/alerts", "github_secret_scanning")
+                if alerts is not None:
+                    for alert in alerts:
                         findings.append(
                             FindingRecord(
                                 category="secret",
@@ -917,6 +950,17 @@ class SecurityScanningEngine:
                             )
                         )
             except Exception as exc:
+                statuses["github_secret_scanning"] = {"status": "unavailable", "code": "ALERT_PARSE_FAILED"}
                 logger.debug("Secret scanning alert sync skipped for %s: %s", repo_full_name, exc)
+
+            alerts = await fetch_alerts("code-scanning/alerts", "github_code_scanning")
+            try:
+                for alert in alerts or []:
+                    rule = alert.get("rule", {})
+                    instance = alert.get("most_recent_instance", {})
+                    location = instance.get("location", {})
+                    findings.append(FindingRecord(category="sast", scanner="github_code_scanning", rule_id=f"github-code-{alert.get('number')}", title=rule.get("description") or rule.get("id", "GitHub code scanning alert"), description=instance.get("message", {}).get("text", "GitHub code scanning finding"), severity=rule.get("security_severity_level") or "medium", confidence="medium", file_path=location.get("path", "repository"), line_start=location.get("start_line", 0), line_end=location.get("end_line", 0), sanitized_evidence="See the authorized GitHub code scanning alert for details.", remediation_guidance="Review the rule and validate the finding against the pinned source.", github_alert_id=str(alert.get("number")), github_alert_url=alert.get("html_url")))
+            except (KeyError, TypeError, ValueError):
+                statuses["github_code_scanning"] = {"status": "unavailable", "code": "ALERT_PARSE_FAILED"}
 
         return findings

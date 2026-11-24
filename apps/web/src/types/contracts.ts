@@ -218,6 +218,7 @@ export interface SessionSummary {
   permission_profile: string;
   status: string;
   sandbox_id?: string | null;
+  pinned_commit_sha?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -366,6 +367,7 @@ export interface RepoSecurityOverview {
   repo_id: string;
   repo_full_name: string;
   monitoring_enabled: boolean;
+  monitoring_config?: { auto_repair?: boolean; scan_frequency: string; monitored_branches: string[]; active_scanners: string[] } | null;
   last_scanned_sha?: string | null;
   last_scanned_at?: string | null;
   scan_status: string;
@@ -377,6 +379,9 @@ export interface RepoSecurityOverview {
 }
 
 export interface RemediationProposalResponse {
+  run_id: string;
+  status: string;
+  error?: string | null;
   finding_id: string;
   title: string;
   severity: string;

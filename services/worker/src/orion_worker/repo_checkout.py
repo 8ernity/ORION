@@ -100,6 +100,8 @@ async def fetch_repository_at_sha(
     """
     if not _SHA_RE.match(sha or ""):
         raise RepositoryCheckoutError(f"Invalid commit SHA for checkout: {sha!r}")
+    if not token:
+        raise RepositoryCheckoutError("INSTALLATION_TOKEN_REQUIRED: Repository snapshots require installation authentication.")
 
     target_dir = Path(tempfile.mkdtemp(prefix="orion-checkout-", dir=str(base_dir) if base_dir else None))
     archive_path = target_dir / "snapshot.tar.gz"
@@ -149,10 +151,14 @@ async def fetch_repository_at_sha(
         return str(extract_dir)
     except Exception as exc:
         shutil.rmtree(target_dir, ignore_errors=True)
-        logger.error("Failed to materialize %s at %s: %s", repo_full_name, sha, exc)
+        # Redirect URLs in HTTP exceptions can carry signed download parameters.
+        cause = f"GitHub HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+        logger.error("Failed to materialize %s at %s (%s)", repo_full_name, sha, cause)
+        if isinstance(exc, RepositoryCheckoutError):
+            raise
         raise RepositoryCheckoutError(
-            f"CHECKOUT_FAILED: Could not materialize {repo_full_name}@{sha[:12]}"
-        ) from exc
+            f"CHECKOUT_FAILED: Could not materialize {repo_full_name}@{sha[:12]} ({cause})"
+        ) from None
     finally:
         if archive_path.exists():
             archive_path.unlink(missing_ok=True)

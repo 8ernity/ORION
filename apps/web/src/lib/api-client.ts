@@ -30,11 +30,19 @@ import {
 import { getSupabaseAccessToken } from "./supabase";
 
 export function resolveApiBaseUrl(): string {
+  const envUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
   if (typeof window !== "undefined") {
     const cached = localStorage.getItem("orion_active_api_url");
-    if (cached) return cached;
+    if (cached) {
+      // Discard stale 8001 cache if env points to 8000 or if default is 8000
+      if (cached.includes("8001") && (!envUrl || envUrl.includes("8000"))) {
+        localStorage.setItem("orion_active_api_url", envUrl || "http://127.0.0.1:8000");
+        return envUrl || "http://127.0.0.1:8000";
+      }
+      return cached;
+    }
   }
-  return process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8001";
+  return envUrl || "http://127.0.0.1:8000";
 }
 
 export const DEFAULT_API_BASE_URL = resolveApiBaseUrl();
@@ -268,6 +276,32 @@ export class OrionApiClient {
         }
 
         if (err.name === "TypeError" || err.message.toLowerCase().includes("fetch")) {
+          // Self-heal: If connecting to baseUrl failed, check if alternate port (8000 <-> 8001) is active
+          const is8001 = this.baseUrl.includes("8001");
+          const is8000 = this.baseUrl.includes("8000");
+          const altPort = is8001 ? "8000" : is8000 ? "8001" : null;
+          if (altPort) {
+            try {
+              const probeUrl = `http://127.0.0.1:${altPort}/health/live`;
+              const probe = await fetch(probeUrl, { signal: AbortSignal.timeout(1500) });
+              if (probe.ok) {
+                const newBase = `http://127.0.0.1:${altPort}`;
+                this.baseUrl = newBase;
+                if (typeof window !== "undefined") {
+                  try {
+                    localStorage.setItem("orion_active_api_url", newBase);
+                  } catch {
+                    // Ignore localStorage quota errors
+                  }
+                }
+                const retryUrl = url.replace(/:(8000|8001)\b/, `:${altPort}`);
+                return await fetch(retryUrl, { ...opts, cache: "no-store" });
+              }
+            } catch {
+              // Alt probe failed; continue to standard error report
+            }
+          }
+
           throw new Error(
             `Cannot connect to ORION API server. Please verify the backend service is running on ${this.baseUrl} (run start.bat or uv run uvicorn orion_api.main:app).`
           );
@@ -278,7 +312,11 @@ export class OrionApiClient {
 
     if (!response.ok) {
       const body = await response.clone().json().catch(() => null);
-      throw new ApiError(typeof body?.detail === "string" ? body.detail : `API request failed (HTTP ${response.status})`, response.status);
+      const detail = body?.detail;
+      const message = typeof detail === "string" ? detail
+        : detail?.message ? `${detail.code || "API_ERROR"}: ${detail.message}${detail.github_status ? ` (GitHub HTTP ${detail.github_status})` : ""}`
+        : `API request failed (HTTP ${response.status})`;
+      throw new ApiError(message, response.status);
     }
     return response;
   }
@@ -292,6 +330,7 @@ export class OrionApiClient {
 
   async createSession(data: {
     title?: string;
+    workspace_id?: string;
     repo_id?: string | null;
     model?: string;
     mode?: string;
@@ -687,9 +726,15 @@ export class OrionApiClient {
     return res.json();
   }
 
+  async getMonitoringStatus(): Promise<{ operational: boolean; message: string }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/security/monitoring/status"));
+    if (!res.ok) throw new Error("Unable to check background monitoring services");
+    return res.json();
+  }
+
   async configureMonitoring(
     repoId: string,
-    config: { enabled: boolean; scan_frequency?: string; monitored_branches?: string[]; active_scanners?: string[] }
+    config: { enabled: boolean; auto_repair?: boolean; scan_frequency?: string; monitored_branches?: string[]; active_scanners?: string[] }
   ): Promise<Record<string, unknown>> {
     const res = await this.fetchAuth(this.resolveUrl(`/api/v1/repos/${repoId}/security/enroll`), {
       method: "POST",
@@ -718,7 +763,7 @@ export class OrionApiClient {
         method: "POST",
       }
     );
-    if (!res.ok) throw new Error(`Failed to generate remediation proposal: ${res.statusText}`);
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
     return res.json();
   }
 

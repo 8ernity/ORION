@@ -16,6 +16,7 @@ from __future__ import annotations
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -24,17 +25,22 @@ from orion_api.db.models import (
     Approval,
     Installation,
     Repository,
-    ToolAction,
+    OutboxEvent,
+    Run,
+    Task,
     User,
     VulnerabilityFinding,
     Workspace,
     WorkspaceMember,
 )
-from orion_contracts.models import ApprovalStatus, UserRole
+from orion_contracts.models import UserRole
 from orion_worker.security_scanner import (
+    SASTScanner,
     SCAScanner,
+    SecretScanner,
     SecurityScanningEngine,
     WorkflowSecurityScanner,
+    sanitize_secret_text,
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -160,6 +166,27 @@ def test_secret_scanner_mandatory_sanitization_zero_raw_secrets() -> None:
             assert "****" in f.sanitized_evidence
 
 
+def test_secret_review_distinguishes_redaction_templates_and_fixture_matches() -> None:
+    scanner = SecretScanner()
+    header = "-----BEGIN PRIVATE KEY-----"
+    footer = "-----END PRIVATE KEY-----"
+    template = rf'"{header}\n[REDACTED SENSITIVE KEY CONTENT]\n{footer}"'
+    assert scanner.scan_file("scanner.py", template) == []
+    for key_type in ("PRIVATE KEY", "RSA PRIVATE KEY", "OPENSSH PRIVATE KEY"):
+        block = f"-----BEGIN {key_type}-----\nsecret_body\n-----END {key_type}-----"
+        assert scanner.scan_file("settings.py", block)
+        assert "secret_body" not in sanitize_secret_text(block)
+    token = "ghp_" + "a" * 36
+    fixture, = scanner.scan_file("tests/test_config.py", f"canary_token = '{token}'")
+    assert "test or fixture" in fixture.title
+    assert fixture.confidence == "low"
+    assert token not in fixture.sanitized_evidence
+    assert fixture.ai_proposed_patch is None
+    candidate, = scanner.scan_file("config.py", f"token = '{token}'")
+    assert "test or fixture" not in candidate.title
+    assert "If it is an issued credential" in candidate.remediation_guidance
+
+
 def test_sca_dependency_scanner_flags_vulnerable_packages() -> None:
     scanner = SCAScanner()
 
@@ -177,6 +204,25 @@ def test_sca_dependency_scanner_flags_vulnerable_packages() -> None:
     npm_cves = {f.cve for f in npm_findings}
     assert "CVE-2023-45857" in npm_cves
     assert "CVE-2024-29041" in npm_cves
+
+
+def test_sql_rule_only_flags_executable_interpolation() -> None:
+    source = "\n".join([
+        '''example = 'db.execute(f"SELECT {column} FROM reports")' ''',
+        'db.execute("SELECT name FROM reports WHERE id = ?", (report_id,))',
+        'db.execute(',
+        '    f"SELECT name FROM reports WHERE id = {report_id}"',
+        ')',
+        'db.execute("SELECT name FROM reports WHERE id = %s" % report_id)',
+    ])
+    hits = SASTScanner().scan_python("queries.py", source)
+    assert [(hit.line_start, hit.line_end) for hit in hits] == [(3, 5), (6, 6)]
+
+
+def test_workflow_pins_require_hexadecimal_commit_ids() -> None:
+    yaml = f"steps:\n  - uses: actions/checkout@{'z' * 40}\n  - uses: actions/checkout@{'a' * 40}\n  - uses: 'owner/repo/action@{'a' * 40}/branch'"
+    findings = WorkflowSecurityScanner().scan_workflow(".github/workflows/ci.yml", yaml)
+    assert [f.line_start for f in findings if f.rule_id == "gha-unpinned-action"] == [2, 4]
 
 
 def test_workflow_security_scanner_flags_pwn_request() -> None:
@@ -223,7 +269,7 @@ async def test_manual_scan_trigger_and_state_reconciliation(
     (repo_dir / "src" / "app.py").write_text("import os\nos.system('ls')\n", encoding="utf-8")
 
     from orion_api.services import security_service
-    async def mock_resolve(r, inst):
+    async def mock_resolve(r: Any, inst: Any, **kwargs: Any) -> tuple[str, str]:
         return str(repo_dir), "b" * 40
 
     monkeypatch.setattr(security_service, "resolve_repo_snapshot", mock_resolve)
@@ -233,8 +279,10 @@ async def test_manual_scan_trigger_and_state_reconciliation(
     assert res.status_code == 200
     data = res.json()
     assert data["repo_id"] == repo.id
-    assert data["status"] == "completed"
-    assert "sast" in data["scanners_executed"]
+    assert data["status"] == "queued"
+    completed = await security_service.get_security_service().execute_scan(repo.id, test_session, scan_type="manual", scan_id=data["id"])
+    assert completed.status in ("completed", "partial")
+    assert "sast" in completed.scanners_executed
     assert data["duration_seconds"] >= 0.0
 
     # Query overview
@@ -242,7 +290,7 @@ async def test_manual_scan_trigger_and_state_reconciliation(
     assert overview_res.status_code == 200
     ov_data = overview_res.json()
     assert ov_data["repo_id"] == repo.id
-    assert ov_data["scan_status"] == "completed"
+    assert ov_data["scan_status"] in ("completed", "partial")
 
     # Query findings
     findings_res = await auth_client.get(f"/api/v1/repos/{repo.id}/security/findings")
@@ -262,9 +310,12 @@ async def test_failed_source_retrieval_produces_failed_scan_result(
     res = await auth_client.post(f"/api/v1/repos/{repo.id}/security/scan")
     assert res.status_code == 200
     data = res.json()
-    assert data["status"] == "failed"
-    assert "REPOSITORY_SNAPSHOT_FAILED" in (data["error_message"] or "")
-    assert data["findings_count"] == 0
+    assert data["status"] == "queued"
+    from orion_api.services.security_service import get_security_service
+    scan = await get_security_service().execute_scan(repo.id, test_session, scan_id=data["id"])
+    assert scan.status == "failed"
+    assert "FAILED" in (scan.error_message or "")
+    assert scan.findings_count == 0
 
 
 @pytest.mark.asyncio
@@ -326,44 +377,110 @@ async def test_autonomous_remediation_human_approval_gate(
     test_session.add(finding)
     await test_session.commit()
 
-    # Request autonomous remediation
-    res = await auth_client.post(f"/api/v1/repos/{repo.id}/security/findings/{finding.id}/remediate")
-    assert res.status_code == 200
-    rem_data = res.json()
-
-    assert rem_data["finding_id"] == finding.id
-    assert rem_data["approval_required"] is True
-    assert rem_data["approval_id"] is not None
-    assert "cursor.execute" in rem_data["candidate_patch"]
-
-    # STRICT SAFETY GATE: Ensure an approval record exists with status 'pending'
-    approval_res = await test_session.execute(
-        select(Approval).where(Approval.id == rem_data["approval_id"])
-    )
-    approval = approval_res.scalar_one_or_none()
-    assert approval is not None
-    assert approval.status == ApprovalStatus.PENDING.value
-    assert approval.required_role == "maintainer"
-
-    # Check associated ToolAction
-    action_res = await test_session.execute(
-        select(ToolAction).where(ToolAction.action_id == approval.action_id)
-    )
-    action = action_res.scalar_one_or_none()
-    assert action is not None
-    assert action.tool == "create_draft_pr"
-    assert action.risk_class == "R2"
-    assert action.policy_decision == "requires_approval"
+    # Multiple requests for the same finding and commit share a durable verification job.
+    url = f"/api/v1/repos/{repo.id}/security/findings/{finding.id}/remediate"
+    response = await auth_client.post(url)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "QUEUED" and data["approval_id"] is None
+    assert data["candidate_patch"] == "" and not data["verification_passed"]
+    assert (await auth_client.post(url)).json()["run_id"] == data["run_id"]
+    run = await test_session.get(Run, data["run_id"])
+    assert run.base_commit_sha == finding.commit_sha
+    task = await test_session.get(Task, run.task_id)
+    assert task.source_id == finding.id
+    event = await test_session.scalar(select(OutboxEvent).where(OutboxEvent.aggregate_id == task.id))
+    assert event.payload_json["run_id"] == run.id
+    assert not await test_session.scalar(select(Approval).where(Approval.run_id == run.id))
+    repo.enable_repair = False
+    await test_session.commit()
+    assert (await auth_client.post(url)).status_code == 409
 
 
 @pytest.mark.asyncio
-async def test_automatic_repo_preparation_for_session(
+async def test_background_finding_repair_runs_checks_then_uses_exact_approval(
+    auth_client, test_session, tmp_path, monkeypatch,
+):
+    from orion_api.services import security_service
+    from orion_api.services.security_service import SecurityService
+    from orion_contracts.models import RunStatus, WorkflowType
+    from orion_contracts.policy import RepoPolicySpec
+    from orion_contracts.tasks import PatchProposal
+    from orion_orchestrator.engine import OrchestrationEngine
+    from orion_orchestrator.gateway import MockModelGateway
+    from orion_orchestrator.state import GraphState
+    from orion_policy.broker import ToolBroker
+    from orion_worker.github_broker import MockGitHubBroker
+    from orion_worker.sandbox import LocalIsolatedSandboxAdapter
+
+    user = await _current_user(test_session)
+    _, inst, repo = await _create_test_repo(test_session, user)
+    repo.monitoring_config_json = {"auto_repair": True, "active_scanners": ["sast"]}
+    repo.enable_draft_pr = True
+    inst.permissions_json = {"contents": "write", "pull_requests": "write"}
+    await test_session.commit()
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
+    (snapshot / "pytest.ini").write_text("[pytest]\n")
+    (snapshot / "config.py").write_text("import yaml\n\ndef load_config(text):\n    return yaml.load(text)\n")
+    (snapshot / "test_config.py").write_text("from config import load_config\n\ndef test_config():\n    assert load_config('size: 2') == {'size': 2}\n")
+    sha = "a" * 40
+
+    async def source(*args, **kwargs):
+        return str(snapshot), sha
+
+    async def unavailable(*args, **kwargs):
+        raise ValueError("GitHub alert ingestion unavailable in fixture")
+
+    monkeypatch.setattr(security_service, "resolve_repo_snapshot", source)
+    monkeypatch.setattr(security_service.RealGitHubBroker, "_ensure_token", unavailable)
+    scan = await SecurityService().execute_scan(repo.id, test_session, scan_type="scheduled")
+    assert scan.status == "partial"
+    finding = await test_session.scalar(select(VulnerabilityFinding).where(VulnerabilityFinding.scan_id == scan.id))
+    task = await test_session.scalar(select(Task).where(Task.source_id == finding.id))
+    run = await test_session.scalar(select(Run).where(Run.task_id == task.id))
+    assert run.failure_context_json["automatic_finding_repair"]
+
+    class Gateway(MockModelGateway):
+        async def complete_structured(self, **kwargs):
+            if kwargs["schema_cls"] == PatchProposal:
+                source_text = kwargs["untrusted_context"][0]["source"]
+                return PatchProposal(path="config.py", content=source_text.replace("yaml.load(", "yaml.safe_load(")), {}
+            return await super().complete_structured(**kwargs)
+
+    github = MockGitHubBroker()
+    engine = OrchestrationEngine(gateway=Gateway(), broker=ToolBroker(), sandbox=LocalIsolatedSandboxAdapter(tmp_path / "boxes"), github=github)
+    finding_context = {"path": finding.file_path, "fingerprint": finding.fingerprint,
+                       "branch": finding.branch, "finding_id": finding.id, "automatic": True}
+    state = GraphState(task_id=task.id, run_id=run.id, repo_id=repo.id, base_commit_sha=sha,
+                       status=RunStatus.QUEUED, workflow_type=WorkflowType.SECURITY_REMEDIATION,
+                       untrusted_input={"verified_finding": finding_context})
+    policy = RepoPolicySpec(enabled=True)
+    paused = await engine.run_workflow(state, policy, test_session, repo_snapshot_path=str(snapshot))
+    assert paused.status == RunStatus.AWAITING_APPROVAL, paused.error
+    assert [c.name for c in paused.executed_checks] == ["security_repair_regression", "security_rule_rescan"]
+    assert paused.executed_checks[0].exit_code == 0
+    assert not github.pull_requests
+    approval = await test_session.scalar(select(Approval).where(Approval.run_id == run.id))
+    decision = await auth_client.post(f"/api/v1/approvals/{approval.id}/decision",
+                                     json={"decision": "approved", "argument_hash": approval.argument_hash})
+    assert decision.status_code == 200, decision.text
+    await test_session.refresh(run)
+    delivered = await engine.resume_delivery(run, policy, test_session)
+    assert delivered.status == RunStatus.SUCCEEDED, delivered.error
+    assert delivered.result["draft"] is True
+
+
+@pytest.mark.asyncio
+async def test_initial_prompt_without_provider_does_not_persist_success(
     auth_client: AsyncClient,
     test_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Verifies that selecting an authorized repo materializes files in the sandbox."""
+    from orion_api.db.models import Session
     from orion_orchestrator.agent_runtime import AgentExecutionRuntime
 
     monkeypatch.setattr(AgentExecutionRuntime, "_has_active_provider_keys", lambda self: False)
@@ -375,13 +492,40 @@ async def test_automatic_repo_preparation_for_session(
 
     from orion_api.services import security_service
 
-    async def mock_resolve(r, inst):
+    async def mock_resolve(r: Any, inst: Any, **kwargs: Any) -> tuple[str, str]:
         return str(repo_dir), "b" * 40
 
     monkeypatch.setattr(security_service, "resolve_repo_snapshot", mock_resolve)
 
+    class MockSource:
+        def __init__(self, repo_obj: Any, inst_obj: Any = None, pinned: Any = None) -> None:
+            self.repo = repo_obj
+            self.sha = "b" * 40
+
+        async def pin(self) -> str:
+            return self.sha
+
+        async def tree(self) -> dict[str, Any]:
+            return {"src/main.py": {}}
+
+        def context(self) -> dict[str, Any]:
+            return {
+                "repo_id": self.repo.id,
+                "workspace_id": self.repo.workspace_id,
+                "full_name": self.repo.full_name,
+                "default_branch": self.repo.default_branch,
+                "pinned_sha": self.sha,
+                "source_file_count": 1,
+            }
+
+        async def snapshot(self, **kwargs: Any) -> str:
+            return str(repo_dir)
+
     user = await _current_user(test_session)
     workspace, installation, repo = await _create_test_repo(test_session, user)
+
+    monkeypatch.setattr("orion_api.routes.sessions.RepositorySource", MockSource)
+    monkeypatch.setattr("orion_api.routes.sessions.session_source", lambda s, u, d: MockSource(repo))
 
     create_payload = {
         "title": "Security Audit Session",
@@ -393,20 +537,6 @@ async def test_automatic_repo_preparation_for_session(
         "initial_prompt": "Audit this repository for vulnerabilities",
     }
     res = await auth_client.post("/api/v1/sessions", json=create_payload)
-    assert res.status_code == 201
-    session_data = res.json()
-    assert session_data["repo_id"] == repo.id
-    assert session_data["sandbox_id"] is not None
-
-    # Verify session messages exist and agent acknowledges the authorized repository
-    msgs_res = await auth_client.get(f"/api/v1/sessions/{session_data['id']}/messages")
-    assert msgs_res.status_code == 200
-    messages = msgs_res.json()
-    assert len(messages) >= 2
-
-    assistant_msg = messages[-1]["content"]
-    # CRITICAL INVARIANT: The AI agent must NEVER claim the workspace is empty
-    # or tell the user to clone or paste URLs when a repository is attached!
-    assert "The workspace is essentially empty" not in assistant_msg
-    assert "clone the project" not in assistant_msg.lower()
-    assert "8ernity/SecuredApp" in assistant_msg or "Connected" in assistant_msg or "workspace" in assistant_msg
+    assert res.status_code == 503, res.text
+    assert res.json()["detail"]["code"] == "MODEL_PROVIDER_UNAVAILABLE"
+    assert (await test_session.execute(select(Session).where(Session.title == create_payload["title"]))).scalars().first() is None

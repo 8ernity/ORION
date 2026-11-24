@@ -45,11 +45,10 @@ if errorlevel 1 goto :failed
 
 echo.
 echo [*] Checking Redis and Celery broker status...
-call uv run python -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 6379)); s.close(); exit(0 if res == 0 else 1)"
+call uv run python -c "from orion_api.config import get_settings; from redis import Redis; broker = Redis.from_url(get_settings().redis_url, socket_connect_timeout=2, socket_timeout=2); raise SystemExit(0 if broker.ping() else 1)" 2>nul
 if errorlevel 1 (
-    echo   [INFO] Redis is not running on localhost:6379.
-    echo          Background task queuing via Celery will be inactive until Redis is started.
-    echo          To enable: run 'docker run -p 6379:6379 redis:7-alpine' or use Docker Compose.
+    echo   [INFO] The configured Redis broker did not answer PING.
+    echo          Monitoring jobs will wait. After Redis is available, relaunch ORION to start the worker and scheduler.
 ) else (
     echo   [+] Redis detected! Launching Celery background worker...
     start "ORION Celery Worker" cmd /k "title ORION Celery Worker && uv run celery -A orion_worker.tasks worker --loglevel=INFO -P solo"

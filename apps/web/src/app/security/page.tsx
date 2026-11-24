@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -36,6 +36,8 @@ export default function SecurityPolicyPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<string>("default");
+  const activeRepoRef = useRef("default");
+  const [monitorHealth, setMonitorHealth] = useState<{ operational: boolean; message: string } | null>(null);
 
   // Security Monitoring & Findings State
   const [repoOverview, setRepoOverview] = useState<RepoSecurityOverview | null>(null);
@@ -54,6 +56,7 @@ export default function SecurityPolicyPage() {
 
   // Continuous Monitoring Settings
   const [monitoringEnabled, setMonitoringEnabled] = useState(false);
+  const [autoRepair, setAutoRepair] = useState(false);
   const [scanFrequency, setScanFrequency] = useState("push");
   const [monitoredBranches, setMonitoredBranches] = useState("main");
   const [activeScanners, setActiveScanners] = useState<string[]>([
@@ -89,6 +92,7 @@ export default function SecurityPolicyPage() {
 
       const repoToFetch = targetRepoId || (reposList.length > 0 ? reposList[0].id : "default");
       setSelectedRepo(repoToFetch);
+      activeRepoRef.current = repoToFetch;
 
       if (repoToFetch !== "default") {
         await Promise.all([
@@ -109,24 +113,26 @@ export default function SecurityPolicyPage() {
   const loadSecurityData = async (repoId: string) => {
     try {
       const [overview, fList, sList] = await Promise.all([
-        api.getRepoSecurityOverview(repoId).catch(() => null),
+        api.getRepoSecurityOverview(repoId),
         api.listRepoFindings(repoId, {
           severity: severityFilter,
           category: categoryFilter,
           status: statusFilter,
           search: searchQuery,
-        }).catch(() => []),
-        api.listRepoScans(repoId).catch(() => []),
+        }),
+        api.listRepoScans(repoId),
       ]);
+
+      if (activeRepoRef.current !== repoId) return;
 
       if (overview) {
         setRepoOverview(overview);
-        setMonitoringEnabled(overview.monitoring_enabled);
       }
       setFindings(fList);
       setScans(sList);
     } catch (err) {
       console.error("Failed to load security data", err);
+      if (activeRepoRef.current === repoId) setMessage(`Unable to load scan evidence: ${(err as Error).message}`);
     }
   };
 
@@ -137,6 +143,7 @@ export default function SecurityPolicyPage() {
   }, []);
 
   const handleRepoChange = async (repoId: string) => {
+    activeRepoRef.current = repoId;
     setSelectedRepo(repoId);
     setSelectedFinding(null);
     setRemediationProposal(null);
@@ -151,6 +158,23 @@ export default function SecurityPolicyPage() {
       }
     }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      if (selectedRepo !== "default") await loadSecurityData(selectedRepo);
+      try {
+        const health = await api.getMonitoringStatus();
+        if (!cancelled) setMonitorHealth(health);
+      } catch {
+        if (!cancelled) setMonitorHealth({ operational: false, message: "Background monitoring status could not be verified." });
+      }
+    };
+    const initial = setTimeout(() => { void refresh(); }, 0);
+    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 10000);
+    return () => { cancelled = true; clearTimeout(initial); clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRepo]);
 
   const handleFilterChange = async () => {
     if (selectedRepo !== "default") {
@@ -176,10 +200,9 @@ export default function SecurityPolicyPage() {
     if (selectedRepo === "default" || scanning) return;
     try {
       setScanning(true);
-      setMessage("Security scan initiated. Analyzing static AST, dependencies, secrets, and workflows...");
-      await api.triggerRepoScan(selectedRepo);
+      const scan = await api.triggerRepoScan(selectedRepo);
       await loadSecurityData(selectedRepo);
-      setMessage("Security scan completed successfully. Intelligence updated.");
+      setMessage(`Scan ${scan.id} is ${scan.status}. Results will update when the background worker processes it.`);
     } catch (err: unknown) {
       setMessage(`Scan failed: ${(err as Error).message}`);
     } finally {
@@ -193,12 +216,13 @@ export default function SecurityPolicyPage() {
       setSaving(true);
       await api.configureMonitoring(selectedRepo, {
         enabled: monitoringEnabled,
+        auto_repair: monitoringEnabled && autoRepair,
         scan_frequency: scanFrequency,
         monitored_branches: monitoredBranches.split(",").map((s) => s.trim()).filter(Boolean),
         active_scanners: activeScanners,
       });
       setShowMonitoringModal(false);
-      setMessage("Continuous vulnerability monitoring configuration saved.");
+      setMessage(monitoringEnabled ? "Monitoring saved. Baseline scans are queued; background services must remain running." : "Monitoring disabled.");
       await loadSecurityData(selectedRepo);
     } catch (err: unknown) {
       setMessage(`Failed to configure monitoring: ${(err as Error).message}`);
@@ -280,6 +304,7 @@ export default function SecurityPolicyPage() {
 
   return (
     <div className="flex h-screen flex-1 flex-col bg-[#171717] text-[#F5F5F5] overflow-hidden select-none">
+      {monitorHealth && !monitorHealth.operational && <div role="status" className="px-6 py-2 text-xs text-amber-300 border-b border-amber-900">{monitorHealth.message}</div>}
       {/* Header */}
       <header className="flex h-12 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
         <div className="flex items-center gap-3">
@@ -310,11 +335,19 @@ export default function SecurityPolicyPage() {
           {activeTab === "findings" && (
             <>
               <button
-                onClick={() => setShowMonitoringModal(true)}
+                onClick={() => {
+                  const config = repoOverview?.monitoring_config;
+                  setMonitoringEnabled(Boolean(repoOverview?.monitoring_enabled));
+                  setAutoRepair(config?.auto_repair ?? false);
+                  setScanFrequency(config?.scan_frequency ?? "push");
+                  setMonitoredBranches(config?.monitored_branches.join(", ") ?? repos.find(r => r.id === selectedRepo)?.default_branch ?? "main");
+                  setActiveScanners(config?.active_scanners ?? ["sast", "sca", "secrets", "workflows"]);
+                  setShowMonitoringModal(true);
+                }}
                 className="flex items-center gap-1.5 rounded-lg border border-[#303030] bg-[#262626] px-2.5 py-1 text-xs text-[#C7C7C7] hover:bg-[#2D2D2D] transition"
               >
                 <Settings className="h-3.5 w-3.5" />
-                Monitoring: {monitoringEnabled ? "Active" : "Disabled"}
+                Monitoring: {repoOverview?.monitoring_enabled ? "Enrolled" : "Disabled"}
               </button>
 
               <button
@@ -569,7 +602,7 @@ export default function SecurityPolicyPage() {
                   <tbody className="divide-y divide-[#2B2B2B]">
                     {scans.slice(0, 5).map((s) => (
                       <tr key={s.id} className="text-[#C7C7C7]">
-                        <td className="py-2 text-[#4CAF74]">{s.commit_sha.slice(0, 7)}</td>
+                        <td className="py-2 text-[#4CAF74]">{s.commit_sha.slice(0, 7) || "Pending"}</td>
                         <td className="py-2">{s.branch}</td>
                         <td className="py-2 uppercase text-[10px]">{s.scan_type}</td>
                         <td className="py-2">
@@ -578,8 +611,9 @@ export default function SecurityPolicyPage() {
                           }`}>
                             {s.status}
                           </span>
+                          {s.error_message && <div className="mt-1 max-w-sm text-xs text-amber-300">{s.error_message}</div>}
                         </td>
-                        <td className="py-2">{s.findings_count} ({s.critical_count} critical)</td>
+                        <td className="py-2">{["completed", "partial"].includes(s.status) ? `${s.findings_count} (${s.critical_count} critical)` : "—"}</td>
                         <td className="py-2">{s.duration_seconds}s</td>
                         <td className="py-2 text-[#737373]">{new Date(s.created_at).toLocaleString()}</td>
                       </tr>
@@ -768,19 +802,13 @@ export default function SecurityPolicyPage() {
             {remediationProposal ? (
               <div className="space-y-3 bg-[#202020] border border-[#383838] p-3.5 rounded-xl">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#4CAF74]">Candidate Patch Proposal</span>
-                  <span className="text-[10px] font-mono text-[#38BDF8]">Sandbox Verification: Passed</span>
+                  <span className="text-xs font-semibold text-[#4CAF74]">Security repair</span>
+                  <span className="text-[10px] font-mono">{remediationProposal.status}</span>
                 </div>
-                <pre className="font-mono text-[11px] bg-[#141414] p-3 rounded text-[#A3E635] border border-[#262626] overflow-x-auto whitespace-pre-wrap">
-                  {remediationProposal.candidate_patch}
-                </pre>
-                <div className="bg-[#262626] p-2.5 rounded border border-[#333333] text-[11px] text-[#A3A3A3] space-y-1">
-                  <div className="font-semibold text-[#F5F5F5]">Human Approval Gate Active</div>
-                  <div>
-                    This candidate patch was prepared inside an isolated sandbox. Pushing commits or opening a draft PR
-                    requires explicit human confirmation via the Approvals center.
-                  </div>
-                </div>
+                {remediationProposal.error && <p>{remediationProposal.error}</p>}
+                {remediationProposal.candidate_patch && <pre className="whitespace-pre-wrap overflow-auto">{remediationProposal.candidate_patch}</pre>}
+                {remediationProposal.approval_id && <p>The verified patch is ready in Approvals for draft PR publication.</p>}
+                <button disabled={remediating} onClick={() => handleRemediate(selectedFinding)}>Refresh repair status</button>
               </div>
             ) : (
               <button
@@ -788,7 +816,7 @@ export default function SecurityPolicyPage() {
                 disabled={remediating}
                 className="w-full py-2 rounded-lg bg-[#4CAF74] text-[#171717] font-semibold text-xs hover:bg-[#439C66] transition disabled:opacity-40"
               >
-                {remediating ? "Formulating candidate patch in sandbox..." : "Generate Autonomous Remediation Patch"}
+                {remediating ? "Requesting repair..." : "Prepare verified repair"}
               </button>
             )}
 
@@ -851,6 +879,12 @@ export default function SecurityPolicyPage() {
                 <span className="font-semibold text-[#F5F5F5]">Enable Event-Driven Continuous Monitoring</span>
               </label>
 
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={autoRepair} disabled={!monitoringEnabled}
+                  onChange={(e) => setAutoRepair(e.target.checked)} />
+                Prepare verified repairs for high and critical findings
+              </label>
+
               <div>
                 <label className="text-[11px] text-[#949494]">Scan Trigger / Frequency</label>
                 <select
@@ -858,7 +892,8 @@ export default function SecurityPolicyPage() {
                   onChange={(e) => setScanFrequency(e.target.value)}
                   className="w-full mt-1 rounded bg-[#262626] border border-[#383838] px-2.5 py-1 text-xs text-[#F5F5F5] outline-none"
                 >
-                  <option value="push">Incremental on Every Git Push & PR</option>
+                  <option value="push">Scan on Git push</option>
+                  <option value="hourly">Hourly scheduled scan</option>
                   <option value="daily">Daily Scheduled Full Scan</option>
                   <option value="weekly">Weekly Full Audit</option>
                 </select>
@@ -870,7 +905,7 @@ export default function SecurityPolicyPage() {
                   type="text"
                   value={monitoredBranches}
                   onChange={(e) => setMonitoredBranches(e.target.value)}
-                  placeholder="main, master, release/*"
+                  placeholder="main, release/1.0"
                   className="w-full mt-1 rounded bg-[#262626] border border-[#383838] px-2.5 py-1 text-xs text-[#F5F5F5] outline-none font-mono"
                 />
               </div>

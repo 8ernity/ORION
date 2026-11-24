@@ -32,7 +32,7 @@ MAX_BACKOFF_SECONDS = 3600
 
 # Only events with a registered consumer may be acknowledged. Unknown event
 # types are retried and eventually dead-lettered instead of silently dropped.
-KNOWN_EVENT_TYPES: frozenset[str] = frozenset({"task.dispatched"})
+KNOWN_EVENT_TYPES: frozenset[str] = frozenset({"task.dispatched", "security_scan.dispatched"})
 
 
 def _utcnow() -> datetime:
