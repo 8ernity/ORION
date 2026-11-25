@@ -37,6 +37,16 @@ Proposed developer sequence:
 
 Do not publish screenshots of private source, tokens, internal telemetry or customer issue contents.
 
+### Continuous monitoring and repair
+
+1. Keep Redis, the ORION API, a Celery worker and one Celery beat scheduler running on an always-on host. On Windows, `start.bat` starts the worker and beat when the configured Redis broker answers PING. Closing those consoles or sleeping the host interrupts processing.
+2. In **Settings → Monitoring**, select the repository and enable continuous monitoring. Choose the branches and save. New enrollments default to hourly scans of the repository's default branch. Push-only mode requires GitHub webhook delivery.
+3. For repairs, grant automation and repair consent in **Repositories** and configure a workspace model through ORION. On the worker, enable `ENABLE_SANDBOX_EXECUTION`, select `SANDBOX_ADAPTER=docker` and set `SANDBOX_IMAGE_DIGEST` to a pinned image containing Git and the project's test dependencies. The Docker engine must be able to mount the worker's sandbox directory. The stock Compose worker image lacks the Docker CLI. A native worker on a Docker-equipped host can use the existing adapter.
+4. In **Security → Monitoring**, select **Prepare verified repairs for high and critical findings**. The worker reports its Docker engine and image checks during schedule reconciliation. The report describes the worker that handled the last reconciliation. Each repair records its own regression check.
+5. For draft publication, enable repository draft PR consent and worker GitHub writes. Review and approve the specific verified change. If preparation failed before publication, correct the reported cause and select **Retry repair** on the finding. ORION keeps the failed attempt and verifies the same commit again.
+
+Scan History should show a baseline followed by a scheduled scan with its branch, commit, coverage and terminal status. A heartbeat verifies process liveness.
+
 ## 3. Deployment checks
 
 - Secrets in managed secret store; encryption at rest; TLS; separate DB roles for migrations and runtime.

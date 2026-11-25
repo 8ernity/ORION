@@ -16,7 +16,6 @@ import {
 
 export function AgentSettings({ highlightId }: { highlightId?: string | null }) {
   const { user } = useAuth();
-  const [wsId, setWsId] = useState<string>("");
   const [wsVersion, setWsVersion] = useState(1);
   const [agent, setAgent] = useState<WorkspaceAgentPreferences | null>(null);
   const [repos, setRepos] = useState<RepositoryAutomation[]>([]);
@@ -25,7 +24,7 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
   const [confirmStop, setConfirmStop] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const selectedWs = user?.workspaces?.find((w) => w.workspace_id === wsId) || user?.workspaces?.[0];
+  const selectedWs = user?.workspaces?.[0];
   const effectiveWsId = selectedWs?.workspace_id || "";
   const canEdit = Boolean(selectedWs && ["admin", "owner"].includes(selectedWs.role.toLowerCase()));
 
@@ -62,7 +61,7 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
   }, [loadData]);
 
   const saveAgentPatch = async (patch: Partial<WorkspaceAgentPreferences>) => {
-    const activeWs = wsId || user?.workspaces?.[0]?.workspace_id;
+    const activeWs = effectiveWsId;
     if (!activeWs || !agent) return;
     setMsg(null);
     try {

@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
+import { UserAvatar } from "../common/UserAvatar";
 import {
   SETTINGS_CATEGORIES,
   SETTINGS_SEARCH_INDEX,
@@ -234,16 +235,7 @@ export function SettingsSidebar({
                   color: "var(--orion-accent-foreground)",
                 }}
               >
-                {user?.avatar_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={user.avatar_url}
-                    alt={user.display_name}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  (user?.display_name || "OR").slice(0, 2).toUpperCase()
-                )}
+                <UserAvatar src={user?.avatar_url} displayName={user?.display_name} isSignedIn={Boolean(user)} />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px] font-medium" style={{ color: "var(--orion-text)" }}>

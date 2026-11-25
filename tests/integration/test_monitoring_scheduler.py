@@ -17,6 +17,40 @@ from orion_api.services.monitoring import enqueue_scan, reconcile_schedules
 from sqlalchemy import select
 
 
+def test_repair_runner_reports_daemon_and_image_failures(monkeypatch):
+    from orion_worker import sandbox
+
+    settings = SimpleNamespace(enable_sandbox_execution=False, sandbox_adapter="docker",
+                               sandbox_image_digest="orion/runner@sha256:" + "a" * 64)
+    monkeypatch.setattr(sandbox, "get_settings", lambda: settings)
+    assert "disabled" in sandbox.repair_runner_diagnostic()
+    settings.enable_sandbox_execution = True
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: "docker")
+    exit_codes = iter([1, 0, 1, 0, 0])
+    monkeypatch.setattr(sandbox.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=next(exit_codes)))
+    assert "cannot reach" in sandbox.repair_runner_diagnostic()
+    assert "unavailable locally" in sandbox.repair_runner_diagnostic()
+    assert "found the pinned" in sandbox.repair_runner_diagnostic()
+
+
+def test_monitor_health_reads_worker_report_and_legacy_timestamp(monkeypatch):
+    from contextlib import nullcontext
+
+    from orion_api.services.monitoring import monitoring_health
+    from redis import Redis
+
+    keys = {"orion:monitor:worker": b"1", "orion:monitor:scheduler": b"1750000000.0"}
+    monkeypatch.setattr(Redis, "from_url", lambda *a, **k: nullcontext(SimpleNamespace(get=keys.get, ping=lambda: True)))
+    assert monitoring_health()["operational"]
+    assert monitoring_health()["repair_runner_message"] is None
+    keys["orion:monitor:scheduler"] = b'{"runner":"Docker unavailable","writes":false}'
+    report = monitoring_health()
+    assert report["operational"] and report["repair_runner_message"] == "Docker unavailable"
+    assert report["github_writes_enabled"] is False
+    del keys["orion:monitor:worker"]
+    assert monitoring_health()["repair_runner_message"] is None
+
+
 async def make_repo(db):
     user = (await db.execute(select(User))).scalars().first()
     workspace = Workspace(id=str(uuid4()), name="Monitoring regressions")
@@ -133,6 +167,26 @@ async def test_push_only_and_disabled_repos_not_scheduled(auth_client, test_sess
     repo.enabled = False
     await test_session.commit()
     assert await reconcile_schedules(test_session) == 0
+
+
+@pytest.mark.asyncio
+async def test_new_enrollment_schedules_default_branch_and_preserves_explicit_push(auth_client, test_session):
+    repo = await make_repo(test_session)
+    repo.enable_monitoring = False
+    repo.default_branch = "trunk"
+    repo.monitoring_config_json = {}
+    await test_session.commit()
+    url = f"/api/v1/repos/{repo.id}/security/enroll"
+    result = await auth_client.post(url, json={"enabled": True})
+    assert result.status_code == 200, result.text
+    assert result.json()["config"]["scan_frequency"] == "hourly"
+    assert result.json()["config"]["monitored_branches"] == ["trunk"]
+    assert result.json()["baseline_jobs"]
+    result = await auth_client.post(url, json={"enabled": True, "scan_frequency": "push"})
+    assert result.status_code == 200
+    result = await auth_client.post(url, json={"enabled": True})
+    assert result.json()["config"]["scan_frequency"] == "push"
+    assert result.json()["baseline_jobs"] == []
 
 
 @pytest.mark.asyncio

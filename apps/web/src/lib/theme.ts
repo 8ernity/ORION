@@ -323,6 +323,7 @@ export function applyThemeToDocument(appearance: AppearancePreferences): void {
   const root = document.documentElement;
   root.classList.toggle("dark", effectiveMode === "dark");
   root.classList.toggle("light", effectiveMode === "light");
+  root.dataset.colorScheme = effectiveMode;
   root.style.colorScheme = effectiveMode;
 
   const vars: Record<string, string> = {

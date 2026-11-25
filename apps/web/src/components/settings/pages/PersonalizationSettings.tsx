@@ -13,9 +13,9 @@ export function PersonalizationSettings({ highlightId }: { highlightId?: string 
   const { user } = useAuth();
   const { preferences, commitUserPreferences } = useSettingsTheme();
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [customInst, setCustomInst] = useState("");
-  const [frameworkConv, setFrameworkConv] = useState("");
-  const [languagesText, setLanguagesText] = useState("");
+  const [customInstDraft, setCustomInstDraft] = useState<string | null>(null);
+  const [frameworkConvDraft, setFrameworkConvDraft] = useState<string | null>(null);
+  const [languagesDraft, setLanguagesDraft] = useState<string | null>(null);
   const [sharedInst, setSharedInst] = useState("");
   const [wsVersion, setWsVersion] = useState(1);
   const [saving, setSaving] = useState(false);
@@ -36,11 +36,9 @@ export function PersonalizationSettings({ highlightId }: { highlightId?: string 
     model_fallback_order: ["openrouter", "cloudflare", "gemini", "groq"],
   };
 
-  useEffect(() => {
-    setCustomInst(pers.custom_instructions || "");
-    setFrameworkConv(pers.framework_conventions || "");
-    setLanguagesText((pers.coding_languages || []).join(", "));
-  }, [pers.custom_instructions, pers.framework_conventions, pers.coding_languages]);
+  const customInst = customInstDraft ?? (pers.custom_instructions || "");
+  const frameworkConv = frameworkConvDraft ?? (pers.framework_conventions || "");
+  const languagesText = languagesDraft ?? (pers.coding_languages || []).join(", ");
 
   useEffect(() => {
     void api.listProviders().then(setProviders).catch(() => setProviders([]));
@@ -60,6 +58,9 @@ export function PersonalizationSettings({ highlightId }: { highlightId?: string 
     setSaving(true);
     try {
       await commitUserPreferences({ personalization: { ...pers, ...patch } });
+      if ("custom_instructions" in patch) setCustomInstDraft(null);
+      if ("framework_conventions" in patch) setFrameworkConvDraft(null);
+      if ("coding_languages" in patch) setLanguagesDraft(null);
       setMsg({ ok: true, text: "Personalization preferences saved." });
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to save personalization." });
@@ -125,7 +126,7 @@ export function PersonalizationSettings({ highlightId }: { highlightId?: string 
             <textarea
               rows={4}
               value={customInst}
-              onChange={(e) => setCustomInst(e.target.value)}
+              onChange={(e) => setCustomInstDraft(e.target.value)}
               placeholder="e.g., Prefer concise explanations, explicit TypeScript types, and small helper functions..."
               className="w-full rounded-lg p-3 text-[13px] focus:outline-none"
               style={{
@@ -154,7 +155,7 @@ export function PersonalizationSettings({ highlightId }: { highlightId?: string 
             <input
               type="text"
               value={languagesText}
-              onChange={(e) => setLanguagesText(e.target.value)}
+              onChange={(e) => setLanguagesDraft(e.target.value)}
               className="w-56 rounded-lg px-3 py-1.5 text-[13px] focus:outline-none"
               style={{
                 backgroundColor: "var(--orion-input)",
@@ -185,7 +186,7 @@ export function PersonalizationSettings({ highlightId }: { highlightId?: string 
             <input
               type="text"
               value={frameworkConv}
-              onChange={(e) => setFrameworkConv(e.target.value)}
+              onChange={(e) => setFrameworkConvDraft(e.target.value)}
               placeholder="FastAPI async + Pytest fixtures"
               className="w-56 rounded-lg px-3 py-1.5 text-[13px] focus:outline-none"
               style={{

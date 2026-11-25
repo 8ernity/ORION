@@ -187,16 +187,22 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // Helper to generate PKCE-style pairing nonce + SHA-256 challenge
+  const createPairingChallenge = async (): Promise<{ nonce: string; challenge: string }> => {
+    const nonceBytes = new Uint8Array(32);
+    crypto.getRandomValues(nonceBytes);
+    const nonce = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
+    const challenge = await computeSha256Hex(nonce);
+    return { nonce, challenge };
+  };
+
   // 5. Desktop Secure Browser Session Pairing (PKCE / Proof-of-Possession)
   const handleDesktopBrowserPairing = async () => {
     setError(null);
     setSuccess(null);
     setSubmitting(true);
     try {
-      const nonceBytes = new Uint8Array(32);
-      crypto.getRandomValues(nonceBytes);
-      const nonce = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
-      const challenge = await computeSha256Hex(nonce);
+      const { nonce, challenge } = await createPairingChallenge();
 
       const init = await api.initiateDesktopPairing(challenge);
       const apiBase = api.baseUrl.replace(/\/+$/, "");
@@ -233,9 +239,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       }
 
       if (isDesktop) {
-        // In Desktop Tauri shell:
-        // Do NOT navigate WebView2 internally (which causes Google disallowed_useragent and ERR_CONNECTION_REFUSED on localhost:1420).
-        // Instead, route callback to the live local API server callback endpoint (/auth/callback).
+        // Pair this OAuth browser login back to the Desktop window via PKCE proof-of-possession.
+        const { nonce, challenge } = await createPairingChallenge();
+        const init = await api.initiateDesktopPairing(challenge);
         const apiBase = api.baseUrl.replace(/\/+$/, "");
         const redirectTo = `${apiBase}/auth/callback`;
         const { data, error: oauthError } = await sb.auth.signInWithOAuth({
@@ -250,6 +256,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         if (oauthError) throw oauthError;
 
         if (data?.url) {
+          setPairingState({ pairingId: init.pairing_id, clientNonce: nonce });
           try {
             // @ts-expect-error Tauri shell dynamic import
             const { open } = await import("@tauri-apps/plugin-shell");
@@ -258,7 +265,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             window.open(data.url, "_blank");
           }
           setSuccess(
-            `Opened ${provider === "google" ? "Google" : "GitHub"} in your browser. Complete sign-in in your browser window to enter ORION.`
+            `Opened ${provider === "google" ? "Google" : "GitHub"} in your browser. Complete sign-in there—ORION Desktop will unlock automatically.`
           );
         }
         return;

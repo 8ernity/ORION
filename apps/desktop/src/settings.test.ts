@@ -15,8 +15,11 @@ import {
 
 describe("ORION Settings Engine & Routing", () => {
   it("routes /settings cleanly in desktop shell", () => {
-    expect(parseDesktopRoute("/settings?section=appearance")).toEqual({ name: "settings" });
-    expect(parseDesktopRoute("/")).toEqual({ name: "dashboard" });
+    expect(parseDesktopRoute("/settings?section=appearance")).toMatchObject({
+      name: "settings",
+      queryParams: { section: "appearance" },
+    });
+    expect(parseDesktopRoute("/")).toMatchObject({ name: "dashboard" });
   });
 
   it("exposes all 16 unique settings categories and searchable entries", () => {
@@ -40,7 +43,7 @@ describe("ORION Settings Engine & Routing", () => {
   it("exports and imports validated theme JSON with strict schema checks", () => {
     const exported = exportThemeJson(DEFAULT_APPEARANCE);
     const parsed = parseAndValidateThemeJson(exported);
-    expect(parsed.theme_preset).toBe(DEFAULT_APPEARANCE.theme_preset);
+    expect(parsed.preset).toBe(DEFAULT_APPEARANCE.preset);
 
     expect(() =>
       parseAndValidateThemeJson(

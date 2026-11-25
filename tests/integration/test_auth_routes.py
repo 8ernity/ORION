@@ -282,3 +282,66 @@ async def test_cryptographic_desktop_pairing_flow(client: AsyncClient) -> None:
     )
     assert replay_res.status_code == 400
     assert "PAIRING_ALREADY_USED" in replay_res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_desktop_oauth_complete_pending_pairing(
+    client: AsyncClient,
+) -> None:
+    """Loopback /auth/desktop/pairing/complete-pending unlocks desktop polling and issues Bearer session_token."""
+    import hashlib
+
+    nonce = "desktop_google_oauth_nonce_1234567890"
+    challenge = hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+    init_res = await client.post("/auth/desktop/pairing/initiate", json={"client_challenge": challenge})
+    assert init_res.status_code == 200
+    pairing_id = init_res.json()["pairing_id"]
+
+    # Unauthenticated callback call is rejected
+    unauth = await client.post("/auth/desktop/pairing/complete-pending", json={})
+    assert unauth.status_code == 401
+
+    # Browser authenticates cleanly and completes pending pairing
+    login_res = await client.post(
+        "/auth/login/dev",
+        json={"github_user_id": 654321, "display_name": "Browser Signin User", "role": "admin"},
+    )
+    assert login_res.status_code == 200
+    csrf_hdr = {"X-CSRF-Token": login_res.json()["csrf_token"]}
+    complete_res = await client.post(
+        "/auth/desktop/pairing/complete-pending",
+        json={},
+        cookies=login_res.cookies,
+        headers=csrf_hdr,
+    )
+    assert complete_res.status_code == 200
+    comp_data = complete_res.json()
+    assert comp_data["status"] == "authorized"
+    assert comp_data["pairing_id"] == pairing_id
+
+    # Desktop poll exchanges with nonce and receives usable session_token
+    ex_res = await client.post(
+        "/auth/desktop/pairing/exchange",
+        json={"pairing_id": pairing_id, "client_nonce": nonce},
+    )
+    assert ex_res.status_code == 200
+    ex_data = ex_res.json()
+    assert ex_data.get("session_token")
+
+    me_res = await client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {ex_data['session_token']}"},
+    )
+    assert me_res.status_code == 200
+
+    # Desktop logout via Bearer revokes the server session
+    logout_res = await client.post(
+        "/auth/logout",
+        headers={"Authorization": f"Bearer {ex_data['session_token']}"},
+    )
+    assert logout_res.status_code == 200
+    revoked_me = await client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {ex_data['session_token']}"},
+    )
+    assert revoked_me.status_code == 401

@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' tauri: http://127.0.0.1:* http://localhost:* https://* ws://127.0.0.1:* ws://localhost:* wss://*;"
+      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' tauri: http://127.0.0.1:* http://localhost:* https://* ws://127.0.0.1:* ws://localhost:* wss://*; img-src 'self' data: blob: tauri: https://* http://127.0.0.1:* http://localhost:*;"
     }
   },
   "plugins": {

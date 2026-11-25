@@ -541,6 +541,100 @@
         }
       }
     },
+    "/api/v1/auth/desktop/pairing/complete-pending": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Complete Pending Desktop Pairing",
+        "description": "Completes a pending loopback desktop pairing after browser SSO callback.",
+        "operationId": "complete_pending_desktop_pairing_api_v1_auth_desktop_pairing_complete_pending_post",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "orion_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Orion Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CompletePendingPairingRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "title": "Response Complete Pending Desktop Pairing Api V1 Auth Desktop Pairing Complete Pending Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/desktop/pairing/exchange": {
       "post": {
         "tags": [
@@ -634,6 +728,22 @@
         "description": "Revokes the server-side session and clears cookies.",
         "operationId": "logout_api_v1_auth_logout_post",
         "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
           {
             "name": "orion_session",
             "in": "cookie",
@@ -3800,9 +3910,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Monitoring Status Api V1 Security Monitoring Status Get"
+                  "$ref": "#/components/schemas/MonitoringHealth"
                 }
               }
             }
@@ -4495,6 +4603,24 @@
             "schema": {
               "type": "string",
               "title": "Finding Id"
+            }
+          },
+          {
+            "name": "retry_run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 36
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Retry Run Id"
             }
           },
           {
@@ -9032,6 +9158,23 @@
         "title": "CheckStatus",
         "description": "Independent check execution status."
       },
+      "CompletePendingPairingRequest": {
+        "properties": {
+          "pairing_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairing Id"
+          }
+        },
+        "type": "object",
+        "title": "CompletePendingPairingRequest"
+      },
       "ConfigureProviderRequest": {
         "properties": {
           "provider": {
@@ -10428,6 +10571,17 @@
             "type": "string",
             "title": "Csrf Token"
           },
+          "session_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Token"
+          },
           "user": {
             "$ref": "#/components/schemas/CurrentUserResponse"
           }
@@ -10528,7 +10682,7 @@
               "weekly"
             ],
             "title": "Scan Frequency",
-            "default": "push"
+            "default": "hourly"
           },
           "monitored_branches": {
             "items": {
@@ -10565,6 +10719,61 @@
           "enabled"
         ],
         "title": "MonitoringEnrollmentRequest"
+      },
+      "MonitoringHealth": {
+        "properties": {
+          "operational": {
+            "type": "boolean",
+            "title": "Operational"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "broker_ready": {
+            "type": "boolean",
+            "title": "Broker Ready"
+          },
+          "worker_ready": {
+            "type": "boolean",
+            "title": "Worker Ready"
+          },
+          "scheduler_ready": {
+            "type": "boolean",
+            "title": "Scheduler Ready"
+          },
+          "repair_runner_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Runner Message"
+          },
+          "github_writes_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Writes Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "operational",
+          "message",
+          "broker_ready",
+          "worker_ready",
+          "scheduler_ready"
+        ],
+        "title": "MonitoringHealth"
       },
       "NotificationItem": {
         "properties": {

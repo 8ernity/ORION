@@ -1,20 +1,28 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ExternalLink, Loader2, Play, Save } from "lucide-react";
 import { api } from "../../../lib/api-client";
+import type { MonitoringHealth } from "../../../types/api-generated";
 import { RepositorySummary, ScanResponse } from "../../../types/contracts";
 import { SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch } from "../SettingsPrimitives";
 
 export function MonitoringSettings({ highlightId }: { highlightId?: string | null }) {
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
-  const [selectedRepoId, setSelectedRepoId] = useState<string>("");
-  const [monitorStatus, setMonitorStatus] = useState<{ operational: boolean; message: string } | null>(null);
-  const [scans, setScans] = useState<ScanResponse[]>([]);
+  const requestedRepoId = useSearchParams().get("repo");
+  const selectedRepo = requestedRepoId
+    ? repos.find(repo => repo.id === requestedRepoId)
+    : repos.length === 1 ? repos[0] : undefined;
+  const selectedRepoId = selectedRepo?.id ?? "";
+  const [monitorStatus, setMonitorStatus] = useState<MonitoringHealth | null>(null);
+  const [loadedRepoId, setLoadedRepoId] = useState("");
+  const activeLoad = useRef<symbol | null>(null);
+  const [scans, setScans] = useState<ScanResponse[] | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [autoRepair, setAutoRepair] = useState(false);
-  const [frequency, setFrequency] = useState("push");
+  const [frequency, setFrequency] = useState("hourly");
   const [branchesText, setBranchesText] = useState("main");
   const [scanners, setScanners] = useState<string[]>(["sast", "sca", "secrets", "workflows"]);
   const [loading, setLoading] = useState(true);
@@ -22,28 +30,27 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
   const [scanning, setScanning] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const loadRepoState = useCallback(async (repoId: string) => {
-    if (!repoId) return;
+  const loadRepoState = useCallback(async (repo: RepositorySummary) => {
+    const request = Symbol();
+    activeLoad.current = request;
+    setLoadedRepoId("");
+    setScans(null);
     try {
       const [overview, scanList] = await Promise.all([
-        api.getRepoSecurityOverview(repoId).catch(() => null),
-        api.listRepoScans(repoId).catch(() => []),
+        api.getRepoSecurityOverview(repo.id),
+        api.listRepoScans(repo.id).catch(() => null),
       ]);
-      if (overview) {
-        setEnabled(Boolean(overview.monitoring_enabled));
-        const cfg = overview.monitoring_config as
-          | { scan_frequency?: string; monitored_branches?: string[]; active_scanners?: string[]; auto_repair?: boolean }
-          | undefined;
-        if (cfg) {
-          if (cfg.scan_frequency) setFrequency(cfg.scan_frequency);
-          if (cfg.monitored_branches?.length) setBranchesText(cfg.monitored_branches.join(", "));
-          if (cfg.active_scanners?.length) setScanners(cfg.active_scanners);
-          setAutoRepair(Boolean(cfg.auto_repair));
-        }
-      }
+      if (request !== activeLoad.current) return;
+      const cfg = overview.monitoring_config;
+      setEnabled(Boolean(overview.monitoring_enabled));
+      setFrequency(cfg?.scan_frequency ?? "hourly");
+      setBranchesText(cfg?.monitored_branches?.join(", ") || repo.default_branch || "main");
+      setScanners(cfg?.active_scanners ?? ["sast", "sca", "secrets", "workflows"]);
+      setAutoRepair(Boolean(cfg?.auto_repair));
       setScans(scanList);
-    } catch {
-      // Keep clean state
+      setLoadedRepoId(repo.id);
+    } catch (err) {
+      if (request === activeLoad.current) setMsg({ ok: false, text: err instanceof Error ? err.message : "Unable to load monitoring settings." });
     }
   }, []);
 
@@ -57,10 +64,6 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
         if (!mounted) return;
         setRepos(repoList);
         setMonitorStatus(status);
-        if (repoList.length) {
-          setSelectedRepoId(repoList[0].id);
-          void loadRepoState(repoList[0].id);
-        }
       })
       .finally(() => {
         if (mounted) setLoading(false);
@@ -68,10 +71,23 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
     return () => {
       mounted = false;
     };
-  }, [loadRepoState]);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    if (selectedRepo) {
+      void Promise.resolve().then(() => {
+        if (mounted) void loadRepoState(selectedRepo);
+      });
+    }
+    return () => {
+      mounted = false;
+      activeLoad.current = null;
+    };
+  }, [selectedRepo, loadRepoState]);
 
   const handleSave = async () => {
-    if (!selectedRepoId) return;
+    if (!selectedRepo || loadedRepoId !== selectedRepoId) return;
     setSaving(true);
     setMsg(null);
     try {
@@ -81,13 +97,13 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
         .filter(Boolean);
       await api.configureMonitoring(selectedRepoId, {
         enabled,
-        auto_repair: autoRepair,
+        auto_repair: enabled && autoRepair,
         scan_frequency: frequency,
-        monitored_branches: branches.length ? branches : ["main"],
+        monitored_branches: branches.length ? branches : [selectedRepo.default_branch || "main"],
         active_scanners: scanners.length ? scanners : ["sast"],
       });
       setMsg({ ok: true, text: "Continuous monitoring rules persisted to repository state." });
-      await loadRepoState(selectedRepoId);
+      await loadRepoState(selectedRepo);
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to save monitoring config." });
     } finally {
@@ -96,13 +112,13 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
   };
 
   const handleScanNow = async () => {
-    if (!selectedRepoId) return;
+    if (!selectedRepo || loadedRepoId !== selectedRepoId) return;
     setScanning(true);
     setMsg(null);
     try {
       const scan = await api.triggerRepoScan(selectedRepoId);
       setMsg({ ok: true, text: `Security scan queued/completed (status: ${scan.status}).` });
-      await loadRepoState(selectedRepoId);
+      await loadRepoState(selectedRepo);
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to trigger scan." });
     } finally {
@@ -163,6 +179,9 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
         </SettingsRow>
       </SettingsSection>
 
+      {monitorStatus?.repair_runner_message && <p className="mb-3 text-sm">
+        {monitorStatus.repair_runner_message} {monitorStatus.github_writes_enabled === false && "Draft PR publication is disabled on this worker."}
+      </p>}
       <SettingsSection title="Repository Monitoring Rules" description="Shares exact backend state with the Security Dashboard.">
         <SettingsRow
           id="monitoring-config"
@@ -172,19 +191,32 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
         >
           <SettingsSelect
             ariaLabel="Repository for monitoring"
+            disabled={saving || scanning}
             value={selectedRepoId}
             onChange={(id) => {
-              setSelectedRepoId(id);
-              void loadRepoState(id);
+              if (!repos.some(repo => repo.id === id)) return;
+              const url = new URL(window.location.href);
+              url.searchParams.set("repo", id);
+              window.history.replaceState(null, "", url);
+              setMsg(null);
             }}
             options={
               repos.length
-                ? repos.map((r) => ({ value: r.id, label: r.full_name }))
+                ? [
+                    ...(!selectedRepo ? [{ value: "", label: requestedRepoId ? "Repository unavailable. Select another repository" : "Select a repository" }] : []),
+                    ...repos.map((r) => ({ value: r.id, label: r.full_name })),
+                  ]
                 : [{ value: "", label: "No repositories connected" }]
             }
           />
         </SettingsRow>
 
+        {selectedRepo && loadedRepoId !== selectedRepoId && (
+          msg?.ok === false
+            ? <button type="button" onClick={() => { setMsg(null); void loadRepoState(selectedRepo); }}>Reload settings</button>
+            : <p role="status">Loading repository settings…</p>
+        )}
+        {selectedRepo && loadedRepoId === selectedRepoId && <>
         <SettingsRow label="Enable Continuous Monitoring" description="Run scans automatically on configured triggers.">
           <SettingsSwitch label="Enable continuous monitoring" checked={enabled} onChange={setEnabled} disabled={!selectedRepoId} />
         </SettingsRow>
@@ -240,7 +272,7 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
         </SettingsRow>
 
         <SettingsRow label="Auto-Investigate & Propose Fixes" description="Queue repair proposals when critical/high findings appear (Draft PR approval still required).">
-          <SettingsSwitch label="Auto repair" checked={autoRepair} onChange={setAutoRepair} disabled={!selectedRepoId} />
+          <SettingsSwitch label="Auto repair" checked={autoRepair} onChange={setAutoRepair} disabled={!enabled} />
         </SettingsRow>
 
         <SettingsRow label="Save or Run Scan" description="Persist rules or trigger an immediate scan at HEAD.">
@@ -267,10 +299,13 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
             </button>
           </div>
         </SettingsRow>
+        </>}
       </SettingsSection>
 
       <SettingsSection title="Recent Scans" description="Latest scan runs persisted for this repository.">
-        {scans.length === 0 ? (
+        {!selectedRepo || loadedRepoId !== selectedRepoId ? null : scans === null ? (
+          <p>Scan history is unavailable.</p>
+        ) : scans.length === 0 ? (
           <div className="py-3 text-[13px]" style={{ color: "var(--orion-text-secondary)" }}>
             No scans recorded yet for this repository.
           </div>

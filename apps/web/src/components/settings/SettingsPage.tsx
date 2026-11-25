@@ -81,7 +81,7 @@ export function SettingsPage() {
         contentScrollRef.current.scrollTop = 0;
       }
     },
-    [router]
+    [router, setMobileDismissed]
   );
 
   const handleBackToWorkspace = useCallback(() => {

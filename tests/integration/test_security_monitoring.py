@@ -392,6 +392,23 @@ async def test_autonomous_remediation_human_approval_gate(
     event = await test_session.scalar(select(OutboxEvent).where(OutboxEvent.aggregate_id == task.id))
     assert event.payload_json["run_id"] == run.id
     assert not await test_session.scalar(select(Approval).where(Approval.run_id == run.id))
+    retry_url = f"{url}?retry_run_id={run.id}"
+    assert (await auth_client.post(retry_url)).status_code == 409
+    run.status = task.status = "FAILED"
+    run.delivery_checkpoint_encrypted = "existing delivery checkpoint"
+    await test_session.commit()
+    assert (await auth_client.post(retry_url)).status_code == 409
+    run.delivery_checkpoint_encrypted = None
+    await test_session.commit()
+    assert (await auth_client.post(url)).json()["run_id"] == run.id
+    response = await auth_client.post(retry_url)
+    assert response.status_code == 200, response.text
+    next_run = await test_session.get(Run, response.json()["run_id"])
+    assert next_run.id != run.id and next_run.attempt == 2
+    assert next_run.task_id == task.id and next_run.base_commit_sha == finding.commit_sha
+    assert (await auth_client.post(retry_url)).status_code == 409
+    assert (await auth_client.post(url)).json()["run_id"] == next_run.id
+    assert len((await test_session.scalars(select(OutboxEvent).where(OutboxEvent.aggregate_id == task.id))).all()) == 2
     repo.enable_repair = False
     await test_session.commit()
     assert (await auth_client.post(url)).status_code == 409

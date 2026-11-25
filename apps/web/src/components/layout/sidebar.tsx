@@ -28,12 +28,12 @@ import {
   Workflow,
   LogIn,
   LogOut,
-  User as UserIcon,
   MessageSquare,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
 import { useAuth } from "../auth/AuthProvider";
+import { UserAvatar } from "../common/UserAvatar";
 
 export function Sidebar() {
   const pathname = usePathname();
@@ -398,14 +398,12 @@ export function Sidebar() {
                 className="flex h-7 w-7 items-center justify-center rounded-full bg-[#262626] border border-[#383838] text-[11px] font-medium text-[#F5F5F5] hover:ring-1 hover:ring-[#4CAF74] transition overflow-hidden"
                 title={user ? `${user.display_name} (${user.email || "Online"})` : "Sign In"}
               >
-                {user?.avatar_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={user.avatar_url} alt={user.display_name} className="h-full w-full object-cover" />
-                ) : user ? (
-                  user.display_name.slice(0, 2).toUpperCase()
-                ) : (
-                  <UserIcon className="h-3.5 w-3.5 text-[#949494]" />
-                )}
+                <UserAvatar
+                  src={user?.avatar_url}
+                  displayName={user?.display_name}
+                  isSignedIn={Boolean(user)}
+                  fallbackIconWhenSignedOut
+                />
               </button>
               <span className={`absolute bottom-0 right-0 h-2 w-2 rounded-full ring-1 ring-[#1D1D1D] ${user ? "bg-[#4CAF74]" : "bg-[#888888]"}`} />
             </div>

@@ -27,9 +27,9 @@ if "%API_STATUS%"=="active" (
 )
 
 :: 2. Launch the desktop executable
-set "EXE_PATH=orion-desktop.exe"
+set "EXE_PATH=apps\desktop\src-tauri\target\release\orion-desktop.exe"
 if not exist "%EXE_PATH%" (
-    set "EXE_PATH=apps\desktop\src-tauri\target\release\orion-desktop.exe"
+    set "EXE_PATH=orion-desktop.exe"
 )
 if not exist "%EXE_PATH%" (
     set "EXE_PATH=apps\desktop\src-tauri\target\debug\orion-desktop.exe"
@@ -49,7 +49,7 @@ if exist "%EXE_PATH%" (
     exit /b 0
 ) else (
     echo [ERROR] Could not find orion-desktop.exe.
-    echo Please build it first with: npm run desktop:build
+    echo Please build it first with: npm run desktop:build ^&^& cargo build --release --manifest-path apps\desktop\src-tauri\Cargo.toml --features custom-protocol
     pause
     exit /b 1
 )

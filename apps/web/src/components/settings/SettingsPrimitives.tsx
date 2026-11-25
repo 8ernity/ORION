@@ -281,7 +281,7 @@ export function SettingsConfirmDialog({
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={handleCancel}
             className="rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer"
             style={{
               backgroundColor: "var(--orion-surface-hover)",
@@ -293,7 +293,7 @@ export function SettingsConfirmDialog({
           <button
             type="button"
             disabled={!canConfirm}
-            onClick={onConfirm}
+            onClick={handleConfirm}
             className="rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
             style={{
               backgroundColor: destructive ? "#D96B6B" : "var(--orion-accent)",

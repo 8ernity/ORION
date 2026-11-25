@@ -243,8 +243,13 @@ export class OrionApiClient {
 
     if (!headers["Authorization"]) {
       const sbToken = getSupabaseAccessToken();
-      if (sbToken) {
-        headers["Authorization"] = `Bearer ${sbToken}`;
+      const desktopToken =
+        typeof localStorage !== "undefined"
+          ? localStorage.getItem("orion_desktop_session_token")
+          : null;
+      const bearer = sbToken || desktopToken;
+      if (bearer) {
+        headers["Authorization"] = `Bearer ${bearer}`;
       }
     }
 
@@ -519,10 +524,17 @@ export class OrionApiClient {
   }
 
   async logout(): Promise<void> {
-    const res = await this.fetchAuth(this.resolveUrl(AUTH_LOGOUT_PATH), {
-      method: "POST",
-    });
-    if (!res.ok) throw new Error(`Logout failed: ${res.statusText}`);
+    try {
+      const res = await this.fetchAuth(this.resolveUrl(AUTH_LOGOUT_PATH), {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error(`Logout failed: ${res.statusText}`);
+    } finally {
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem("orion_desktop_session_token");
+        localStorage.removeItem("orion_csrf_token");
+      }
+    }
   }
 
   async getSupabaseConfig(): Promise<import("../types/contracts").SupabaseConfig> {
@@ -552,8 +564,13 @@ export class OrionApiClient {
     });
     if (!res.ok) throw new Error(`Failed to sync Supabase session: ${res.statusText}`);
     const data = await res.json();
-    if (data.csrf_token && typeof localStorage !== "undefined") {
-      localStorage.setItem("orion_csrf_token", data.csrf_token);
+    if (typeof localStorage !== "undefined") {
+      if (data.csrf_token) {
+        localStorage.setItem("orion_csrf_token", data.csrf_token);
+      }
+      if (data.session_token) {
+        localStorage.setItem("orion_desktop_session_token", data.session_token);
+      }
     }
     return data.user;
   }
@@ -584,8 +601,13 @@ export class OrionApiClient {
       throw new Error(errBody?.detail || `Failed to exchange desktop pairing: ${res.statusText}`);
     }
     const data = await res.json();
-    if (data.csrf_token && typeof localStorage !== "undefined") {
-      localStorage.setItem("orion_csrf_token", data.csrf_token);
+    if (typeof localStorage !== "undefined") {
+      if (data.csrf_token) {
+        localStorage.setItem("orion_csrf_token", data.csrf_token);
+      }
+      if (data.session_token) {
+        localStorage.setItem("orion_desktop_session_token", data.session_token);
+      }
     }
     return data.user;
   }
@@ -740,7 +762,7 @@ export class OrionApiClient {
     return res.json();
   }
 
-  async getMonitoringStatus(): Promise<{ operational: boolean; message: string }> {
+  async getMonitoringStatus(): Promise<import("../types/api-generated").MonitoringHealth> {
     const res = await this.fetchAuth(this.resolveUrl("/api/v1/security/monitoring/status"));
     if (!res.ok) throw new Error("Unable to check background monitoring services");
     return res.json();
@@ -770,9 +792,10 @@ export class OrionApiClient {
     return res.json();
   }
 
-  async remediateFinding(repoId: string, findingId: string): Promise<RemediationProposalResponse> {
+  async remediateFinding(repoId: string, findingId: string, retryRunId?: string): Promise<RemediationProposalResponse> {
+    const query = retryRunId ? `?retry_run_id=${encodeURIComponent(retryRunId)}` : "";
     const res = await this.fetchAuth(
-      this.resolveUrl(`/api/v1/repos/${repoId}/security/findings/${findingId}/remediate`),
+      this.resolveUrl(`/api/v1/repos/${repoId}/security/findings/${findingId}/remediate${query}`),
       {
         method: "POST",
       }

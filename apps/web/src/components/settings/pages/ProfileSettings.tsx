@@ -5,6 +5,7 @@ import { Check, Loader2 } from "lucide-react";
 import { api } from "../../../lib/api-client";
 import { AccountProfile } from "../../../types/settings";
 import { useAuth } from "../../auth/AuthProvider";
+import { UserAvatar } from "../../common/UserAvatar";
 import { SettingsRow, SettingsSection } from "../SettingsPrimitives";
 
 export function ProfileSettings({ highlightId }: { highlightId?: string | null }) {
@@ -90,12 +91,7 @@ export function ProfileSettings({ highlightId }: { highlightId?: string | null }
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold overflow-hidden"
               style={{ backgroundColor: "var(--orion-accent)", color: "var(--orion-accent-foreground)" }}
             >
-              {avatarUrl && avatarUrl.startsWith("https://") ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={avatarUrl} alt={displayName} className="h-full w-full object-cover" />
-              ) : (
-                (displayName || "OR").slice(0, 2).toUpperCase()
-              )}
+              <UserAvatar src={avatarUrl} displayName={displayName} />
             </div>
             <input
               type="url"

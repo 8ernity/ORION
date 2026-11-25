@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import datetime
 
 import pytest
 import pytest_asyncio
@@ -10,15 +11,16 @@ from httpx import ASGITransport, AsyncClient
 from orion_api.db.models import (
     Approval,
     AuditEvent,
-    ModelConfig,
+    Installation,
+    ProviderCredential,
     Repository,
     Run,
     Task,
-    UserRole,
     WorkspaceMember,
 )
 from orion_api.db.session import get_db
 from orion_api.main import create_app
+from orion_contracts.models import UserRole
 from orion_orchestrator.agent_runtime import build_personalization_block
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -125,7 +127,7 @@ async def test_user_preferences_persistence_contrast_and_version_conflict(
             "preferences": {
                 "general": {"default_mode": "work", "default_workspace_id": ws_a},
                 "appearance": {
-                    "theme_preset": "dracula",
+                    "preset": "dracula",
                     "font_size": "lg",
                     "background_color": "#282A36",
                     "foreground_color": "#F8F8F2",
@@ -137,7 +139,7 @@ async def test_user_preferences_persistence_contrast_and_version_conflict(
     v2 = updated.json()["version"]
     assert v2 > v1
     assert updated.json()["preferences"]["general"]["default_mode"] == "work"
-    assert updated.json()["preferences"]["appearance"]["theme_preset"] == "dracula"
+    assert updated.json()["preferences"]["appearance"]["preset"] == "dracula"
 
     # Stale expected_version triggers 409 conflict
     conflict = await client_a.patch(
@@ -152,7 +154,7 @@ async def test_user_preferences_persistence_contrast_and_version_conflict(
     # User B remains completely isolated with default preferences
     b_prefs = await client_b.get("/api/v1/users/me/preferences")
     assert b_prefs.status_code == 200
-    assert b_prefs.json()["preferences"]["appearance"]["theme_preset"] == "orion-default"
+    assert b_prefs.json()["preferences"]["appearance"]["preset"] == "orion-dark"
     assert b_prefs.json()["preferences"]["general"]["default_mode"] == "chat"
 
 
@@ -170,15 +172,13 @@ async def test_workspace_settings_rbac_csrf_and_model_deletion(
             role=UserRole.VIEWER,
         )
     )
-    # Add an encrypted-like model key config for deletion test
+    # Add an encrypted provider key credential for deletion test
     db.add(
-        ModelConfig(
-            id=f"mc_{uuid.uuid4().hex[:8]}",
+        ProviderCredential(
+            id=f"pc_{uuid.uuid4().hex[:8]}",
             workspace_id=ws_a,
             provider="openai",
-            model_name="gpt-4o",
-            encrypted_api_key="gAAAAABtest_secret_cipher_payload_do_not_leak",
-            is_default=True,
+            encrypted_key="gAAAAABtest_secret_cipher_payload_do_not_leak",
         )
     )
     await db.commit()
@@ -194,8 +194,8 @@ async def test_workspace_settings_rbac_csrf_and_model_deletion(
     )
     assert viewer_patch.status_code == 403
 
-    # Viewer CANNOT delete provider model key
-    viewer_del_model = await client_b.delete("/api/v1/models/openai")
+    # Viewer CANNOT delete provider model key on Workspace A
+    viewer_del_model = await client_b.delete(f"/api/v1/models/openai?workspace_id={ws_a}")
     assert viewer_del_model.status_code == 403
 
     # Cookie-auth CSRF enforcement on User A mutating request without X-CSRF-Token
@@ -217,10 +217,10 @@ async def test_workspace_settings_rbac_csrf_and_model_deletion(
 
     audit_list = await client_a.get("/api/v1/audit-events?action=workspace.preferences_updated")
     assert audit_list.status_code == 200
-    assert any(item["action"] == "workspace.preferences_updated" for item in audit_list.json()["items"])
+    assert any(item["action"] == "workspace.preferences_updated" for item in audit_list.json())
 
     # Admin deletes openai provider credentials cleanly
-    del_model = await client_a.delete("/api/v1/models/openai")
+    del_model = await client_a.delete(f"/api/v1/models/openai?workspace_id={ws_a}")
     assert del_model.status_code == 200
 
 
@@ -254,7 +254,7 @@ async def test_shortcuts_validation_and_notifications_real_materialization(
 
     reset = await client_a.post("/api/v1/users/me/shortcuts/reset")
     assert reset.status_code == 200
-    assert reset.json()["bindings"]["open_settings"] == "Ctrl+,"
+    assert reset.json()["bindings"]["open_settings"] == "Mod+,"
 
     # Notification preferences reject unconfigured email channel
     bad_email = await client_a.patch(
@@ -264,9 +264,16 @@ async def test_shortcuts_validation_and_notifications_real_materialization(
     assert bad_email.status_code == 422
 
     # Materialize genuine backend notification from pending Approval
+    inst = Installation(
+        id=f"inst_{uuid.uuid4().hex[:8]}",
+        workspace_id=ws_a,
+        github_installation_id=777111,
+        installation_owner="org",
+    )
     repo = Repository(
         id=f"repo_{uuid.uuid4().hex[:8]}",
         workspace_id=ws_a,
+        installation_id=inst.id,
         github_repo_id=888111,
         full_name="org/sec-repo",
         default_branch="main",
@@ -275,18 +282,25 @@ async def test_shortcuts_validation_and_notifications_real_materialization(
         id=f"task_{uuid.uuid4().hex[:8]}",
         workspace_id=ws_a,
         repo_id=repo.id,
-        task_type="security_scan",
+        workflow_type="security_scan",
+        source_kind="manual",
+        semantic_key="scan-1",
         objective="Check critical finding",
     )
-    run = Run(id=f"run_{uuid.uuid4().hex[:8]}", task_id=task.id)
+    run = Run(
+        id=f"run_{uuid.uuid4().hex[:8]}",
+        task_id=task.id,
+        base_commit_sha="deadbeef" * 5,
+    )
     approval = Approval(
         id=f"appr_{uuid.uuid4().hex[:8]}",
         run_id=run.id,
-        action_type="create_pr",
-        payload_json={"title": "Fix SQLi"},
-        expires_at="2099-01-01T00:00:00",
+        action_id="act_1",
+        argument_hash="a" * 64,
+        required_role="maintainer",
+        expires_at=datetime(2099, 1, 1),
     )
-    db.add_all([repo, task, run, approval])
+    db.add_all([inst, repo, task, run, approval])
     await db.commit()
 
     notif_res = await client_a.get("/api/v1/notifications")
@@ -315,8 +329,10 @@ async def test_exports_sanitization_and_session_revocation_and_prompt_isolation(
     db.add(
         AuditEvent(
             workspace_id=ws_a,
+            actor_type="user",
             actor_id=user_a,
             action="model.key_test",
+            decision="allowed",
             metadata_json={"api_key": "sk-secret-raw-token", "provider": "openai"},
         )
     )
@@ -324,7 +340,7 @@ async def test_exports_sanitization_and_session_revocation_and_prompt_isolation(
 
     export_res = await client_a.post(
         "/api/v1/data/exports",
-        json={"include_chats": True, "include_settings": True, "include_audit_summary": True},
+        json={"kind": "settings", "workspace_id": ws_a},
     )
     assert export_res.status_code == 201, export_res.text
     export_id = export_res.json()["id"]
@@ -337,7 +353,13 @@ async def test_exports_sanitization_and_session_revocation_and_prompt_isolation(
     assert a_dl.status_code == 200
     dumped = json.dumps(a_dl.json())
     assert "sk-secret-raw-token" not in dumped
-    assert "encrypted_api_key" not in dumped
+    assert "encrypted_key" not in dumped
+
+    audit_export = await client_a.get("/api/v1/audit-events/export")
+    assert audit_export.status_code == 200
+    audit_dump = json.dumps(audit_export.json())
+    assert "sk-secret-raw-token" not in audit_dump
+    assert "***REDACTED***" in audit_dump
 
     # Device registration isolation
     dev_put = await client_a.put(

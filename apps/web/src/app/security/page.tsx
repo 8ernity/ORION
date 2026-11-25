@@ -19,6 +19,7 @@ import {
   GitBranch,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import type { MonitoringHealth } from "../../types/api-generated";
 import {
   FindingResponse,
   RemediationProposalResponse,
@@ -37,7 +38,9 @@ export default function SecurityPolicyPage() {
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<string>("default");
   const activeRepoRef = useRef("default");
-  const [monitorHealth, setMonitorHealth] = useState<{ operational: boolean; message: string } | null>(null);
+  const [monitorHealth, setMonitorHealth] = useState<
+    Pick<MonitoringHealth, "operational" | "message" | "repair_runner_message" | "github_writes_enabled"> | null
+  >(null);
 
   // Security Monitoring & Findings State
   const [repoOverview, setRepoOverview] = useState<RepoSecurityOverview | null>(null);
@@ -57,7 +60,7 @@ export default function SecurityPolicyPage() {
   // Continuous Monitoring Settings
   const [monitoringEnabled, setMonitoringEnabled] = useState(false);
   const [autoRepair, setAutoRepair] = useState(false);
-  const [scanFrequency, setScanFrequency] = useState("push");
+  const [scanFrequency, setScanFrequency] = useState("hourly");
   const [monitoredBranches, setMonitoredBranches] = useState("main");
   const [activeScanners, setActiveScanners] = useState<string[]>([
     "sast",
@@ -244,12 +247,12 @@ export default function SecurityPolicyPage() {
     }
   };
 
-  const handleRemediate = async (finding: FindingResponse) => {
+  const handleRemediate = async (finding: FindingResponse, retryRunId?: string) => {
     setSelectedFinding(finding);
     setRemediationProposal(null);
     try {
       setRemediating(true);
-      const proposal = await api.remediateFinding(finding.repo_id, finding.id);
+      const proposal = await api.remediateFinding(finding.repo_id, finding.id, retryRunId);
       setRemediationProposal(proposal);
     } catch (err: unknown) {
       setMessage(`Remediation generation failed: ${(err as Error).message}`);
@@ -341,11 +344,12 @@ export default function SecurityPolicyPage() {
           {activeTab === "findings" && (
             <>
               <button
+                disabled={repoOverview?.repo_id !== selectedRepo}
                 onClick={() => {
                   const config = repoOverview?.monitoring_config;
                   setMonitoringEnabled(Boolean(repoOverview?.monitoring_enabled));
                   setAutoRepair(config?.auto_repair ?? false);
-                  setScanFrequency(config?.scan_frequency ?? "push");
+                  setScanFrequency(config?.scan_frequency ?? "hourly");
                   setMonitoredBranches(config?.monitored_branches.join(", ") ?? repos.find(r => r.id === selectedRepo)?.default_branch ?? "main");
                   setActiveScanners(config?.active_scanners ?? ["sast", "sca", "secrets", "workflows"]);
                   setShowMonitoringModal(true);
@@ -815,6 +819,11 @@ export default function SecurityPolicyPage() {
                 {remediationProposal.candidate_patch && <pre className="whitespace-pre-wrap overflow-auto">{remediationProposal.candidate_patch}</pre>}
                 {remediationProposal.approval_id && <p>The verified patch is ready in Approvals for draft PR publication.</p>}
                 <button disabled={remediating} onClick={() => handleRemediate(selectedFinding)}>Refresh repair status</button>
+                {!remediationProposal.verification_passed && ["FAILED", "BLOCKED"].includes(remediationProposal.status) && (
+                  <button disabled={remediating} onClick={() => handleRemediate(selectedFinding, remediationProposal.run_id)}>
+                    Retry repair
+                  </button>
+                )}
               </div>
             ) : (
               <button
@@ -890,6 +899,12 @@ export default function SecurityPolicyPage() {
                   onChange={(e) => setAutoRepair(e.target.checked)} />
                 Prepare verified repairs for high and critical findings
               </label>
+              {autoRepair && monitoringEnabled && (
+                <div role="status">
+                  <p>{monitorHealth?.repair_runner_message ?? "Waiting for a recent repair worker report."}</p>
+                  {monitorHealth?.github_writes_enabled === false && <p>GitHub writes are disabled on the reporting worker. Approved draft PRs require writes to be enabled.</p>}
+                </div>
+              )}
 
               <div>
                 <label className="text-[11px] text-[#949494]">Scan Trigger / Frequency</label>

@@ -89,7 +89,7 @@ class UpdateFindingStatusRequest(BaseModel):
 class MonitoringEnrollmentRequest(BaseModel):
     auto_repair: bool = False
     enabled: bool
-    scan_frequency: Literal["push", "hourly", "daily", "weekly"] = "push"
+    scan_frequency: Literal["push", "hourly", "daily", "weekly"] = "hourly"
     monitored_branches: list[str] = Field(default_factory=lambda: ["main"], min_length=1, max_length=20)
     active_scanners: list[Literal["sast", "sca", "secrets", "workflows"]] = Field(default=["sast", "sca", "secrets", "workflows"], min_length=1)
 
@@ -109,7 +109,17 @@ class RemediationProposalResponse(BaseModel):
     verification_passed: bool = False
 
 
-@router.get("/api/v1/security/monitoring/status")
+class MonitoringHealth(BaseModel):
+    operational: bool
+    message: str
+    broker_ready: bool
+    worker_ready: bool
+    scheduler_ready: bool
+    repair_runner_message: str | None = None
+    github_writes_enabled: bool | None = None
+
+
+@router.get("/api/v1/security/monitoring/status", response_model=MonitoringHealth)
 async def get_monitoring_status(user: User = Depends(get_current_user)) -> dict[str, object]:
     from orion_api.services.monitoring import monitoring_health
     return await asyncio.to_thread(monitoring_health)
@@ -342,19 +352,24 @@ async def configure_continuous_monitoring(
 
     previously_enabled = repo.enable_monitoring
     previous_config = repo.monitoring_config_json
+    previous = previous_config or {}
+    frequency = body.scan_frequency if "scan_frequency" in body.model_fields_set else previous.get("scan_frequency", body.scan_frequency)
+    branches_requested = body.monitored_branches if "monitored_branches" in body.model_fields_set else (
+        previous.get("monitored_branches") or [repo.default_branch or "main"]
+    )
     repo.enable_monitoring = body.enabled
     repo.monitoring_config_json = {
         "read_only_enrollment": body.enabled,
         "auto_repair": body.enabled and body.auto_repair,
-        "scan_frequency": body.scan_frequency,
-        "monitored_branches": body.monitored_branches,
+        "scan_frequency": frequency,
+        "monitored_branches": branches_requested,
         "active_scanners": body.active_scanners,
     }
     from orion_api.services.monitoring import enqueue_scan, monitored_branches
     jobs = []
     if body.enabled and (not previously_enabled or previous_config != repo.monitoring_config_json):
         branches = monitored_branches(repo)
-        if set(branches) != set(body.monitored_branches) or any(any(char in b for char in "*?[]") or not b.strip() or len(b) > 100 or b.startswith("-") or ".." in b for b in body.monitored_branches):
+        if set(branches) != set(branches_requested) or any(any(char in b for char in "*?[]") or not b.strip() or len(b) > 100 or b.startswith("-") or ".." in b for b in branches_requested):
             raise HTTPException(status_code=422, detail="Select valid branches allowed by this repository's policy.")
         for branch in branches:
             job = await enqueue_scan(db, repo, branch, "baseline", key=None)
@@ -398,6 +413,7 @@ async def update_finding_status(
 async def create_remediation_proposal(
     repo_id: str,
     finding_id: str,
+    retry_run_id: str | None = Query(default=None, min_length=1, max_length=36),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> RemediationProposalResponse:
@@ -416,7 +432,7 @@ async def create_remediation_proposal(
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
     try:
-        run = await queue_finding_repair(db, repo, finding, automatic=False)
+        run = await queue_finding_repair(db, repo, finding, automatic=False, retry_run_id=retry_run_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await db.commit()

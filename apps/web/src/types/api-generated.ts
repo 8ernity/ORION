@@ -41,6 +41,16 @@ export interface GitHubImportResponse {
   app_slug: string;
 }
 
+export interface MonitoringHealth {
+  operational: boolean;
+  message: string;
+  broker_ready: boolean;
+  worker_ready: boolean;
+  scheduler_ready: boolean;
+  repair_runner_message?: string | null;
+  github_writes_enabled?: boolean | null;
+}
+
 export const AUTH_ME_PATH = '/api/v1/auth/me';
 export const AUTH_LOGOUT_PATH = '/api/v1/auth/logout';
 export const GITHUB_HEALTH_PATH = '/api/v1/github/health';

@@ -105,6 +105,34 @@ def validate_runner_image_digest(image_digest: str) -> str:
     return value
 
 
+def repair_runner_diagnostic() -> str:
+    """Inspect the repair worker without running an image or fetching from a registry."""
+    settings = get_settings()
+    if not settings.enable_sandbox_execution:
+        return "Sandbox execution is disabled on the repair worker."
+    if settings.sandbox_adapter != "docker":
+        return "The repair worker requires the Docker sandbox adapter."
+    try:
+        image = validate_runner_image_digest(settings.sandbox_image_digest)
+    except SandboxExecutionError:
+        return "The repair worker needs a runner image pinned by digest."
+    docker = shutil.which("docker")
+    if not docker:
+        return "The repair worker cannot find the Docker CLI."
+    for args, failure in (
+        (["version", "--format", "{{.Server.Version}}"], "The repair worker cannot reach its Docker engine."),
+        (["image", "inspect", image], "The pinned runner image is unavailable locally on the repair worker."),
+    ):
+        try:
+            result = subprocess.run([docker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=3, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return failure
+        if result.returncode:
+            return failure
+    return "The repair worker reached Docker and found the pinned runner image."
+
+
 def _redact_output(value: str) -> str:
     """Redacts secrets from sandbox output. Fails closed if redaction errors."""
     try:

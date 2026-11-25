@@ -6,7 +6,7 @@ import secrets
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from orion_api.auth.dependencies import get_current_user, get_current_user_optional
 from orion_api.auth.server_sessions import create_auth_session, revoke_auth_session
@@ -63,6 +63,7 @@ class DevLoginRequest(BaseModel):
 
 class LoginResponse(BaseModel):
     csrf_token: str
+    session_token: str | None = None
     user: CurrentUserResponse
 
 
@@ -416,6 +417,24 @@ async def auth_callback() -> str:
           document.getElementById('successState').style.display = 'block';
 
           try {
+            const pairRes = await fetch('/auth/desktop/pairing/complete-pending', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(data.csrf_token ? { 'X-CSRF-Token': data.csrf_token } : {})
+              },
+              body: JSON.stringify({ pairing_id: queryParams.get('pairing_id') || null })
+            });
+            if (pairRes.ok) {
+              const pairData = await pairRes.json().catch(() => null);
+              if (pairData?.one_time_code && pairData?.pairing_id) {
+                window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(pairData.one_time_code) + '&state=' + encodeURIComponent(pairData.pairing_id);
+              }
+            }
+          } catch (e) {}
+
+          try {
             if (queryParams.get('code')) {
               window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(queryParams.get('code')) + '&state=' + encodeURIComponent(queryParams.get('state') || '');
             }
@@ -576,6 +595,50 @@ async def authorize_desktop_pairing(
     return DesktopPairingAuthorizeResponse(status="authorized", one_time_code=one_time_code)
 
 
+class CompletePendingPairingRequest(BaseModel):
+    pairing_id: str | None = None
+
+
+@router.post("/desktop/pairing/complete-pending")
+async def complete_pending_desktop_pairing(
+    request: Request,
+    req: CompletePendingPairingRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str | None]:
+    """Completes a pending loopback desktop pairing after browser SSO callback."""
+    client_host = request.client.host if request.client else "unknown"
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient", "testserver"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="LOOPBACK_REQUIRED: Pending auto-pairing is restricted to loopback requests.",
+        )
+
+    now = datetime.utcnow()
+    requested_pid = req.pairing_id if req else None
+    stmt = (
+        select(OAuthState)
+        .where(
+            OAuthState.state == f"pair_{requested_pid}" if requested_pid else OAuthState.state.startswith("pair_"),
+            OAuthState.consumed_at.is_(None),
+            OAuthState.initiating_user_id.is_(None),
+            OAuthState.expires_at >= now,
+        )
+        .order_by(OAuthState.expires_at.desc())
+        .limit(1)
+    )
+    state_record = (await db.execute(stmt)).scalar_one_or_none()
+    if not state_record:
+        return {"status": "no_pending_pairing", "pairing_id": None, "one_time_code": None}
+
+    one_time_code = secrets.token_urlsafe(32)
+    state_record.initiating_user_id = user.id
+    state_record.redirect_uri = one_time_code
+    await db.commit()
+    pairing_id = state_record.state.removeprefix("pair_")
+    return {"status": "authorized", "pairing_id": pairing_id, "one_time_code": one_time_code}
+
+
 @router.post("/desktop/pairing/exchange", response_model=LoginResponse)
 async def exchange_desktop_pairing(
     req: DesktopPairingExchangeRequest,
@@ -660,6 +723,7 @@ async def exchange_desktop_pairing(
 
     return LoginResponse(
         csrf_token=csrf_token,
+        session_token=token,
         user=CurrentUserResponse(
             id=user.id,
             github_user_id=user.github_user_id,
@@ -772,6 +836,7 @@ async def dev_login(
 @router.post("/logout", status_code=status.HTTP_200_OK)
 async def logout(
     response: Response,
+    authorization: str | None = Header(None, alias="Authorization"),
     orion_session: str | None = Cookie(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
@@ -779,7 +844,10 @@ async def logout(
     settings = get_settings()
     from orion_api.auth.session import token_session_id
 
-    session_id = token_session_id(orion_session, settings.session_secret)
+    raw_token = orion_session
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization[len("Bearer ") :].strip()
+    session_id = token_session_id(raw_token, settings.session_secret)
     if session_id:
         await revoke_auth_session(db, session_id)
     response.delete_cookie(key="orion_session")

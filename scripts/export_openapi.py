@@ -56,6 +56,7 @@ def export_openapi() -> None:
         "GitHubSetupResponse",
         "GitHubImportRequest",
         "GitHubImportResponse",
+        "MonitoringHealth",
     ):
         schema = openapi_schema["components"]["schemas"][schema_name]
         lines.append(f"export interface {schema_name} {{")

@@ -18,13 +18,14 @@ SCANNERS = {"sast", "sca", "secrets", "workflows"}
 INTERVALS = {"hourly": 3600, "daily": 86400, "weekly": 604800}
 
 
-def record_monitor_heartbeat(kind: str) -> None:
+def record_monitor_heartbeat(kind: str, repair_worker: dict[str, object] | None = None) -> None:
     from orion_api.config import get_settings
     from redis import Redis
 
     try:
         with Redis.from_url(get_settings().redis_url, socket_connect_timeout=1, socket_timeout=1) as redis:
-            redis.setex(f"orion:monitor:{kind}", 30 if kind == "worker" else 660, str(time.time()))
+            value = json.dumps(repair_worker) if repair_worker is not None else str(time.time())
+            redis.setex(f"orion:monitor:{kind}", 30 if kind == "worker" else 660, value)
     except Exception:
         # Health telemetry must never turn successful work into a retry.
         return
@@ -38,13 +39,22 @@ def monitoring_health() -> dict[str, object]:
         with Redis.from_url(get_settings().redis_url, socket_connect_timeout=1, socket_timeout=1) as redis:
             broker = bool(redis.ping())
             worker = bool(redis.get("orion:monitor:worker"))
-            scheduler = bool(redis.get("orion:monitor:scheduler"))
+            report = redis.get("orion:monitor:scheduler")
+            scheduler = bool(report)
+        # Older workers record just a timestamp. Its presence still proves liveness.
+        try:
+            diagnostic = json.loads(report) if report and worker else None
+        except (ValueError, TypeError):
+            diagnostic = None
+        diagnostic = diagnostic if isinstance(diagnostic, dict) else {}
         ready = broker and worker and scheduler
         return {
             "broker_ready": broker,
             "worker_ready": worker,
             "scheduler_ready": scheduler,
             "operational": ready,
+            "repair_runner_message": diagnostic.get("runner"),
+            "github_writes_enabled": diagnostic.get("writes"),
             "message": "Background services recently reported healthy."
             if ready
             else "Monitoring is not operational: the worker or scheduler has no recent heartbeat. Queued scans will wait for background services.",

@@ -37,7 +37,7 @@ from orion_worker.github_broker import (
     get_github_broker_for_installation,
 )
 from orion_worker.repo_checkout import fetch_repository_at_sha
-from orion_worker.sandbox import get_default_sandbox_adapter
+from orion_worker.sandbox import get_default_sandbox_adapter, repair_runner_diagnostic
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -672,8 +672,11 @@ async def _reconcile_monitoring_schedules_async() -> int:
     async with get_db_context() as db:
         from orion_api.services.monitoring import reconcile_schedules, record_monitor_heartbeat
         count = await reconcile_schedules(db)
-        await asyncio.to_thread(record_monitor_heartbeat, "scheduler")
-        return count
+    runner = await asyncio.to_thread(repair_runner_diagnostic)
+    await asyncio.to_thread(record_monitor_heartbeat, "scheduler", {
+        "runner": runner, "writes": get_settings().enable_github_write_actions,
+    })
+    return count
 
 
 @celery_app.task(name="orion.reconcile_monitoring_schedules")
