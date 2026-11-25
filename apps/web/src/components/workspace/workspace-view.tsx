@@ -386,14 +386,20 @@ export function WorkspaceView({
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#171717]">
+    <div
+      className="flex-1 flex flex-col h-full overflow-hidden"
+      style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
+    >
       
       {/* 1. Top Navigation & Status Bar */}
-      <header className="flex h-12 items-center justify-between border-b border-[#303030] px-4 bg-[#202020] shrink-0">
+      <header
+        className="flex h-12 items-center justify-between border-b px-4 shrink-0"
+        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
+      >
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
-            <h1 className="text-xs font-semibold text-[#F5F5F5] max-w-xs truncate">
+            <h1 className="text-xs font-semibold max-w-xs truncate" style={{ color: "var(--orion-text)" }}>
               {session?.title || "Engineering Workspace"}
             </h1>
           </div>

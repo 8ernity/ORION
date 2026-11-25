@@ -57,14 +57,9 @@ export function SettingsPage() {
   const highlightId = searchParams.get("highlight");
   const activeSection: SettingsSectionId = isValidSectionId(rawSection) ? rawSection : "general";
 
-  // Mobile (< 768px): show navigation list first unless a specific section was opened
-  const [mobileShowDetail, setMobileShowDetail] = useState<boolean>(() => Boolean(rawSection));
-
-  useEffect(() => {
-    if (rawSection && isValidSectionId(rawSection)) {
-      setMobileShowDetail(true);
-    }
-  }, [rawSection]);
+  // Mobile (< 768px): show navigation list first unless a specific section was selected
+  const [mobileDismissed, setMobileDismissed] = useState(false);
+  const mobileShowDetail = !mobileDismissed && isValidSectionId(rawSection);
 
   const activeCategoryMeta = useMemo(
     () => SETTINGS_CATEGORIES.find((c) => c.id === activeSection) ?? SETTINGS_CATEGORIES[2],
@@ -80,7 +75,7 @@ export function SettingsPage() {
       if (nextHighlightId) {
         params.set("highlight", nextHighlightId);
       }
-      setMobileShowDetail(true);
+      setMobileDismissed(false);
       router.push(`/settings?${params.toString()}`);
       if (!nextHighlightId && contentScrollRef.current) {
         contentScrollRef.current.scrollTop = 0;
@@ -155,7 +150,7 @@ export function SettingsPage() {
         >
           <button
             type="button"
-            onClick={() => setMobileShowDetail(false)}
+            onClick={() => setMobileDismissed(true)}
             className="inline-flex items-center gap-1.5 text-[13px] font-medium cursor-pointer"
             style={{ color: "var(--orion-text)" }}
           >

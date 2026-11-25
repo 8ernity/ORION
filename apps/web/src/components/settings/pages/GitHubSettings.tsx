@@ -41,7 +41,10 @@ export function GitHubSettings({ highlightId }: { highlightId?: string | null })
   }, []);
 
   useEffect(() => {
-    void loadAll();
+    const timer = window.setTimeout(() => {
+      void loadAll();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadAll]);
 
   const handleSync = async (instId: string) => {

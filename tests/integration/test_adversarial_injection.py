@@ -90,7 +90,6 @@ async def test_ts_build_fail_fixture_fails_before_and_passes_after_fix() -> None
         initial_check = await sandbox.exec(
             sandbox_id=sandbox_id,
             argv=tsc_cmd,
-            timeout_s=30,
         )
         assert initial_check["exit_code"] != 0
         assert "Type 'string' is not assignable to type 'number'" in (
@@ -107,7 +106,6 @@ async def test_ts_build_fail_fixture_fails_before_and_passes_after_fix() -> None
         fixed_check = await sandbox.exec(
             sandbox_id=sandbox_id,
             argv=tsc_cmd,
-            timeout_s=30,
         )
         assert fixed_check["exit_code"] == 0
 

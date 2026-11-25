@@ -24,8 +24,8 @@ from httpx import AsyncClient
 from orion_api.db.models import (
     Approval,
     Installation,
-    Repository,
     OutboxEvent,
+    Repository,
     Run,
     Task,
     User,
@@ -398,6 +398,41 @@ async def test_autonomous_remediation_human_approval_gate(
 
 
 @pytest.mark.asyncio
+async def test_failed_scan_rolls_back_repair_and_outbox(auth_client, test_session, tmp_path, monkeypatch):
+    from orion_api.db.models import SecurityScan
+    from orion_api.services import security_service
+
+    user = await _current_user(test_session)
+    _, _, repo = await _create_test_repo(test_session, user)
+    repo.monitoring_config_json = {"auto_repair": True, "active_scanners": ["sast"]}
+    await test_session.commit()
+    repo_id = repo.id
+    (tmp_path / "config.py").write_text("import yaml\nvalue = yaml.load(text)\n")
+
+    async def snapshot(*args, **kwargs):
+        return str(tmp_path), "a" * 40
+
+    async def unavailable(*args, **kwargs):
+        raise ValueError("Alert source offline")
+
+    queue = security_service.queue_finding_repair
+    async def interrupted(*args, **kwargs):
+        await queue(*args, **kwargs)
+        raise RuntimeError("interrupted reconciliation")
+
+    monkeypatch.setattr(security_service, "resolve_repo_snapshot", snapshot)
+    monkeypatch.setattr(security_service.RealGitHubBroker, "_ensure_token", unavailable)
+    monkeypatch.setattr(security_service, "queue_finding_repair", interrupted)
+    with pytest.raises(RuntimeError, match="interrupted reconciliation"):
+        await security_service.SecurityService().execute_scan(repo_id, test_session)
+    scan = await test_session.scalar(select(SecurityScan).where(SecurityScan.repo_id == repo_id))
+    assert scan.status == "failed"
+    assert await test_session.scalar(select(VulnerabilityFinding).where(VulnerabilityFinding.repo_id == repo_id)) is None
+    assert await test_session.scalar(select(Task).where(Task.repo_id == repo_id)) is None
+    assert await test_session.scalar(select(OutboxEvent).where(OutboxEvent.event_type == "task.dispatched")) is None
+
+
+@pytest.mark.asyncio
 async def test_background_finding_repair_runs_checks_then_uses_exact_approval(
     auth_client, test_session, tmp_path, monkeypatch,
 ):
@@ -450,6 +485,8 @@ async def test_background_finding_repair_runs_checks_then_uses_exact_approval(
             return await super().complete_structured(**kwargs)
 
     github = MockGitHubBroker()
+    from orion_api.config import get_settings
+    monkeypatch.setattr(get_settings(), "enable_github_write_actions", True)
     engine = OrchestrationEngine(gateway=Gateway(), broker=ToolBroker(), sandbox=LocalIsolatedSandboxAdapter(tmp_path / "boxes"), github=github)
     finding_context = {"path": finding.file_path, "fingerprint": finding.fingerprint,
                        "branch": finding.branch, "finding_id": finding.id, "automatic": True}

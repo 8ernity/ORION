@@ -26,16 +26,11 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const selectedWs = user?.workspaces?.find((w) => w.workspace_id === wsId) || user?.workspaces?.[0];
+  const effectiveWsId = selectedWs?.workspace_id || "";
   const canEdit = Boolean(selectedWs && ["admin", "owner"].includes(selectedWs.role.toLowerCase()));
 
-  useEffect(() => {
-    if (user?.workspaces?.length && !wsId) {
-      setWsId(user.workspaces[0].workspace_id);
-    }
-  }, [user, wsId]);
-
   const loadData = useCallback(async () => {
-    const activeWs = wsId || user?.workspaces?.[0]?.workspace_id;
+    const activeWs = effectiveWsId;
     if (!activeWs) {
       setLoading(false);
       return;
@@ -57,10 +52,13 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
     } finally {
       setLoading(false);
     }
-  }, [wsId, user, selectedRepoId]);
+  }, [effectiveWsId, selectedRepoId]);
 
   useEffect(() => {
-    void loadData();
+    const timer = window.setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadData]);
 
   const saveAgentPatch = async (patch: Partial<WorkspaceAgentPreferences>) => {

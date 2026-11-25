@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(source + '\nexport { OrionHomeContent as Tes
 
 function mount(sessionId = null) {
   const hooks = [], pendingEffects = [], listeners = new Map(), calls = [];
-  let cursor = 0, query = sessionId, tree, confirm = true;
+  let cursor = 0, query = sessionId, tree, confirm = true, preferences = null;
   const repos = [
     { id: 'repo-a', workspace_id: 'workspace-a', full_name: 'owner/a' },
     { id: 'repo-b', workspace_id: 'workspace-b', full_name: 'owner/b' },
@@ -63,6 +63,7 @@ function mount(sessionId = null) {
     CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
     requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {},
     require: (name) => {
+      if (name === '../components/theme/ThemeProvider') return { useSettingsTheme: () => ({ preferences }) };
       if (name === 'react') return react;
       if (name === 'next/navigation') return { useSearchParams: () => new URLSearchParams(query ? `session=${query}` : '') };
       if (name === '../lib/api-client') return { api };
@@ -83,6 +84,10 @@ function mount(sessionId = null) {
   render();
   return {
     calls, api, sessions, settle, render,
+    loadDefaults: (repoId) => {
+      preferences = { general: { default_repo_id: repoId, default_mode: 'chat' }, personalization: {} };
+      render();
+    },
     selector: () => find((node) => node.type === 'select' && node.props['aria-label'] === 'Active repository'),
     setConfirm: (value) => { confirm = value; },
     navigate: (id) => { query = id; render(); },
@@ -125,6 +130,7 @@ test('a new session sends the selected repository workspace instead of a default
   const app = mount();
   await app.settle();
   app.selector().props.onChange({ target: { value: 'repo-b' } });
+  app.loadDefaults('repo-a');
   await app.settle();
   await app.send('Explain source');
   assert.equal(app.calls[0].data.repo_id, 'repo-b');

@@ -230,12 +230,19 @@ export function SettingsConfirmDialog({
   onConfirm: () => void;
 }) {
   const [typed, setTyped] = React.useState("");
-  React.useEffect(() => {
-    if (!isOpen) setTyped("");
-  }, [isOpen]);
 
   if (!isOpen) return null;
   const canConfirm = !requireText || typed.trim() === requireText;
+
+  const handleCancel = () => {
+    setTyped("");
+    onCancel();
+  };
+
+  const handleConfirm = () => {
+    setTyped("");
+    onConfirm();
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4">

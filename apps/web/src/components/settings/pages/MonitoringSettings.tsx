@@ -30,7 +30,7 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
         api.listRepoScans(repoId).catch(() => []),
       ]);
       if (overview) {
-        setEnabled(Boolean(overview.enable_monitoring));
+        setEnabled(Boolean(overview.monitoring_enabled));
         const cfg = overview.monitoring_config as
           | { scan_frequency?: string; monitored_branches?: string[]; active_scanners?: string[]; auto_repair?: boolean }
           | undefined;

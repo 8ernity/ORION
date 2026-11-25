@@ -209,11 +209,13 @@ export function Sidebar() {
     if (typeof window !== "undefined") {
       window.addEventListener("orion:session-created", handleSessionCreated);
       window.addEventListener("orion:new-task", handleSessionCreated);
+      window.addEventListener("orion:sessions-changed", handleSessionCreated);
     }
     return () => {
       if (typeof window !== "undefined") {
         window.removeEventListener("orion:session-created", handleSessionCreated);
         window.removeEventListener("orion:new-task", handleSessionCreated);
+        window.removeEventListener("orion:sessions-changed", handleSessionCreated);
       }
     };
   }, []);

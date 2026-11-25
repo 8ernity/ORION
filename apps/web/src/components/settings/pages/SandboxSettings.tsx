@@ -55,26 +55,29 @@ export function SandboxSettings({ highlightId }: { highlightId?: string | null }
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([
-      refreshHealth(),
-      getDeviceSettings().then((d) => mounted && setDeviceCfg(d)).catch(() => {}),
-      getDesktopBackendTarget()
-        .then((t) => {
-          if (mounted && t?.url) setBackendUrlInput(t.url);
-        })
-        .catch(() => {}),
-      primaryWs
-        ? api.getWorkspacePreferences(primaryWs.workspace_id).then((env) => {
-            if (!mounted) return;
-            setSandboxPrefs(env.preferences.sandbox);
-            setWsVersion(env.version);
+    const timer = window.setTimeout(() => {
+      Promise.all([
+        refreshHealth(),
+        getDeviceSettings().then((d) => mounted && setDeviceCfg(d)).catch(() => {}),
+        getDesktopBackendTarget()
+          .then((t) => {
+            if (mounted && t?.url) setBackendUrlInput(t.url);
           })
-        : Promise.resolve(),
-    ]).finally(() => {
-      if (mounted) setLoading(false);
-    });
+          .catch(() => {}),
+        primaryWs
+          ? api.getWorkspacePreferences(primaryWs.workspace_id).then((env) => {
+              if (!mounted) return;
+              setSandboxPrefs(env.preferences.sandbox);
+              setWsVersion(env.version);
+            })
+          : Promise.resolve(),
+      ]).finally(() => {
+        if (mounted) setLoading(false);
+      });
+    }, 0);
     return () => {
       mounted = false;
+      window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [primaryWs?.workspace_id]);

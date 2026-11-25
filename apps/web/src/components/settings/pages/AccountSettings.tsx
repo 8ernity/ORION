@@ -28,7 +28,10 @@ export function AccountSettings({ highlightId }: { highlightId?: string | null }
   }, []);
 
   useEffect(() => {
-    void loadSessions();
+    const timer = window.setTimeout(() => {
+      void loadSessions();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadSessions]);
 
   const handleRevokeOne = async (id: string) => {

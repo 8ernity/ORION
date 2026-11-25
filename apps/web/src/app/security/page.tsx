@@ -303,15 +303,21 @@ export default function SecurityPolicyPage() {
   };
 
   return (
-    <div className="flex h-screen flex-1 flex-col bg-[#171717] text-[#F5F5F5] overflow-hidden select-none">
+    <div
+      className="flex h-screen flex-1 flex-col overflow-hidden select-none"
+      style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
+    >
       {monitorHealth && !monitorHealth.operational && <div role="status" className="px-6 py-2 text-xs text-amber-300 border-b border-amber-900">{monitorHealth.message}</div>}
       {/* Header */}
-      <header className="flex h-12 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
+      <header
+        className="flex h-12 items-center justify-between border-b px-6"
+        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
+      >
         <div className="flex items-center gap-3">
           <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
           <div>
-            <h1 className="text-xs font-semibold text-[#F5F5F5]">Security Command Center & Vulnerability Intelligence</h1>
-            <p className="text-[10px] text-[#949494] font-mono">
+            <h1 className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>Security Command Center & Vulnerability Intelligence</h1>
+            <p className="text-[10px] font-mono" style={{ color: "var(--orion-text-secondary)" }}>
               Continuous Event-Driven Monitoring, SAST, SCA, Secret Defense & Guardrails
             </p>
           </div>

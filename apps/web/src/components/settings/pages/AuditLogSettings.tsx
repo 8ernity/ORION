@@ -35,7 +35,10 @@ export function AuditLogSettings({ highlightId }: { highlightId?: string | null 
   }, [repoFilter, actionFilter, decisionFilter]);
 
   useEffect(() => {
-    void loadLogs();
+    const timer = window.setTimeout(() => {
+      void loadLogs();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadLogs]);
 
   const handleExport = async () => {

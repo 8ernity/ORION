@@ -127,7 +127,9 @@ class SecurityService:
         scan.error_message = None
         scan.scanners_executed = active_scanners
         db.add(scan)
-        await db.flush()
+        # Keep the scan record even if findings, repair tasks or outbox writes fail.
+        scan_key = scan.id
+        await db.commit()
 
         try:
             # 4. Run Scanner Engine on Sandbox Directory
@@ -284,8 +286,10 @@ class SecurityService:
             return scan
 
         except Exception as exc:
-            logger.error("Security scan failed on %s: %s", repo.full_name, exc, exc_info=True)
+            await db.rollback()
+            logger.exception("Security scan %s failed", scan_key)
             download_dir.cleanup()
+            scan = await db.get_one(SecurityScan, scan_key)
             scan.status = "failed"
             scan.error_message = str(exc)
             scan.duration_seconds = round(time.time() - start_time, 2)

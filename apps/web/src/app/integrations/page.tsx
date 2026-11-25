@@ -379,9 +379,15 @@ export default function IntegrationsPage() {
   };
 
   return (
-    <div className="flex h-screen flex-1 flex-col bg-[#171717] text-[#C7C7C7] overflow-hidden">
+    <div
+      className="flex h-screen flex-1 flex-col overflow-hidden"
+      style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
+    >
       {/* Header */}
-      <header className="flex h-14 items-center justify-between border-b border-[#303030] px-6 bg-[#202020]">
+      <header
+        className="flex h-14 items-center justify-between border-b px-6"
+        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
+      >
         <div className="flex items-center gap-3">
           <Image unoptimized
             src="/logo.png"
@@ -391,8 +397,8 @@ export default function IntegrationsPage() {
             style={{ width: "28px", height: "28px", objectFit: "contain" }}
           />
           <div>
-            <h1 className="text-sm font-medium text-[#F5F5F5]">Integrations & Credentials Center</h1>
-            <p className="text-[11px] text-[#949494]">
+            <h1 className="text-sm font-medium" style={{ color: "var(--orion-text)" }}>Integrations & Credentials Center</h1>
+            <p className="text-[11px]" style={{ color: "var(--orion-text-secondary)" }}>
               Live AI Provider Connectivity & GitHub App Authentication
             </p>
           </div>

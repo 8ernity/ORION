@@ -151,8 +151,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [user]);
 
   useEffect(() => {
-    void refreshPreferences();
-    void refreshShortcuts();
+    const timer = window.setTimeout(() => {
+      void refreshPreferences();
+      void refreshShortcuts();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [refreshPreferences, refreshShortcuts]);
 
   const previewAppearance = useCallback((next: AppearancePreferences) => {

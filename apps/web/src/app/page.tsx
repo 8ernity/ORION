@@ -28,18 +28,23 @@ import {
 } from "../types/contracts";
 import { WorkspaceView } from "../components/workspace/workspace-view";
 import { MarkdownView } from "../components/common/MarkdownView";
+import { useSettingsTheme } from "../components/theme/ThemeProvider";
 
 function OrionHomeContent() {
   const searchParams = useSearchParams();
   const sessionQueryId = searchParams.get("session");
-
-  // Mode: "chat" or "work" (default: "chat")
-  const [activeTab, setActiveTab] = useState<"chat" | "work">("chat");
+  const { preferences } = useSettingsTheme();
+  const [chosenTab, setActiveTab] = useState<"chat" | "work" | null>(null);
+  const activeTab = chosenTab ?? preferences?.general.default_mode ?? "chat";
   const [prompt, setPrompt] = useState("");
-  const [model, setModel] = useState("gemini:gemini-3.1-flash-lite");
-  const [selectedRepo, setSelectedRepo] = useState<string>("");
+  const [chosenModel, setModel] = useState<string | null>(null);
+  const [chosenRepo, setSelectedRepo] = useState<string | null>(null);
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const selectedRepo = chosenRepo ?? preferences?.general.default_repo_id ?? repos[0]?.id ?? "";
+  const configured = providers.find((provider) => provider.has_api_key && provider.models.length);
+  const model = chosenModel || preferences?.personalization.default_model ||
+    (configured ? `${configured.name}:${configured.models[0]}` : "gemini:gemini-3.1-flash-lite");
   const [submitting, setSubmitting] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,32 +76,17 @@ function OrionHomeContent() {
 
   // Load repositories and configured providers
   useEffect(() => {
-    loadInitialData();
-  }, []);
-
-  async function loadInitialData() {
-    try {
-      const [reposList, provsList] = await Promise.all([
-        api.listRepos().catch(() => []),
-        api.listProviders().catch(() => []),
-      ]);
+    let active = true;
+    void Promise.all([
+      api.listRepos().catch(() => []),
+      api.listProviders().catch(() => []),
+    ]).then(([reposList, provsList]) => {
+      if (!active) return;
       setRepos(reposList);
       setProviders(provsList);
-
-      if (reposList.length > 0) {
-        setSelectedRepo(reposList[0].id);
-      }
-
-      if (provsList.length > 0) {
-        const configured = provsList.find((p) => p.has_api_key);
-        if (configured && configured.models.length > 0) {
-          setModel(`${configured.name}:${configured.models[0]}`);
-        }
-      }
-    } catch (err: unknown) {
-      console.error("Initial load error", err);
-    }
-  };
+    });
+    return () => { active = false; };
+  }, []);
 
   // Sync session with URL query parameter ?session=...
   useEffect(() => {
@@ -173,7 +163,16 @@ function OrionHomeContent() {
 
   function selectRepository(repoId: string) {
     if (submitting || sendingMessage || loadingSession || repoId === activeRepoId) return;
-    if (currentSessionId && !window.confirm("Switch repository and start a new conversation? The existing conversation will keep its original repository.")) return;
+    const shouldConfirm = preferences?.general.confirm_destructive ?? true;
+    if (
+      currentSessionId &&
+      shouldConfirm &&
+      !window.confirm(
+        "Switch repository and start a new conversation? The existing conversation will keep its original repository."
+      )
+    ) {
+      return;
+    }
     sessionLoadVersion.current += 1;
     setCurrentSessionId(null);
     setCurrentSession(null);
@@ -326,7 +325,11 @@ function OrionHomeContent() {
     <div
       className={`w-full ${
         isPinned ? "max-w-[760px]" : "max-w-[720px]"
-      } min-h-[52px] rounded-full bg-[#2F2F2F] hover:bg-[#323232] border border-transparent hover:border-[#3D3D3D] focus-within:border-[#4A4A4A] transition-all flex items-center px-3.5 py-1.5 gap-2.5 shadow-md`}
+      } min-h-[52px] rounded-full border transition-all flex items-center px-3.5 py-1.5 gap-2.5 shadow-md`}
+      style={{
+        backgroundColor: "var(--orion-input)",
+        borderColor: "var(--orion-border)",
+      }}
     >
       {/* Left: Attachment (+) Button */}
       <button
@@ -341,7 +344,8 @@ function OrionHomeContent() {
           };
           input.click();
         }}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#9E9E9E] hover:text-[#F5F5F5] hover:bg-[#3D3D3D] transition cursor-pointer"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition cursor-pointer"
+        style={{ color: "var(--orion-text-secondary)" }}
         title="Attach file"
       >
         <Plus className="h-5 w-5" strokeWidth={1.8} />
@@ -349,20 +353,38 @@ function OrionHomeContent() {
 
       {/* Connected Repository Tag */}
       {repos.length > 0 && (
-        <div className="flex items-center gap-1 shrink-0 rounded-full bg-[#242424] px-2.5 py-1 text-[11px] text-[#A0A0A0] border border-[#3A3A3A]">
-          <FolderGit2 className="h-3 w-3 text-[#8E8E8E]" />
+        <div
+          className="flex items-center gap-1 shrink-0 rounded-full px-2.5 py-1 text-[11px] border"
+          style={{
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+            color: "var(--orion-text-secondary)",
+          }}
+        >
+          <FolderGit2 className="h-3 w-3" />
           <select
             aria-label="Active repository"
             title={currentSessionId ? "Repository bound to this conversation. Switching starts a new conversation." : "Repository for the new conversation"}
             value={activeRepoId}
             disabled={submitting || sendingMessage || loadingSession}
             onChange={(e) => selectRepository(e.target.value)}
-            className="bg-transparent text-[11px] text-[#C7C7C7] focus:outline-none cursor-pointer max-w-[110px] truncate"
+            className="bg-transparent text-[11px] focus:outline-none cursor-pointer max-w-[110px] truncate"
+            style={{ color: "var(--orion-text)" }}
           >
-            <option value="">No repository</option>
-            {activeRepoId && !activeRepository && <option value={activeRepoId}>Unavailable repository ({activeRepoId})</option>}
+            <option value="" style={{ backgroundColor: "var(--orion-surface)", color: "var(--orion-text)" }}>
+              No repository
+            </option>
+            {activeRepoId && !activeRepository && (
+              <option value={activeRepoId} style={{ backgroundColor: "var(--orion-surface)", color: "var(--orion-text)" }}>
+                Unavailable repository ({activeRepoId})
+              </option>
+            )}
             {repos.map((r) => (
-              <option key={r.id} value={r.id} className="bg-[#262626] text-[#F5F5F5]">
+              <option
+                key={r.id}
+                value={r.id}
+                style={{ backgroundColor: "var(--orion-surface)", color: "var(--orion-text)" }}
+              >
                 {r.full_name}
               </option>
             ))}
@@ -382,7 +404,8 @@ function OrionHomeContent() {
             : "Describe what you want ORION to build or fix..."
         }
         rows={1}
-        className="flex-1 resize-none bg-transparent text-[14px] text-[#ECECEC] placeholder-[#8E8E8E] focus:outline-none leading-relaxed py-1.5 px-1 max-h-[160px] overflow-y-auto"
+        className="flex-1 resize-none bg-transparent text-[14px] focus:outline-none leading-relaxed py-1.5 px-1 max-h-[160px] overflow-y-auto"
+        style={{ color: "var(--orion-text)" }}
       />
 
       {/* Right Section: Model Selector + Mic + Action/Send Button */}
@@ -404,18 +427,30 @@ function OrionHomeContent() {
           </button>
 
           {isModelMenuOpen && (
-            <div className="absolute right-0 bottom-full mb-3 w-64 rounded-xl bg-[#242424] border border-[#383838] shadow-2xl py-1.5 z-50 max-h-72 overflow-y-auto">
+            <div
+              className="absolute right-0 bottom-full mb-3 w-64 rounded-xl border shadow-2xl py-1.5 z-50 max-h-72 overflow-y-auto"
+              style={{
+                backgroundColor: "var(--orion-surface)",
+                borderColor: "var(--orion-border)",
+              }}
+            >
               {providers.length === 0 ? (
-                <div className="px-3 py-2 text-xs text-[#9E9E9E]">No models discovered</div>
+                <div className="px-3 py-2 text-xs" style={{ color: "var(--orion-text-secondary)" }}>
+                  No models discovered
+                </div>
               ) : (
                 providers.map((p) => (
                   <div key={p.name} className="py-1">
-                    <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-[#7E7E7E] uppercase flex items-center justify-between">
+                    <div
+                      className="px-3 py-1 text-[10px] font-semibold tracking-wider uppercase flex items-center justify-between"
+                      style={{ color: "var(--orion-text-secondary)" }}
+                    >
                       <span>{p.name}</span>
                       <span
-                        className={`text-[9px] ${
-                          p.has_api_key ? "text-[#4CAF74]" : "text-[#7E7E7E]"
-                        }`}
+                        className="text-[9px]"
+                        style={{
+                          color: p.has_api_key ? "var(--success)" : "var(--orion-text-secondary)",
+                        }}
                       >
                         {p.has_api_key ? "Configured" : "No Key"}
                       </span>
@@ -431,15 +466,16 @@ function OrionHomeContent() {
                             setModel(fullVal);
                             setIsModelMenuOpen(false);
                           }}
-                          className={`w-full flex items-center justify-between px-3 py-1.5 text-xs text-left transition cursor-pointer ${
-                            isSelected
-                              ? "bg-[#333333] text-[#F5F5F5] font-medium"
-                              : "text-[#C7C7C7] hover:bg-[#2C2C2C] hover:text-[#F5F5F5]"
-                          }`}
+                          className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-left transition cursor-pointer"
+                          style={{
+                            backgroundColor: isSelected ? "var(--orion-surface-selected)" : "transparent",
+                            color: isSelected ? "var(--orion-text)" : "var(--orion-text-secondary)",
+                            fontWeight: isSelected ? 500 : 400,
+                          }}
                         >
                           <span className="truncate">{m}</span>
                           {isSelected && (
-                            <Check className="h-3.5 w-3.5 text-[#4CAF74] shrink-0 ml-2" />
+                            <Check className="h-3.5 w-3.5 shrink-0 ml-2" style={{ color: "var(--success)" }} />
                           )}
                         </button>
                       );
@@ -482,7 +518,11 @@ function OrionHomeContent() {
             type="button"
             disabled={submitting || sendingMessage}
             onClick={() => handleSendMessage()}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F5F5F5] text-[#171717] hover:bg-white transition duration-150 shadow-sm active:scale-95 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full transition duration-150 shadow-sm active:scale-95 cursor-pointer"
+            style={{
+              backgroundColor: "var(--orion-accent)",
+              color: "var(--orion-accent-foreground)",
+            }}
             title="Send prompt (Enter)"
           >
             <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
@@ -490,15 +530,19 @@ function OrionHomeContent() {
         ) : (
           <button
             type="button"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#10A37F] hover:bg-[#12B78F] transition duration-150 shadow-sm cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full transition duration-150 shadow-sm cursor-pointer"
+            style={{
+              backgroundColor: "var(--orion-accent)",
+              color: "var(--orion-accent-foreground)",
+            }}
             title="Voice mode"
           >
             {/* 4-bar sound wave icon */}
             <div className="flex items-center gap-[2.5px] justify-center h-3.5">
-              <span className="w-[2px] h-2.5 bg-white rounded-full"></span>
-              <span className="w-[2px] h-4 bg-white rounded-full"></span>
-              <span className="w-[2px] h-2 bg-white rounded-full"></span>
-              <span className="w-[2px] h-3 bg-white rounded-full"></span>
+              <span className="w-[2px] h-2.5 rounded-full" style={{ backgroundColor: "var(--orion-accent-foreground)" }}></span>
+              <span className="w-[2px] h-4 rounded-full" style={{ backgroundColor: "var(--orion-accent-foreground)" }}></span>
+              <span className="w-[2px] h-2 rounded-full" style={{ backgroundColor: "var(--orion-accent-foreground)" }}></span>
+              <span className="w-[2px] h-3 rounded-full" style={{ backgroundColor: "var(--orion-accent-foreground)" }}></span>
             </div>
           </button>
         )}
@@ -518,25 +562,49 @@ function OrionHomeContent() {
   }
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#171717] overflow-hidden select-none">
+    <div
+      className="flex-1 flex flex-col h-full overflow-hidden select-none"
+      style={{
+        backgroundColor: "var(--orion-bg)",
+        color: "var(--orion-text)",
+      }}
+    >
       {/* Top Bar: Centered Chat / Work segmented control */}
-      <header className="flex h-12 items-center justify-between px-4 border-b border-[#262626] bg-[#171717] shrink-0 z-20">
+      <header
+        className="flex h-12 items-center justify-between px-4 border-b shrink-0 z-20"
+        style={{
+          backgroundColor: "var(--orion-bg)",
+          borderColor: "var(--orion-border)",
+        }}
+      >
         {/* Left: Active session title & new task action */}
         <div className="flex items-center gap-2 min-w-0">
           {currentSessionId ? (
             <div className="flex items-center gap-2">
               <button
                 onClick={handleResetToNew}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#242424] hover:bg-[#2C2C2C] text-xs text-[#A0A0A0] hover:text-[#F5F5F5] border border-[#333333] transition"
+                className="flex items-center gap-1.5 px-2 py-1 rounded-md border text-xs transition cursor-pointer"
+                style={{
+                  backgroundColor: "var(--orion-surface)",
+                  borderColor: "var(--orion-border)",
+                  color: "var(--orion-text-secondary)",
+                }}
                 title="New Chat"
               >
                 <SquarePen className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">New chat</span>
               </button>
-              <span className="text-xs font-medium text-[#F5F5F5] truncate max-w-[200px]">
+              <span
+                className="text-xs font-medium truncate max-w-[200px]"
+                style={{ color: "var(--orion-text)" }}
+              >
                 {currentSession?.title || "Conversation"}
               </span>
-              <span className="text-xs text-[#A0A0A0] truncate max-w-[280px]" title={currentSession?.pinned_commit_sha || undefined}>
+              <span
+                className="text-xs truncate max-w-[280px]"
+                style={{ color: "var(--orion-text-secondary)" }}
+                title={currentSession?.pinned_commit_sha || undefined}
+              >
                 {loadingSession ? "Loading session…" : activeRepository?.full_name || currentSession?.repo_id || "No repository"}
                 {currentSession?.pinned_commit_sha ? ` @ ${currentSession.pinned_commit_sha.slice(0, 12)}` : ""}
               </span>
@@ -547,24 +615,38 @@ function OrionHomeContent() {
         </div>
 
         {/* Center: Segmented Chat / Work Control */}
-        <div className="flex items-center rounded-full bg-[#292929] p-1 border border-[#303030]">
+        <div
+          className="flex items-center rounded-full p-1 border"
+          style={{
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+          }}
+        >
           <button
             onClick={() => setActiveTab("chat")}
-            className={`rounded-full px-5 py-1 text-xs font-medium transition duration-150 cursor-pointer ${
+            className="rounded-full px-5 py-1 text-xs font-medium transition duration-150 cursor-pointer"
+            style={
               activeTab === "chat"
-                ? "bg-[#404040] text-[#F5F5F5] shadow-xs"
-                : "text-[#949494] hover:text-[#F5F5F5]"
-            }`}
+                ? {
+                    backgroundColor: "var(--orion-surface-selected)",
+                    color: "var(--orion-text)",
+                  }
+                : { color: "var(--orion-text-secondary)" }
+            }
           >
             Chat
           </button>
           <button
             onClick={() => setActiveTab("work")}
-            className={`rounded-full px-5 py-1 text-xs font-medium transition duration-150 cursor-pointer ${
+            className="rounded-full px-5 py-1 text-xs font-medium transition duration-150 cursor-pointer"
+            style={
               activeTab === "work"
-                ? "bg-[#404040] text-[#F5F5F5] shadow-xs"
-                : "text-[#949494] hover:text-[#F5F5F5]"
-            }`}
+                ? {
+                    backgroundColor: "var(--orion-surface-selected)",
+                    color: "var(--orion-text)",
+                  }
+                : { color: "var(--orion-text-secondary)" }
+            }
           >
             Work
           </button>
@@ -575,7 +657,8 @@ function OrionHomeContent() {
           {currentSessionId && (
             <button
               onClick={() => loadSession(currentSessionId)}
-              className="p-1.5 rounded text-[#949494] hover:text-[#F5F5F5] hover:bg-[#262626] transition"
+              className="p-1.5 rounded transition cursor-pointer"
+              style={{ color: "var(--orion-text-secondary)" }}
               title="Refresh conversation"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -602,7 +685,13 @@ function OrionHomeContent() {
                   >
                     {isUser ? (
                       /* User Message Bubble */
-                      <div className="max-w-[75%] rounded-2xl bg-[#2F2F2F] text-[#ECECEC] px-4 py-2.5 text-[14px] leading-relaxed shadow-sm">
+                      <div
+                        className="max-w-[75%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed shadow-sm"
+                        style={{
+                          backgroundColor: "var(--orion-input)",
+                          color: "var(--orion-text)",
+                        }}
+                      >
                         <div className="whitespace-pre-wrap">{m.content}</div>
                       </div>
                     ) : (
@@ -615,25 +704,39 @@ function OrionHomeContent() {
                         />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1.5">
-                            <span className="text-xs font-semibold text-[#F5F5F5]">
+                            <span className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>
                               ORION Agent
                             </span>
-                            <span className="text-[10px] text-[#666666] font-mono">
+                            <span
+                              className="text-[10px] font-mono"
+                              style={{ color: "var(--orion-text-secondary)" }}
+                            >
                               {new Date(m.created_at).toLocaleTimeString([], {
                                 hour: "2-digit",
                                 minute: "2-digit",
+                                hour12: preferences?.general.timestamp_format === "absolute_12h",
                               })}
                             </span>
                           </div>
 
                           {/* Collapsible Reasoning & Plan */}
                           {m.reasoning_content && (
-                            <div className="mb-3 rounded-xl bg-[#202020] border border-[#2E2E2E] p-3 text-xs text-[#B5B5B5]">
-                              <div className="flex items-center gap-1.5 font-medium text-[#D4D4D4] mb-1">
-                                <Cpu className="h-3.5 w-3.5 text-[#949494]" />
+                            <div
+                              className="mb-3 rounded-xl border p-3 text-xs"
+                              style={{
+                                backgroundColor: "var(--orion-surface)",
+                                borderColor: "var(--orion-border)",
+                                color: "var(--orion-text-secondary)",
+                              }}
+                            >
+                              <div
+                                className="flex items-center gap-1.5 font-medium mb-1"
+                                style={{ color: "var(--orion-text)" }}
+                              >
+                                <Cpu className="h-3.5 w-3.5" style={{ color: "var(--orion-text-secondary)" }} />
                                 <span>Agent Reasoning & Plan</span>
                               </div>
-                              <div className="font-mono text-[11px] text-[#A0A0A0] whitespace-pre-wrap leading-relaxed">
+                              <div className="font-mono text-[11px] whitespace-pre-wrap leading-relaxed">
                                 {m.reasoning_content}
                               </div>
                             </div>
@@ -641,12 +744,19 @@ function OrionHomeContent() {
 
                           {/* Tool Invocation Record */}
                           {m.tool_call_json && (
-                            <div className="mb-3 rounded-lg bg-[#1E1E1E] border border-[#2B2B2B] px-3 py-2 text-xs font-mono text-[#9E9E9E] flex items-center justify-between">
+                            <div
+                              className="mb-3 rounded-lg border px-3 py-2 text-xs font-mono flex items-center justify-between"
+                              style={{
+                                backgroundColor: "var(--orion-surface)",
+                                borderColor: "var(--orion-border)",
+                                color: "var(--orion-text-secondary)",
+                              }}
+                            >
                               <div className="flex items-center gap-2 truncate">
                                 <TerminalIcon className="h-3.5 w-3.5 text-[#D4A557]" />
                                 <span>
                                   Tool:{" "}
-                                  <span className="text-[#ECECEC]">
+                                  <span style={{ color: "var(--orion-text)" }}>
                                     {m.tool_call_json.tool}
                                   </span>
                                 </span>
@@ -682,8 +792,11 @@ function OrionHomeContent() {
                     alt="ORION"
                     className="h-6 w-6 shrink-0 object-contain mt-0.5 animate-pulse"
                   />
-                  <div className="flex items-center gap-2 text-xs text-[#9E9E9E] py-1">
-                    <span className="inline-block h-2 w-2 rounded-full bg-[#10A37F] animate-ping" />
+                  <div className="flex items-center gap-2 text-xs py-1" style={{ color: "var(--orion-text-secondary)" }}>
+                    <span
+                      className="inline-block h-2 w-2 rounded-full animate-ping"
+                      style={{ backgroundColor: "var(--orion-accent)" }}
+                    />
                     <span>ORION is reasoning...</span>
                   </div>
                 </div>
@@ -694,14 +807,20 @@ function OrionHomeContent() {
           </div>
 
           {/* Bottom Pinned Pill Composer */}
-          <div className="w-full flex flex-col items-center px-4 pb-4 pt-1 bg-[#171717] shrink-0 border-t border-[#222222]/50">
+          <div
+            className="w-full flex flex-col items-center px-4 pb-4 pt-1 shrink-0 border-t"
+            style={{
+              backgroundColor: "var(--orion-bg)",
+              borderColor: "var(--orion-border)",
+            }}
+          >
             {error && (
               <div className="mb-2 text-xs text-[#D96B6B] bg-[#D96B6B]/10 border border-[#D96B6B]/30 px-3 py-1.5 rounded-lg max-w-[760px] w-full text-center">
                 {error}
               </div>
             )}
             {renderPillComposer(true)}
-            <div className="text-[11px] text-[#666666] text-center pt-2">
+            <div className="text-[11px] text-center pt-2" style={{ color: "var(--orion-text-secondary)" }}>
               ORION may produce bugs or unintended patches. Verify code changes before merging.
             </div>
           </div>
@@ -713,7 +832,7 @@ function OrionHomeContent() {
         <div className="flex-1 flex flex-col items-center justify-between px-4 py-8 overflow-y-auto">
           <div className="w-full max-w-[720px] flex flex-col items-center my-auto">
             {/* Centered Minimal Greeting */}
-            <h1 className="text-[32px] font-normal tracking-tight text-[#F5F5F5] mb-6 text-center">
+            <h1 className="text-[32px] font-normal tracking-tight mb-6 text-center" style={{ color: "var(--orion-text)" }}>
               What shall we build?
             </h1>
 
@@ -736,10 +855,11 @@ function OrionHomeContent() {
                     key={idx}
                     type="button"
                     onClick={() => handleSendMessage(s.prompt)}
-                    className="flex items-center gap-3.5 text-left text-[14px] text-[#A0A0A0] hover:text-[#ECECEC] transition duration-150 group cursor-pointer w-fit"
+                    className="flex items-center gap-3.5 text-left text-[14px] transition duration-150 group cursor-pointer w-fit hover:opacity-90"
+                    style={{ color: "var(--orion-text-secondary)" }}
                   >
                     <Icon
-                      className="h-4.5 w-4.5 text-[#8E8E8E] group-hover:text-[#ECECEC] transition shrink-0"
+                      className="h-4.5 w-4.5 transition shrink-0"
                       strokeWidth={1.75}
                     />
                     <span>{s.text}</span>
@@ -750,7 +870,7 @@ function OrionHomeContent() {
           </div>
 
           {/* Bottom Subtle Disclaimer */}
-          <div className="text-[11px] text-[#666666] text-center pb-1">
+          <div className="text-[11px] text-center pb-1" style={{ color: "var(--orion-text-secondary)" }}>
             ORION may produce bugs or unintended patches. Verify code changes before merging.
           </div>
         </div>
@@ -761,7 +881,7 @@ function OrionHomeContent() {
 
 export default function OrionHomePage() {
   return (
-    <Suspense fallback={<div className="flex-1 bg-[#171717]" />}>
+    <Suspense fallback={<div className="flex-1" style={{ backgroundColor: "var(--orion-bg)" }} />}>
       <OrionHomeContent />
     </Suspense>
   );

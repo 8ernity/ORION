@@ -283,7 +283,8 @@ def _current_sid_from_request(
         token = orion_session.strip('"')
     if not token:
         return None
-    return token_session_id(token, settings.session_secret)
+    sid = token_session_id(token, settings.session_secret)
+    return str(sid) if sid is not None else None
 
 
 async def _primary_workspace_id(user_id: str, db: AsyncSession) -> str | None:

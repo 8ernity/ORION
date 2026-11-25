@@ -243,11 +243,17 @@ function MissionControlContent() {
   );
 
   return (
-    <div className="flex h-full flex-1 flex-col overflow-hidden bg-[#171717] select-none">
-      <header className="flex h-12 items-center justify-between border-b border-[#303030] bg-[#202020] px-6">
+    <div
+      className="flex h-full flex-1 flex-col overflow-hidden select-none"
+      style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
+    >
+      <header
+        className="flex h-12 items-center justify-between border-b px-6"
+        style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
+      >
         <div className="flex items-center gap-3">
           <Image unoptimized width={128} height={128} src="/logo.png" alt="ORION Logo" className="h-5 w-5 object-contain" />
-          <h1 className="text-xs font-semibold text-[#F5F5F5]">Mission Control</h1>
+          <h1 className="text-xs font-semibold" style={{ color: "var(--orion-text)" }}>Mission Control</h1>
           <span className="rounded border border-[#303030] bg-[#262626] px-2 py-0.5 font-mono text-[10px] text-[#949494]">
             Autonomous Engine
           </span>

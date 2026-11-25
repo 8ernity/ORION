@@ -81,9 +81,15 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // 2. Loading state: sleek verification splash
   if (loading) {
     return (
-      <div className={`flex ${containerClass} flex-col items-center justify-center bg-[#121212] text-[#F5F5F5] select-none`}>
+      <div
+        className={`flex ${containerClass} flex-col items-center justify-center select-none`}
+        style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
+      >
         <div className="relative flex flex-col items-center">
-          <div className="relative mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-[#1A1A1A] border border-[#303030] shadow-[0_0_40px_rgba(76,175,116,0.15)] animate-pulse">
+          <div
+            className="relative mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border shadow-[0_0_40px_rgba(76,175,116,0.15)] animate-pulse"
+            style={{ backgroundColor: "var(--orion-surface)", borderColor: "var(--orion-border)" }}
+          >
             <Image
               unoptimized
               width={40}
@@ -93,10 +99,10 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               className="h-10 w-10 object-contain"
             />
           </div>
-          <div className="text-base font-semibold tracking-wide text-[#F5F5F5]">ORION</div>
-          <div className="text-xs text-[#949494] mt-1">Autonomous AI Software Engineering</div>
-          <div className="flex items-center gap-2 mt-6 text-xs text-[#666666]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#4CAF74]" />
+          <div className="text-base font-semibold tracking-wide" style={{ color: "var(--orion-text)" }}>ORION</div>
+          <div className="text-xs mt-1" style={{ color: "var(--orion-text-secondary)" }}>Autonomous AI Software Engineering</div>
+          <div className="flex items-center gap-2 mt-6 text-xs" style={{ color: "var(--orion-text-secondary)" }}>
+            <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--orion-accent)" }} />
             <span>Verifying secure workspace session...</span>
           </div>
         </div>

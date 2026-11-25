@@ -359,10 +359,13 @@ class LocalIsolatedSandboxAdapter:
         """Calculates git diff of sandbox modifications, including new files."""
         root = self.active_sandboxes[sandbox_id]
         # Stage everything so newly created files are represented in the diff.
-        await _safe_run_subprocess("git", "add", "-A", cwd=str(root))
-        _, stdout, _ = await _safe_run_subprocess(
-            "git", "diff", "--cached", "--no-color", cwd=str(root)
-        )
+        for args in (("add", "-A"), ("diff", "--cached", "--no-ext-diff", "--no-color")):
+            status, stdout, stderr = await _safe_run_subprocess(
+                "git", *args, cwd=str(root), env=_git_environment()
+            )
+            if status:
+                diagnostic = _redact_output(stderr.decode(errors="replace")[:500])
+                raise SandboxExecutionError(f"Sandbox Git {args[0]} failed: {diagnostic}")
         return stdout.decode("utf-8", errors="replace")
 
     async def collect_artifact(self, sandbox_id: str, rel_path: str) -> str:

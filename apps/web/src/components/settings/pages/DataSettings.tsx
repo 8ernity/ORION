@@ -42,7 +42,10 @@ export function DataSettings({ highlightId }: { highlightId?: string | null }) {
   }, []);
 
   useEffect(() => {
-    void loadData();
+    const timer = window.setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadData]);
 
   const triggerExport = async (kind: "chat_history" | "settings" | "task_history") => {

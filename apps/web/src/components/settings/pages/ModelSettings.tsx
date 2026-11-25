@@ -52,7 +52,7 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
     if (!keyInput.trim()) return;
     setMsg(null);
     try {
-      await api.configureProvider(providerName, keyInput.trim(), primaryWs, undefined, accountInput.trim() || undefined);
+      await api.configureProvider(providerName, keyInput.trim(), undefined, accountInput.trim() || undefined);
       setEditingProvider(null);
       setKeyInput("");
       setAccountInput("");
@@ -66,7 +66,7 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
   const handleTest = async (providerName: string, modelName?: string) => {
     setTesting(providerName);
     try {
-      const res = await api.testProviderConnection(providerName, modelName, primaryWs);
+      const res = await api.testProvider(providerName, modelName);
       setDiagnostics((prev) => ({
         ...prev,
         [providerName]: { ok: res.success, text: res.message },

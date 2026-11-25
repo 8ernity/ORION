@@ -52,7 +52,10 @@ export function NotificationSettings({ highlightId }: { highlightId?: string | n
   }, []);
 
   useEffect(() => {
-    void loadAll();
+    const timer = window.setTimeout(() => {
+      void loadAll();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadAll]);
 
   const savePatch = async (patch: Record<string, unknown>) => {
