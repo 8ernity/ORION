@@ -56,7 +56,11 @@ export function parseDesktopRoute(rawUrlOrPath: string): DesktopRoute {
     name = "settings";
   }
 
-  const sessionId = queryParams.session || queryParams.sessionId || undefined;
+  const pathSessionMatch = cleanPath.match(/^\/workspace\/([^/?#]+)$/);
+  const sessionId =
+    queryParams.session ||
+    queryParams.sessionId ||
+    (pathSessionMatch ? decodeURIComponent(pathSessionMatch[1]) : undefined);
 
   return {
     name,

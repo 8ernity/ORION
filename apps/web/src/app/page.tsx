@@ -30,6 +30,14 @@ function OrionHomeContent() {
   const { preferences } = useSettingsTheme();
   const [chosenTab, setActiveTab] = useState<"chat" | "work" | null>(null);
   const activeTab = chosenTab ?? preferences?.general.default_mode ?? "chat";
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new CustomEvent("orion:work-mode", { detail: { active: activeTab === "work" } }));
+    return () => {
+      window.dispatchEvent(new CustomEvent("orion:work-mode", { detail: { active: false } }));
+    };
+  }, [activeTab]);
   const [prompt, setPrompt] = useState("");
   const [chosenModel, setModel] = useState<string | null>(null);
   const [chosenRepo, setSelectedRepo] = useState<string | null>(null);
@@ -345,10 +353,10 @@ function OrionHomeContent() {
     return short.length > 16 ? `${short.slice(0, 14)}…` : short;
   };
 
-  if (currentSessionId && activeTab === "work") {
+  if (activeTab === "work") {
     return (
       <WorkspaceView
-        initialSessionId={currentSessionId}
+        initialSessionId={currentSessionId ?? undefined}
         viewMode="work"
         onTabChange={(tab) => setActiveTab(tab)}
       />

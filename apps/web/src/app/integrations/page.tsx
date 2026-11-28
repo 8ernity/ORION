@@ -6,7 +6,6 @@ import { PageHeader } from "../../components/layout/PageHeader";
 
 import React, { useEffect, useState } from "react";
 import {
-  Cpu,
   CheckCircle2,
   XCircle,
   AlertTriangle,
@@ -21,6 +20,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { ProviderCatalogSection } from "../../components/providers/ProviderCatalogSection";
 import { useAuth } from "../../components/auth/AuthProvider";
 import {
   CurrentUser,
@@ -38,11 +38,6 @@ export default function IntegrationsPage() {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [repos, setRepos] = useState<RepositoryAutomation[]>([]);
   const [loading, setLoading] = useState(true);
-  const [testingProvider, setTestingProvider] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
-  const [configuringProvider, setConfiguringProvider] = useState<string | null>(null);
-  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
-  const [accountInputs, setAccountInputs] = useState<Record<string, string>>({});
   const [configMessage, setConfigMessage] = useState<string | null>(null);
   const [githubHealth, setGithubHealth] = useState<GitHubHealth | null>(null);
   const [connections, setConnections] = useState<GitHubConnection[]>([]);
@@ -110,7 +105,8 @@ export default function IntegrationsPage() {
   };
 
   useEffect(() => {
-    if (authUser?.workspaces && authUser.workspaces.length > 0) {
+    if (!authUser?.workspaces || authUser.workspaces.length === 0) return;
+    const timer = window.setTimeout(() => {
       setWorkspaces((prev) => (prev.length === 0 ? authUser.workspaces : prev));
       setSelectedWorkspaceId((curr) => {
         if (curr && authUser.workspaces.some((w) => w.workspace_id === curr)) return curr;
@@ -119,7 +115,8 @@ export default function IntegrationsPage() {
         );
         return privileged?.workspace_id || authUser.workspaces[0]?.workspace_id || "";
       });
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [authUser]);
 
   const handleLogout = async () => {
@@ -282,101 +279,12 @@ export default function IntegrationsPage() {
   };
 
   useEffect(() => {
-    loadData();
+    const timer = window.setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleTestConnection = async (providerName: string, modelName?: string) => {
-    try {
-      setTestingProvider(providerName);
-      const customKey = keyInputs[providerName]?.trim() || undefined;
-      const customAccount = accountInputs[providerName]?.trim() || undefined;
-      const result = await api.testProvider(providerName, modelName, customKey, customAccount);
-      setTestResults((prev) => ({
-        ...prev,
-        [providerName]: { success: result.success, message: result.message },
-      }));
-    } catch (err: unknown) {
-      setTestResults((prev) => ({
-        ...prev,
-        [providerName]: { success: false, message: (err instanceof Error ? err.message : "Connection failed") },
-      }));
-    } finally {
-      setTestingProvider(null);
-    }
-  };
-
-  const handleSaveKey = async (providerName: string) => {
-    const key = keyInputs[providerName]?.trim();
-    if (!key) return;
-    const account = accountInputs[providerName]?.trim() || undefined;
-    try {
-      setConfiguringProvider(providerName);
-      await api.configureProvider(providerName, key, undefined, account);
-      setConfigMessage(`Credentials updated for ${providerName}.`);
-      setKeyInputs((prev) => ({ ...prev, [providerName]: "" }));
-      setAccountInputs((prev) => ({ ...prev, [providerName]: "" }));
-      await loadData();
-    } catch (err: unknown) {
-      setConfigMessage(`Error: ${(err instanceof Error ? err.message : "Failed to configure key")}`);
-    } finally {
-      setConfiguringProvider(null);
-    }
-  };
-
-  const getProviderMeta = (name: string) => {
-    const n = name.toLowerCase();
-    switch (n) {
-      case "gemini":
-        return {
-          title: "Google Gemini",
-          desc: "Gemini 2.5 Flash, 2.0 Flash & Pro via Generative Language API",
-          badge: "Official REST",
-        };
-      case "groq":
-        return {
-          title: "Groq",
-          desc: "Ultra-fast Llama 3.3 70B & Mixtral inference",
-          badge: "OpenAI Compatible",
-        };
-      case "openrouter":
-        return {
-          title: "OpenRouter",
-          desc: "Unified routing to Claude 3.5 Sonnet, GPT-4o, DeepSeek-R1",
-          badge: "Multi-Model Router",
-        };
-      case "cloudflare":
-        return {
-          title: "Cloudflare Workers AI",
-          desc: "Edge-hosted Llama 3.1 70B & Qwen 2.5 with function calling",
-          badge: "Workers AI v1",
-        };
-      case "openai":
-        return {
-          title: "OpenAI",
-          desc: "GPT-4o, o3-mini, and GPT-4-turbo",
-          badge: "Direct API",
-        };
-      case "anthropic":
-        return {
-          title: "Anthropic",
-          desc: "Claude 3.5 Sonnet & Claude 3.5 Haiku direct",
-          badge: "Direct REST",
-        };
-      case "ollama":
-        return {
-          title: "Ollama",
-          desc: "Local machine model execution with zero egress costs",
-          badge: "Local Runtime",
-        };
-      default:
-        return {
-          title: name.toUpperCase(),
-          desc: `${name} inference provider`,
-          badge: "Compatible",
-        };
-    }
-  };
 
   return (
     <div
@@ -465,176 +373,11 @@ export default function IntegrationsPage() {
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-6xl">
         {/* Section 1: AI Model Providers */}
-        <div>
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-[#949494]" />
-              <h2 className="text-xs font-semibold text-[#F5F5F5] uppercase tracking-wider">
-                AI Inference Providers
-              </h2>
-            </div>
-            <span className="text-xs text-[#949494] font-mono">
-              {providers.filter((p) => p.has_api_key).length} of {providers.length} configured
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {providers.map((p) => {
-              const meta = getProviderMeta(p.name);
-              const testResult = testResults[p.name];
-              const isTesting = testingProvider === p.name;
-              const isConfiguring = configuringProvider === p.name;
-
-              return (
-                <div
-                  key={p.name}
-                  className="p-5 rounded-xl border border-[#303030] bg-[#202020] flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-[#F5F5F5]">{meta.title}</span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#2B2B2B] text-[#949494] border border-[#3A3A3A]">
-                          {meta.badge}
-                        </span>
-                      </div>
-
-                      <span
-                        className={`text-[10px] font-mono px-2 py-0.5 rounded flex items-center gap-1 ${
-                          p.has_api_key
-                            ? "bg-[#1E3524] text-[#4CAF74] border border-[#2F5E3A]"
-                            : "bg-[#282828] text-[#949494] border border-[#383838]"
-                        }`}
-                      >
-                        {p.has_api_key ? (
-                          <>
-                            <CheckCircle2 className="h-3 w-3" /> Configured
-                          </>
-                        ) : (
-                          <>
-                            <AlertTriangle className="h-3 w-3 text-[#D4A557]" /> Not Configured
-                          </>
-                        )}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-[#949494] mb-3">{meta.desc}</p>
-
-                    {/* Supported Models */}
-                    <div className="mb-4">
-                      <div className="text-[10px] font-mono text-[#949494] mb-1.5 uppercase">
-                        Available Model Catalog:
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {p.models.slice(0, 4).map((m) => (
-                          <span
-                            key={m}
-                            className="text-[10px] font-mono bg-[#262626] border border-[#343434] px-2 py-0.5 rounded text-[#C7C7C7]"
-                          >
-                            {m}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    {/* Test Result Message */}
-                    {testResult && (
-                      <div
-                        className={`mb-3 p-2 rounded text-xs flex items-center gap-2 ${
-                          testResult.success
-                            ? "bg-[#1A2E20] border border-[#2F5E3A] text-[#4CAF74]"
-                            : "bg-[#2D1B1B] border border-[#5E2B2B] text-[#D96B6B]"
-                        }`}
-                      >
-                        {testResult.success ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <XCircle className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span className="line-clamp-1">{testResult.message}</span>
-                      </div>
-                    )}
-
-                    {/* Key Replacement & Actions */}
-                    <div className="pt-3 border-t border-[#2C2C2C] flex flex-col gap-2">
-                      {p.name.toLowerCase() === "cloudflare" ? (
-                        <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              value={accountInputs[p.name] || ""}
-                              placeholder="Account ID (or auto-loaded from .env)"
-                              onChange={(e) =>
-                                setAccountInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
-                              }
-                              className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
-                            />
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="password"
-                              value={keyInputs[p.name] || ""}
-                              placeholder={p.has_api_key ? "••••••••••••••••" : "API Token (cfat_... or from .env)"}
-                              onChange={(e) =>
-                                setKeyInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
-                              }
-                              className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
-                            />
-                            <button
-                              onClick={() => handleSaveKey(p.name)}
-                              disabled={isConfiguring || (!keyInputs[p.name]?.trim() && !p.has_api_key)}
-                              className="px-2.5 py-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] hover:bg-[#383838] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-40 cursor-pointer"
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={() => handleTestConnection(p.name)}
-                              disabled={isTesting}
-                              className="px-2.5 py-1 rounded-lg bg-[#383838] hover:bg-[#444444] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-50 flex items-center gap-1 cursor-pointer"
-                            >
-                              {isTesting ? <RefreshCw className="h-3 w-3 animate-spin" /> : "Test"}
-                            </button>
-                          </div>
-                          <p className="text-[10px] text-[#707070]">
-                            Cloudflare Workers AI uses Account ID and API Token. Both are auto-detected from .env.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="password"
-                            value={keyInputs[p.name] || ""}
-                            placeholder={p.has_api_key ? "••••••••••••••••" : "Paste API key to configure..."}
-                            onChange={(e) =>
-                              setKeyInputs((prev) => ({ ...prev, [p.name]: e.target.value }))
-                            }
-                            className="flex-1 rounded-lg border border-[#343434] bg-[#262626] px-2.5 py-1 text-xs text-[#F5F5F5] placeholder:text-[#666666] focus:outline-none focus:border-[#555555] transition"
-                          />
-                          <button
-                            onClick={() => handleSaveKey(p.name)}
-                            disabled={isConfiguring || !keyInputs[p.name]?.trim()}
-                            className="px-2.5 py-1 rounded-lg border border-[#3A3A3A] bg-[#2B2B2B] hover:bg-[#383838] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-40 cursor-pointer"
-                          >
-                            Save
-                          </button>
-                          <button
-                            onClick={() => handleTestConnection(p.name)}
-                            disabled={isTesting}
-                            className="px-2.5 py-1 rounded-lg bg-[#383838] hover:bg-[#444444] text-xs font-medium text-[#F5F5F5] transition disabled:opacity-50 flex items-center gap-1 cursor-pointer"
-                          >
-                            {isTesting ? <RefreshCw className="h-3 w-3 animate-spin" /> : "Test"}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <ProviderCatalogSection
+          providers={providers}
+          onRefresh={loadData}
+          onNotice={(msg) => setConfigMessage(msg)}
+        />
 
         {/* Section 1.5: Cloud Authentication & Multi-Tenant Identity */}
         <div className="pt-4 border-t border-[#303030]">

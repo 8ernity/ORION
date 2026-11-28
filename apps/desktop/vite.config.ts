@@ -27,5 +27,14 @@ export default defineConfig({
     minify: !process.env.TAURI_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_DEBUG,
     outDir: "dist",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("monaco-editor")) return "monaco";
+          if (id.includes("@xterm")) return "xterm";
+          return undefined;
+        },
+      },
+    },
   },
 });

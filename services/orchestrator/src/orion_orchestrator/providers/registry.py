@@ -17,7 +17,13 @@ from orion_orchestrator.providers.base import (
     StreamChunk,
     ToolDefinition,
 )
+from orion_orchestrator.providers.catalog import (
+    DEFAULT_BASE_URLS,
+    DEFAULT_MODELS,
+    model_supports_requirements,
+)
 from orion_orchestrator.providers.cloudflare import CloudflareWorkersAIAdapter
+from orion_orchestrator.providers.cohere import CohereAdapter
 from orion_orchestrator.providers.gemini import GeminiAdapter
 from orion_orchestrator.providers.openai_compatible import OpenAICompatibleAdapter
 
@@ -131,6 +137,34 @@ class ProviderRegistry:
             )
         )
 
+        # Cohere
+        cohere_key = os.getenv("COHERE_API_KEY")
+        self.register(CohereAdapter(api_key=cohere_key, default_model=DEFAULT_MODELS["cohere"]))
+
+        # Wave 1 OpenAI-compatible env defaults
+        wave1_env_keys = {
+            "mistral": "MISTRAL_API_KEY",
+            "together": "TOGETHER_API_KEY",
+            "fireworks": "FIREWORKS_API_KEY",
+            "nvidia": "NVIDIA_API_KEY",
+            "sambanova": "SAMBANOVA_API_KEY",
+            "huggingface": "HUGGINGFACE_API_KEY",
+            "github_models": "GITHUB_MODELS_TOKEN",
+            "lmstudio": "LMSTUDIO_API_KEY",
+            "vllm": "VLLM_API_KEY",
+        }
+        for prov_id, env_var in wave1_env_keys.items():
+            base = DEFAULT_BASE_URLS.get(prov_id, "")
+            if base:
+                self.register(
+                    OpenAICompatibleAdapter(
+                        name=prov_id,
+                        base_url=base,
+                        api_key=os.getenv(env_var),
+                        default_model=DEFAULT_MODELS.get(prov_id, "gpt-4o"),
+                    )
+                )
+
     def register(self, adapter: ProviderAdapter) -> None:
         self._providers[adapter.name.lower()] = adapter
 
@@ -185,7 +219,13 @@ class ProviderRegistry:
         """Attempt primary provider and automatically route to fallback chain on retryable failure."""
         candidates = [(primary_provider, primary_model)]
         if fallback_chain:
-            candidates.extend(fallback_chain)
+            needs_tools = bool(tools)
+            filtered = [
+                (p, m)
+                for p, m in fallback_chain
+                if model_supports_requirements(p, m, needs_tools=needs_tools)
+            ]
+            candidates.extend(filtered)
 
         last_error: Exception | None = None
 

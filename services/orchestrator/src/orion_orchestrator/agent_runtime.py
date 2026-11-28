@@ -214,6 +214,8 @@ class AgentTurnResult:
     output_tokens: int = 0
     cost_usd: float = 0.0
     turns_executed: int = 0
+    provider_used: str = ""
+    model_used: str = ""
 
 
 class AgentExecutionRuntime:
@@ -248,17 +250,14 @@ class AgentExecutionRuntime:
 
         if provider:
             provider = provider.lower()
+            from orion_orchestrator.providers.catalog import (
+                DEFAULT_MODELS,
+                PROVIDER_SPECS,
+                is_known_provider,
+            )
+
             if not target_model:
-                defaults = {
-                    "gemini": "gemini-3.1-flash-lite",
-                    "groq": "qwen/qwen3.8-27b",
-                    "openrouter": "deepseek/deepseek-chat",
-                    "cloudflare": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-                    "openai": "gpt-4o",
-                    "anthropic": "claude-3-5-sonnet-20241022",
-                    "deepseek": "deepseek-chat",
-                }
-                target_model = defaults.get(provider, "deepseek/deepseek-chat")
+                target_model = DEFAULT_MODELS.get(provider, "gpt-4o")
 
             fallbacks: list[tuple[str, str]] = []
             if self.allow_env_fallback and os.getenv("ENABLE_MODEL_FALLBACK", "true").lower() in (
@@ -267,20 +266,30 @@ class AgentExecutionRuntime:
                 "yes",
             ):
                 if provider != "openrouter" and os.getenv("OPENROUTER_API_KEY"):
-                    fallbacks.append(("openrouter", "deepseek/deepseek-chat"))
+                    fallbacks.append(("openrouter", DEFAULT_MODELS["openrouter"]))
                 if (
                     provider != "cloudflare"
                     and os.getenv("CLOUDFLARE_API_TOKEN")
                     and os.getenv("CLOUDFLARE_ACCOUNT_ID")
                 ):
-                    fallbacks.append(("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"))
+                    fallbacks.append(("cloudflare", DEFAULT_MODELS["cloudflare"]))
                 if provider != "gemini" and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-                    fallbacks.append(("gemini", "gemini-3.1-flash-lite"))
+                    fallbacks.append(("gemini", DEFAULT_MODELS["gemini"]))
                 if provider != "groq" and os.getenv("GROQ_API_KEY"):
-                    fallbacks.append(("groq", "qwen/qwen3.8-27b"))
+                    fallbacks.append(("groq", DEFAULT_MODELS["groq"]))
+            if not is_known_provider(provider) and provider not in self.registry.registered_names():
+                # Never silently coerce an unknown explicit provider to OpenAI
+                return provider, target_model, []
             return provider, target_model, fallbacks
 
+        from orion_orchestrator.providers.catalog import PROVIDER_SPECS
+
         spec = target_model.lower()
+        for catalog_spec in PROVIDER_SPECS:
+            if any(m.id.lower() == spec for m in catalog_spec.models):
+                return catalog_spec.provider_id, target_model, []
+            if catalog_spec.model_prefixes and any(spec.startswith(p) for p in catalog_spec.model_prefixes):
+                return catalog_spec.provider_id, target_model, []
         if "gemini" in spec:
             fallbacks = []
             if os.getenv("OPENROUTER_API_KEY"):
@@ -647,6 +656,8 @@ class AgentExecutionRuntime:
         last_verification: dict[str, Any] | None = None
         final_reasoning = ""
         final_content = ""
+        actual_provider = primary_prov
+        actual_model = primary_mod
 
         scan_evidence: dict[str, Any] | None = None
         if repository_source:
@@ -719,6 +730,10 @@ class AgentExecutionRuntime:
             total_in_tokens += resp.input_tokens
             total_out_tokens += resp.output_tokens
             total_cost += resp.estimated_cost_usd
+            if resp.provider:
+                actual_provider = resp.provider
+            if resp.model:
+                actual_model = resp.model
             if resp.reasoning:
                 final_reasoning = resp.reasoning
 
@@ -812,6 +827,8 @@ class AgentExecutionRuntime:
             output_tokens=total_out_tokens,
             cost_usd=total_cost,
             turns_executed=turn,
+            provider_used=actual_provider,
+            model_used=actual_model,
         )
 
     async def _run_offline_turn(

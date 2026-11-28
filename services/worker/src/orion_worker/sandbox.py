@@ -401,10 +401,10 @@ class LocalIsolatedSandboxAdapter:
             raise
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
-        """Writes or modifies a file within the sandbox."""
+        """Writes or modifies a file within the sandbox cleanly without OS newline mangling."""
         safe_path = self._resolve_safe_path(sandbox_id, rel_path)
         safe_path.parent.mkdir(parents=True, exist_ok=True)
-        safe_path.write_text(content, encoding="utf-8")
+        safe_path.write_bytes(content.encode("utf-8"))
 
     async def diff(self, sandbox_id: str) -> str:
         """Calculates git diff of sandbox modifications, including new files."""

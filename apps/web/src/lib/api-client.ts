@@ -24,7 +24,10 @@ import {
   SessionSummary,
   TaskDetail,
   TaskSummary,
+  TerminalSessionInfo,
+  WorkspaceFileContent,
   WorkspaceFileNode,
+  WorkspaceRuntimeStatus,
 } from "../types/contracts";
 import type {
   AccountProfile,
@@ -376,19 +379,97 @@ export class OrionApiClient {
     return res.json();
   }
 
-  async readWorkspaceFile(workspaceId: string, path: string): Promise<{ path: string; content: string; size: number }> {
+  async getWorkspaceRuntimeStatus(workspaceId: string): Promise<WorkspaceRuntimeStatus> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/runtime`));
+    if (!res.ok) throw new Error(`Failed to load runtime status: ${res.statusText}`);
+    return res.json();
+  }
+
+  async initWorkspaceRuntime(workspaceId: string): Promise<{ sandbox_id: string; status: string; branch?: string; pinned_commit_sha?: string }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/runtime/init`), {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error(`Failed to initialize sandbox runtime: ${res.statusText}`);
+    return res.json();
+  }
+
+  async searchWorkspaceFiles(workspaceId: string, query: string): Promise<{ path: string; line: number; text: string }[]> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/search`, { q: query }));
+    if (!res.ok) throw new Error(`Failed to search files: ${res.statusText}`);
+    return res.json();
+  }
+
+  async readWorkspaceFile(workspaceId: string, path: string): Promise<WorkspaceFileContent> {
     const url = this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/content`, { path });
     const res = await this.fetchAuth(url);
     if (!res.ok) throw new Error(`Failed to read file: ${res.statusText}`);
     return res.json();
   }
 
-  async saveWorkspaceFile(workspaceId: string, path: string, content: string): Promise<{ path: string; success: boolean }> {
+  async saveWorkspaceFile(
+    workspaceId: string,
+    path: string,
+    content: string,
+    expectedSha256?: string
+  ): Promise<{ path: string; success: boolean; sha256?: string }> {
     const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/content`), {
       method: "PUT",
-      body: JSON.stringify({ path, content }),
+      body: JSON.stringify({ path, content, expected_sha256: expectedSha256 }),
     });
     if (!res.ok) throw new Error(`Failed to save file: ${res.statusText}`);
+    return res.json();
+  }
+
+  async createWorkspaceEntry(
+    workspaceId: string,
+    path: string,
+    type: "file" | "directory" = "file",
+    content: string = ""
+  ): Promise<{ path: string; type: string; created: boolean; sha256?: string }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/create`), {
+      method: "POST",
+      body: JSON.stringify({ path, type, content }),
+    });
+    if (!res.ok) throw new Error(`Failed to create entry: ${res.statusText}`);
+    return res.json();
+  }
+
+  async renameWorkspaceEntry(
+    workspaceId: string,
+    oldPath: string,
+    newPath: string
+  ): Promise<{ old_path: string; new_path: string; renamed: boolean }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/rename`), {
+      method: "POST",
+      body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+    });
+    if (!res.ok) throw new Error(`Failed to rename entry: ${res.statusText}`);
+    return res.json();
+  }
+
+  async duplicateWorkspaceEntry(
+    workspaceId: string,
+    sourcePath: string,
+    targetPath: string
+  ): Promise<{ source_path: string; target_path: string; duplicated: boolean }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files/duplicate`), {
+      method: "POST",
+      body: JSON.stringify({ source_path: sourcePath, target_path: targetPath }),
+    });
+    if (!res.ok) throw new Error(`Failed to duplicate entry: ${res.statusText}`);
+    return res.json();
+  }
+
+  async deleteWorkspaceEntry(workspaceId: string, path: string): Promise<{ path: string; deleted: boolean }> {
+    const url = this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files`, { path });
+    const res = await this.fetchAuth(url, { method: "DELETE" });
+    if (!res.ok) throw new Error(`Failed to delete entry: ${res.statusText}`);
+    return res.json();
+  }
+
+  async getWorkspaceGitStatus(workspaceId: string): Promise<Record<string, string>> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/git/status`));
+    if (!res.ok) throw new Error(`Failed to get git status: ${res.statusText}`);
     return res.json();
   }
 
@@ -407,11 +488,78 @@ export class OrionApiClient {
     return res.json();
   }
 
+  async createTerminalSession(workspaceId: string, cols = 120, rows = 32): Promise<TerminalSessionInfo> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/sessions`), {
+      method: "POST",
+      body: JSON.stringify({ cols, rows }),
+    });
+    if (!res.ok) throw new Error(`Failed to start terminal session: ${res.statusText}`);
+    return res.json();
+  }
+
+  async listTerminalSessions(workspaceId: string): Promise<TerminalSessionInfo[]> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/sessions`));
+    if (!res.ok) throw new Error(`Failed to list terminal sessions: ${res.statusText}`);
+    return res.json();
+  }
+
+  async issueTerminalTicket(workspaceId: string, terminalId: string): Promise<{ ticket: string; terminal_id: string }> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/sessions/${terminalId}/ticket`),
+      { method: "POST" }
+    );
+    if (!res.ok) throw new Error(`Failed to issue terminal ticket: ${res.statusText}`);
+    return res.json();
+  }
+
+  resolveTerminalWsUrl(workspaceId: string, ticket: string): string {
+    const base = (this.baseUrl || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000")).replace(/\/+$/, "");
+    const wsBase = base.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+    return `${wsBase}/api/v1/workspaces/${workspaceId}/terminal/ws?ticket=${encodeURIComponent(ticket)}`;
+  }
+
+  async resizeTerminalSession(workspaceId: string, terminalId: string, cols: number, rows: number): Promise<void> {
+    await this.fetchAuth(
+      this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/sessions/${terminalId}/resize`),
+      { method: "POST", body: JSON.stringify({ cols, rows }) }
+    );
+  }
+
+  async interruptTerminalSession(workspaceId: string, terminalId: string): Promise<void> {
+    await this.fetchAuth(
+      this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/sessions/${terminalId}/interrupt`),
+      { method: "POST" }
+    );
+  }
+
+  async closeTerminalSession(workspaceId: string, terminalId: string): Promise<void> {
+    await this.fetchAuth(
+      this.resolveUrl(`/api/v1/workspaces/${workspaceId}/terminal/sessions/${terminalId}`),
+      { method: "DELETE" }
+    );
+  }
+
   // --- Model Provider Management ---
 
-  async listProviders(): Promise<import("../types/contracts").ProviderInfo[]> {
-    const res = await this.fetchAuth(this.resolveUrl("/api/v1/models"));
+  async listProviders(workspaceId?: string): Promise<import("../types/contracts").ProviderInfo[]> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/models", { workspace_id: workspaceId }));
     if (!res.ok) throw new Error(`Failed to list providers: ${res.statusText}`);
+    return res.json();
+  }
+
+  async discoverProviderModels(
+    provider: string,
+    workspaceId?: string,
+    forceRefresh: boolean = false
+  ): Promise<{ provider: string; models: string[]; source: string; verified: boolean; message?: string }> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/models/${provider}/discover`, {
+        workspace_id: workspaceId,
+        force_refresh: forceRefresh ? "true" : undefined,
+      }),
+      { method: "POST" }
+    );
+    if (!res.ok) throw new Error(`Failed to discover models: ${res.statusText}`);
     return res.json();
   }
 
@@ -419,11 +567,20 @@ export class OrionApiClient {
     provider: string,
     model?: string,
     apiKey?: string,
-    accountId?: string
-  ): Promise<{ provider: string; success: boolean; message: string }> {
+    accountId?: string,
+    baseUrl?: string,
+    extraConfig?: Record<string, unknown>
+  ): Promise<{ provider: string; success: boolean; message: string; tested_at?: string }> {
     const res = await this.fetchAuth(this.resolveUrl("/api/v1/models/test"), {
       method: "POST",
-      body: JSON.stringify({ provider, model, api_key: apiKey, account_id: accountId }),
+      body: JSON.stringify({
+        provider,
+        model,
+        api_key: apiKey,
+        account_id: accountId,
+        base_url: baseUrl,
+        extra_config: extraConfig,
+      }),
     });
     if (!res.ok) throw new Error(`Failed to test provider: ${res.statusText}`);
     return res.json();
@@ -433,13 +590,28 @@ export class OrionApiClient {
     provider: string,
     apiKey: string,
     baseUrl?: string,
-    accountId?: string
+    accountId?: string,
+    extraConfig?: Record<string, unknown>
   ): Promise<{ provider: string; status: string }> {
     const res = await this.fetchAuth(this.resolveUrl("/api/v1/models/configure"), {
       method: "POST",
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl, account_id: accountId }),
+      body: JSON.stringify({
+        provider,
+        api_key: apiKey,
+        base_url: baseUrl,
+        account_id: accountId,
+        extra_config: extraConfig,
+      }),
     });
     if (!res.ok) throw new Error(`Failed to configure provider: ${res.statusText}`);
+    return res.json();
+  }
+
+  async removeProvider(provider: string, workspaceId?: string): Promise<{ provider: string; status: string }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/models/${provider}`, { workspace_id: workspaceId }), {
+      method: "DELETE",
+    });
+    if (!res.ok) throw new Error(`Failed to remove provider credential: ${res.statusText}`);
     return res.json();
   }
 

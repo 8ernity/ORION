@@ -9,36 +9,25 @@ environment credentials or another workspace's adapters.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from orion_orchestrator.gateway import ProductionModelGateway
 from orion_orchestrator.providers.anthropic import AnthropicAdapter
+from orion_orchestrator.providers.azure_openai import AzureOpenAIAdapter
 from orion_orchestrator.providers.base import ProviderAdapter
+from orion_orchestrator.providers.bedrock import BedrockAdapter
+from orion_orchestrator.providers.catalog import (
+    DEFAULT_BASE_URLS,
+    DEFAULT_MODELS,
+    get_provider_spec,
+)
 from orion_orchestrator.providers.cloudflare import CloudflareWorkersAIAdapter
+from orion_orchestrator.providers.cohere import CohereAdapter
 from orion_orchestrator.providers.gemini import GeminiAdapter
 from orion_orchestrator.providers.openai_compatible import OpenAICompatibleAdapter
 from orion_orchestrator.providers.registry import ProviderRegistry
-
-DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-3.1-flash-lite",
-    "groq": "qwen/qwen3.8-27b",
-    "openrouter": "deepseek/deepseek-chat",
-    "cloudflare": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "openai": "gpt-4o",
-    "anthropic": "claude-3-5-sonnet-20241022",
-    "deepseek": "deepseek-chat",
-    "cerebras": "llama3.1-70b",
-    "ollama": "llama3.2:latest",
-}
-
-_DEFAULT_BASE_URLS: dict[str, str] = {
-    "openai": "https://api.openai.com/v1",
-    "groq": "https://api.groq.com/openai/v1",
-    "deepseek": "https://api.deepseek.com/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "cerebras": "https://api.cerebras.ai/v1",
-    "ollama": "http://localhost:11434/v1",
-}
+from orion_orchestrator.providers.vertex_ai import VertexAIAdapter
 
 
 @dataclass(frozen=True)
@@ -49,14 +38,46 @@ class WorkspaceProviderCredential:
     api_key: str
     base_url: str | None = None
     account_id: str | None = None
+    extra_config: dict[str, Any] = field(default_factory=dict)
 
 
 def _build_adapter(credential: WorkspaceProviderCredential) -> ProviderAdapter:
     provider = credential.provider.lower()
+    spec = get_provider_spec(provider)
+    default_model = DEFAULT_MODELS.get(provider, "gpt-4o")
+    extra = credential.extra_config or {}
+
     if provider == "gemini":
-        return GeminiAdapter(api_key=credential.api_key)
+        return GeminiAdapter(api_key=credential.api_key, default_model=default_model)
     if provider == "anthropic":
-        return AnthropicAdapter(api_key=credential.api_key)
+        return AnthropicAdapter(api_key=credential.api_key, default_model=default_model)
+    if provider == "cohere":
+        return CohereAdapter(
+            api_key=credential.api_key,
+            base_url=credential.base_url or DEFAULT_BASE_URLS.get("cohere"),
+            default_model=default_model,
+        )
+    if provider == "azure_openai":
+        return AzureOpenAIAdapter(
+            api_key=credential.api_key,
+            base_url=credential.base_url or str(extra.get("base_url") or ""),
+            api_version=str(extra.get("api_version") or "2024-10-21"),
+            default_model=str(extra.get("deployment") or default_model),
+        )
+    if provider == "bedrock":
+        return BedrockAdapter(
+            api_key=credential.api_key,
+            base_url=credential.base_url,
+            region=credential.account_id or str(extra.get("region") or "us-east-1"),
+            default_model=default_model,
+        )
+    if provider == "vertex_ai":
+        return VertexAIAdapter(
+            api_key=credential.api_key,
+            account_id=credential.account_id or str(extra.get("project_location") or ""),
+            base_url=credential.base_url,
+            default_model=default_model,
+        )
     if provider == "cloudflare":
         cf_account = credential.account_id or os.getenv("CLOUDFLARE_ACCOUNT_ID")
         if not cf_account and credential.base_url and not credential.base_url.startswith("http"):
@@ -64,12 +85,27 @@ def _build_adapter(credential: WorkspaceProviderCredential) -> ProviderAdapter:
         return CloudflareWorkersAIAdapter(
             account_id=cf_account,
             api_token=credential.api_key,
+            default_model=default_model,
         )
+
+    base_url = credential.base_url or DEFAULT_BASE_URLS.get(provider)
+    if not base_url:
+        raise ValueError(f"Provider '{provider}' requires a custom base_url")
+    custom_headers = extra.get("headers") if isinstance(extra.get("headers"), dict) else None
     return OpenAICompatibleAdapter(
         name=provider,
-        base_url=credential.base_url or _DEFAULT_BASE_URLS.get(provider, "https://api.openai.com/v1"),
-        api_key=credential.api_key,
+        base_url=base_url,
+        api_key=credential.api_key if credential.api_key != "__local_no_key__" else None,
+        default_model=(spec.default_model if spec else default_model),
+        custom_headers=custom_headers,
     )
+
+
+def _credential_usable(cred: WorkspaceProviderCredential) -> bool:
+    spec = get_provider_spec(cred.provider.lower())
+    if spec and spec.auth_method == "optional_local":
+        return bool(cred.api_key or cred.base_url)
+    return bool(cred.api_key)
 
 
 def build_workspace_registry(
@@ -78,7 +114,7 @@ def build_workspace_registry(
     """Builds an isolated registry containing only the given workspace credentials."""
     registry = ProviderRegistry(include_environment_defaults=False)
     for credential in credentials:
-        if not credential.api_key:
+        if not _credential_usable(credential):
             continue
         registry.register(_build_adapter(credential))
     return registry
@@ -95,7 +131,7 @@ def build_workspace_gateway(
     Fallback is deliberately empty: an outage in the tenant's provider must never
     silently route prompts or credentials through another tenant or the host env.
     """
-    usable = [c for c in credentials if c.api_key]
+    usable = [c for c in credentials if _credential_usable(c)]
     if not usable:
         return None
 

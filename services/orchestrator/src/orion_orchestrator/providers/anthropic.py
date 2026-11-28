@@ -333,6 +333,16 @@ class AnthropicAdapter:
         except Exception as exc:
             raise self._classify_error(exc) from exc
 
+    async def fetch_remote_models(self) -> list[str]:
+        if not self.api_key:
+            return self.discover_models()
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            res = await client.get(f"{self.base_url}/models", headers=self._get_headers())
+            res.raise_for_status()
+            data = res.json()
+            ids = [str(m["id"]) for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+            return ids or self.discover_models()
+
     async def test_connection(self, model: str | None = None) -> bool:
         try:
             target = model or self.default_model

@@ -7,6 +7,7 @@ import os
 
 from orion_api.auth.crypto import decrypt_token
 from orion_api.db.models import ProviderCredential
+from orion_orchestrator.providers.catalog import get_provider_spec
 from orion_orchestrator.providers.scoped import WorkspaceProviderCredential
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,7 +41,8 @@ async def load_workspace_provider_credentials(
                 type(exc).__name__,
             )
             continue
-        if not api_key:
+        spec = get_provider_spec(row.provider)
+        if not api_key and not (spec and spec.auth_method == "optional_local" and row.base_url):
             continue
         account_id = row.account_id
         if row.provider == "cloudflare" and not account_id:
@@ -48,9 +50,10 @@ async def load_workspace_provider_credentials(
         credentials.append(
             WorkspaceProviderCredential(
                 provider=row.provider,
-                api_key=api_key,
+                api_key=api_key or "__local_no_key__",
                 base_url=row.base_url,
                 account_id=account_id,
+                extra_config=row.extra_config_json or {},
             )
         )
     return credentials

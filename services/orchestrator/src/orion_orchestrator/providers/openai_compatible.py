@@ -330,6 +330,19 @@ class OpenAICompatibleAdapter:
         except Exception as exc:
             raise self._classify_error(exc) from exc
 
+    async def fetch_remote_models(self) -> list[str]:
+        """Query the remote OpenAI-compatible /models endpoint when available."""
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            res = await client.get(f"{self.base_url}/models", headers=self._get_headers())
+            res.raise_for_status()
+            data = res.json()
+            items = data.get("data") if isinstance(data, dict) else data
+            if isinstance(items, list):
+                ids = [str(item["id"]) for item in items if isinstance(item, dict) and item.get("id")]
+                if ids:
+                    return list(dict.fromkeys(ids))
+        return self.discover_models()
+
     async def test_connection(self, model: str | None = None) -> bool:
         """Check availability by querying models list or sending a minimal prompt."""
         try:
@@ -352,28 +365,14 @@ class OpenAICompatibleAdapter:
             return False
 
     def discover_models(self) -> list[str]:
-        """Return popular or recognized models for this provider."""
+        """Return popular or recognized models for this provider from the central catalog."""
+        from orion_orchestrator.providers.catalog import get_provider_spec
+
+        spec = get_provider_spec(self.name.lower())
+        if spec and spec.models:
+            return [m.id for m in spec.models]
         if "groq" in self.name.lower():
-            return [
-                "qwen/qwen3.8-27b",
-                "openai/gpt-oss-120b",
-                "openai/gpt-oss-20b",
-                "llama-3.3-70b-versatile",
-                "llama-3.1-8b-instant",
-                "mixtral-8x7b-32768",
-            ]
-        if "deepseek" in self.name.lower():
-            return ["deepseek-chat", "deepseek-reasoner"]
-        if "cerebras" in self.name.lower():
-            return ["llama3.1-70b", "llama3.1-8b"]
+            return ["qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
         if "ollama" in self.name.lower() or "local" in self.name.lower():
             return ["llama3.2:latest", "qwen2.5-coder:7b", "deepseek-r1:8b", "mistral:latest"]
-        if "openrouter" in self.name.lower():
-            return [
-                "deepseek/deepseek-chat",
-                "anthropic/claude-3.5-sonnet",
-                "meta-llama/llama-3.3-70b-instruct",
-                "openai/gpt-4o",
-            ]
-        # Standard OpenAI
-        return ["gpt-4o", "gpt-4o-mini", "o3-mini", "gpt-4-turbo"]
+        return [self.default_model] if self.default_model else ["gpt-4o", "gpt-4o-mini"]

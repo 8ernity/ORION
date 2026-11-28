@@ -47,6 +47,23 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // Detect desktop Tauri shell vs full browser viewport
   const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const containerClass = isDesktop ? "h-full w-full" : "h-screen w-screen";
+  const [workModeActive, setWorkModeActive] = useState(false);
+
+  React.useEffect(() => {
+    const handleWorkMode = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean }>).detail;
+      setWorkModeActive(Boolean(detail?.active));
+    };
+    window.addEventListener("orion:work-mode", handleWorkMode);
+    return () => window.removeEventListener("orion:work-mode", handleWorkMode);
+  }, []);
+
+  const isWorkspaceRoute =
+    pathname === "/workspace" ||
+    Boolean(pathname?.startsWith("/workspace/")) ||
+    (typeof window !== "undefined" &&
+      (window.location.pathname === "/workspace" || window.location.pathname.startsWith("/workspace/")));
+  const hideGlobalSidebar = isWorkspaceRoute || (workModeActive && (pathname === "/" || !pathname));
 
   // Helper to hash string to hex SHA-256
   const computeSha256Hex = async (str: string): Promise<string> => {
@@ -178,7 +195,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         className={`flex ${containerClass} overflow-hidden`}
         style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
       >
-        <Sidebar />
+        {!hideGlobalSidebar && <Sidebar />}
         <main
           className="flex-1 flex flex-col h-full min-w-0 overflow-hidden"
           style={{ backgroundColor: "var(--orion-bg)" }}

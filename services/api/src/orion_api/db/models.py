@@ -463,6 +463,10 @@ class ProviderCredential(Base):
     encrypted_key: Mapped[str] = mapped_column(Text, nullable=False)
     base_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    extra_config_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_test_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    last_test_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -675,4 +679,55 @@ class DataExportJob(Base):
         DateTime, default=datetime.utcnow, nullable=False, index=True
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SandboxRuntime(Base):
+    """Persistent runtime state for repository-backed IDE sandboxes."""
+
+    __tablename__ = "sandbox_runtimes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    session_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("sessions.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    repo_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    sandbox_id: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    runtime_type: Mapped[str] = mapped_column(String(50), default="local_isolated", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="ready", nullable=False, index=True)
+    workspace_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pinned_commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    branch: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class TerminalSessionRecord(Base):
+    """Persistent metadata for interactive PTY terminal sessions."""
+
+    __tablename__ = "terminal_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    session_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    repo_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    sandbox_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False, index=True)
+    shell: Mapped[str] = mapped_column(String(100), default="sh", nullable=False)
+    cwd: Mapped[str] = mapped_column(String(255), default="/workspace", nullable=False)
+    cols: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
+    rows: Mapped[int] = mapped_column(Integer, default=32, nullable=False)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

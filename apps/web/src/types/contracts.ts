@@ -240,7 +240,44 @@ export interface WorkspaceFileNode {
   type: "file" | "directory";
   size?: number;
   modified?: boolean;
+  git_status?: "M" | "A" | "D" | "U" | null;
   children?: WorkspaceFileNode[];
+}
+
+export interface WorkspaceFileContent {
+  path: string;
+  content: string;
+  size: number;
+  sha256?: string;
+  is_binary?: boolean;
+}
+
+export interface WorkspaceRuntimeStatus {
+  session_id: string;
+  workspace_id: string;
+  repo_id?: string | null;
+  repo_full_name?: string | null;
+  branch?: string | null;
+  pinned_commit_sha?: string | null;
+  sandbox_id?: string | null;
+  sandbox_status: string;
+  runtime_type: string;
+  terminal_available: boolean;
+  terminal_unavailable_reason: string;
+  read_only: boolean;
+}
+
+export interface TerminalSessionInfo {
+  terminal_id: string;
+  workspace_id: string;
+  session_id: string;
+  sandbox_id?: string;
+  status: string;
+  shell: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  exit_code?: number | null;
 }
 
 export interface ExecCommandResult {
@@ -277,12 +314,41 @@ export interface RepoPolicySpec {
   custom_rules: PolicyRule[];
 }
 
+export interface ModelSpecInfo {
+  id: string;
+  display_name: string;
+  context_window: number;
+  supports_streaming: boolean;
+  supports_tool_calls: boolean;
+  supports_structured_output: boolean;
+  supports_vision: boolean;
+  input_cost_per_m: number;
+  output_cost_per_m: number;
+}
+
 export interface ProviderInfo {
   name: string;
+  display_name?: string;
+  category?: string;
+  provider_type?: "native" | "openai_compatible" | string;
+  auth_method?: string;
   available: boolean;
   cooldown_remaining_s: number;
   models: string[];
+  model_specs?: ModelSpecInfo[];
+  default_model?: string;
+  default_base_url?: string | null;
+  allow_custom_base_url?: boolean;
+  supports_discovery?: boolean;
+  supports_extra_config?: boolean;
+  required_fields?: string[];
+  setup_hint?: string;
   has_api_key: boolean;
+  configured_base_url?: string | null;
+  configured_account_id?: string | null;
+  last_tested_at?: string | null;
+  last_test_ok?: boolean | null;
+  last_test_message?: string | null;
 }
 
 export interface RepositorySummary {

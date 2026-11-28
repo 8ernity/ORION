@@ -1,19 +1,15 @@
-"""Model management and provider discovery API endpoints."""
+"""Model management, unified provider catalog, and dynamic discovery API endpoints."""
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import ipaddress
 import logging
 import os
 import socket
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
 
-from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, status
+from orion_api.auth.crypto import decrypt_token, encrypt_token
 from orion_api.auth.dependencies import get_current_user, get_user_workspace_ids, verify_workspace_access
 from orion_api.config import get_settings
 from orion_api.db.models import AuditEvent, ProviderCredential, User, WorkspaceMember
@@ -21,9 +17,16 @@ from orion_api.db.session import get_db
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
 from orion_contracts.models import UserRole
 from orion_orchestrator.providers.base import ModelProviderError
-from orion_orchestrator.providers.registry import get_provider_registry
-from orion_orchestrator.providers.scoped import (
+from orion_orchestrator.providers.catalog import (
     DEFAULT_MODELS,
+    PROVIDER_SPECS,
+    cache_discovered_models,
+    get_cached_discovered_models,
+    get_provider_spec,
+    is_known_provider,
+    validate_provider_endpoint,
+)
+from orion_orchestrator.providers.scoped import (
     WorkspaceProviderCredential,
     build_workspace_registry,
 )
@@ -35,95 +38,54 @@ router = APIRouter(prefix="/api/v1/models", tags=["models"])
 logger = logging.getLogger(__name__)
 
 
-def _get_cipher() -> Fernet:
-    settings = get_settings()
-    # Separate encryption key from auth session secret (Finding OR-11)
-    if settings.credential_encryption_key:
-        key_source = settings.credential_encryption_key.encode("utf-8")
-    else:
-        key_source = b"orion-credential-encryption-isolated-salt:" + settings.session_secret.encode("utf-8")
-    derived_key = base64.urlsafe_b64encode(hashlib.sha256(key_source).digest())
-    return Fernet(derived_key)
-
-
 def encrypt_secret(val: str) -> str:
-    return _get_cipher().encrypt(val.encode("utf-8")).decode("utf-8")
+    return encrypt_token(val)
 
 
 def decrypt_secret(val: str) -> str:
-    return _get_cipher().decrypt(val.encode("utf-8")).decode("utf-8")
+    return decrypt_token(val)
 
 
 def is_safe_provider_url(url_str: str, provider: str, app_env: str) -> tuple[bool, str]:
-    """Validates that a provider URL is safe and not targeting internal networks or metadata endpoints (SSRF)."""
-    parsed = urlparse(url_str)
-    if not parsed.scheme:
-        return False, "URL must include scheme (e.g. https://)"
-
-    # Only ollama in dev/test is permitted http
-    if parsed.scheme.lower() != "https":
-        if provider == "ollama" and app_env in ("development", "test"):
-            pass
-        else:
-            return False, "Only secure HTTPS provider endpoints are allowed."
-
-    hostname = parsed.hostname
-    if not hostname:
-        return False, "Invalid URL hostname."
-    if parsed.username or parsed.password or parsed.fragment:
-        return False, "Provider URLs must not include credentials or fragments."
-    if parsed.scheme not in ("http", "https"):
-        return False, "Unsupported provider URL scheme."
-
-    # Deny localhost unless ollama in dev/test
-    if hostname.lower() in ("localhost", "127.0.0.1", "::1"):
-        if provider == "ollama" and app_env in ("development", "test"):
-            return True, ""
-        return False, "Access to localhost or loopback is blocked."
-
-    allowed_hosts = {
-        "openai": {"api.openai.com"},
-        "groq": {"api.groq.com"},
-        "openrouter": {"openrouter.ai"},
-        "anthropic": {"api.anthropic.com"},
-        "gemini": {"generativelanguage.googleapis.com"},
-        "deepseek": {"api.deepseek.com"},
-        "cerebras": {"api.cerebras.ai"},
-        "cloudflare": {"api.cloudflare.com"},
-    }
-    if hostname.lower() not in allowed_hosts.get(provider, set()):
-        return False, "Endpoint is not an approved host for this provider."
-
-    # Resolve IP and check against private/link-local/metadata ranges
-    try:
-        addr_info = socket.getaddrinfo(hostname, None)
-        for _, _, _, _, sockaddr in addr_info:
-            ip_str = sockaddr[0]
-            ip = ipaddress.ip_address(ip_str)
-            if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                return False, f"Access to private/internal network IP ({ip_str}) is blocked."
-    except Exception as exc:
-        return False, f"DNS resolution failed: {exc}"
-
-    return True, ""
+    """Validates provider base URL against allowlists and SSRF protections."""
+    return validate_provider_endpoint(url_str, provider, app_env, resolver=socket.getaddrinfo)
 
 
-class ModelInfo(BaseModel):
+class ModelSpecInfo(BaseModel):
     id: str
-    name: str
-    provider: str
+    display_name: str
     context_window: int = 128000
-    supports_tools: bool = True
+    supports_streaming: bool = True
+    supports_tool_calls: bool = True
+    supports_structured_output: bool = True
     supports_vision: bool = False
-    is_available: bool = True
+    input_cost_per_m: float = 0.0
+    output_cost_per_m: float = 0.0
 
 
 class ProviderInfo(BaseModel):
     name: str
+    display_name: str
+    category: str
+    provider_type: str
+    auth_method: str
     available: bool
     cooldown_remaining_s: float
     models: list[str]
+    model_specs: list[ModelSpecInfo] = Field(default_factory=list)
+    default_model: str
+    default_base_url: str | None = None
+    allow_custom_base_url: bool = False
+    supports_discovery: bool = True
+    supports_extra_config: bool = False
+    required_fields: list[str] = Field(default_factory=lambda: ["api_key"])
+    setup_hint: str = ""
     has_api_key: bool
+    configured_base_url: str | None = None
+    configured_account_id: str | None = None
+    last_tested_at: str | None = None
+    last_test_ok: bool | None = None
+    last_test_message: str | None = None
 
 
 class TestConnectionRequest(BaseModel):
@@ -133,48 +95,163 @@ class TestConnectionRequest(BaseModel):
     model: str | None = None
     api_key: str | None = None
     base_url: str | None = None
+    extra_config: dict[str, Any] | None = None
 
 
 class ConfigureProviderRequest(BaseModel):
     provider: str
-    api_key: str = Field(..., min_length=1)
+    api_key: str = ""
     workspace_id: str | None = None
     base_url: str | None = None
     account_id: str | None = None
+    extra_config: dict[str, Any] | None = None
 
 
 @router.get("", response_model=list[ProviderInfo])
 async def list_providers(
+    workspace_id: str | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[ProviderInfo]:
-    """Lists all configured model providers, discovery models, and availability status."""
-    registry = get_provider_registry()
-    providers_data = registry.list_providers()
-
+    """Lists all supported AI providers from the central catalog with workspace credential status."""
     user_ws_ids = await get_user_workspace_ids(user.id, db)
-    db_providers = set(
-        (
-            await db.execute(
-                select(ProviderCredential.provider).where(
-                    ProviderCredential.is_active.is_(True),
-                    ProviderCredential.workspace_id.in_(user_ws_ids),
+    target_ws_ids = [workspace_id] if workspace_id and workspace_id in user_ws_ids else user_ws_ids
+
+    cred_rows: dict[str, ProviderCredential] = {}
+    if target_ws_ids:
+        rows = (
+            (
+                await db.execute(
+                    select(ProviderCredential).where(
+                        ProviderCredential.is_active.is_(True),
+                        ProviderCredential.workspace_id.in_(target_ws_ids),
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    return [
-        ProviderInfo(
-            name=p["name"],
-            available=p["name"].lower() in db_providers,
-            cooldown_remaining_s=0,
-            models=p["models"],
-            has_api_key=p["name"].lower() in db_providers,
+        for row in rows:
+            cred_rows[row.provider.lower()] = row
+
+    scope_key = target_ws_ids[0] if target_ws_ids else user.id
+    results: list[ProviderInfo] = []
+    for spec in PROVIDER_SPECS:
+        cred_row = cred_rows.get(spec.provider_id)
+        cached_models = get_cached_discovered_models(spec.provider_id, scope_key)
+        static_models = [m.id for m in spec.models]
+        merged_models = list(dict.fromkeys([*(cached_models or []), *static_models]))
+        configured = cred_row is not None
+        results.append(
+            ProviderInfo(
+                name=spec.provider_id,
+                display_name=spec.display_name,
+                category=spec.category,
+                provider_type=spec.provider_type,
+                auth_method=spec.auth_method,
+                available=configured,
+                cooldown_remaining_s=0.0,
+                models=merged_models or ([spec.default_model] if spec.default_model else []),
+                model_specs=[
+                    ModelSpecInfo(
+                        id=m.id,
+                        display_name=m.display_name,
+                        context_window=m.context_window,
+                        supports_streaming=m.supports_streaming,
+                        supports_tool_calls=m.supports_tool_calls,
+                        supports_structured_output=m.supports_structured_output,
+                        supports_vision=m.supports_vision,
+                        input_cost_per_m=m.input_cost_per_m,
+                        output_cost_per_m=m.output_cost_per_m,
+                    )
+                    for m in spec.models
+                ],
+                default_model=spec.default_model,
+                default_base_url=spec.default_base_url,
+                allow_custom_base_url=spec.allow_custom_base_url,
+                supports_discovery=spec.supports_discovery,
+                supports_extra_config=spec.supports_extra_config,
+                required_fields=list(spec.required_fields),
+                setup_hint=spec.setup_hint,
+                has_api_key=configured,
+                configured_base_url=cred_row.base_url if cred_row else None,
+                configured_account_id=cred_row.account_id if cred_row else None,
+                last_tested_at=cred_row.last_tested_at.isoformat() if cred_row and cred_row.last_tested_at else None,
+                last_test_ok=cred_row.last_test_ok if cred_row else None,
+                last_test_message=cred_row.last_test_message if cred_row else None,
+            )
         )
-        for p in providers_data
-    ]
+    return results
+
+
+@router.post("/{provider}/discover")
+async def discover_provider_models(
+    provider: str,
+    workspace_id: str | None = None,
+    force_refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Discovers available models dynamically for a configured provider with TTL caching."""
+    prov = provider.lower()
+    spec = get_provider_spec(prov)
+    if not spec:
+        raise HTTPException(status_code=400, detail="Unknown model provider")
+
+    workspace_ids = await get_user_workspace_ids(user.id, db)
+    target_ws = workspace_id or (sorted(workspace_ids)[0] if workspace_ids else "")
+    await verify_workspace_access(target_ws, user, db, min_role=UserRole.VIEWER)
+
+    static_models = [m.id for m in spec.models]
+    if not force_refresh:
+        cached = get_cached_discovered_models(prov, target_ws)
+        if cached:
+            return {
+                "provider": prov,
+                "models": cached,
+                "source": "cache",
+                "verified": True,
+            }
+
+    credentials = await load_workspace_provider_credentials(db, target_ws)
+    credential = next((c for c in credentials if c.provider.lower() == prov), None)
+    if credential is None:
+        return {
+            "provider": prov,
+            "models": static_models,
+            "source": "catalog",
+            "verified": False,
+            "message": "No active credential configured; showing curated catalog defaults.",
+        }
+
+    if credential.base_url:
+        safe, reason = is_safe_provider_url(credential.base_url, prov, get_settings().app_env)
+        if not safe:
+            raise HTTPException(status_code=400, detail=f"SSRF_PROHIBITED: {reason}")
+
+    adapter = build_workspace_registry([credential]).get(prov)
+    if adapter is None or not hasattr(adapter, "fetch_remote_models"):
+        return {"provider": prov, "models": static_models, "source": "catalog", "verified": False}
+
+    try:
+        live_models = await adapter.fetch_remote_models()
+        merged = list(dict.fromkeys([*live_models, *static_models]))
+        cache_discovered_models(prov, target_ws, merged)
+        return {
+            "provider": prov,
+            "models": merged,
+            "source": "live",
+            "verified": True,
+        }
+    except Exception as exc:
+        logger.warning("Dynamic discovery failed for provider %s: %s", prov, type(exc).__name__)
+        return {
+            "provider": prov,
+            "models": static_models,
+            "source": "catalog",
+            "verified": False,
+            "message": "Remote model discovery failed; showing curated catalog models.",
+        }
 
 
 @router.post("/test")
@@ -184,16 +261,18 @@ async def test_provider_connection(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     prov = body.provider.lower()
-    if prov not in DEFAULT_MODELS:
+    spec = get_provider_spec(prov)
+    if not spec or prov not in DEFAULT_MODELS:
         raise HTTPException(status_code=400, detail="Unknown model provider")
     workspace_ids = await get_user_workspace_ids(user.id, db)
     workspace_id = body.workspace_id or (sorted(workspace_ids)[0] if workspace_ids else "")
     await verify_workspace_access(workspace_id, user, db, min_role=UserRole.ADMIN)
     credentials = await load_workspace_provider_credentials(db, workspace_id)
-    credential = next((c for c in credentials if c.provider == prov), None)
+    credential = next((c for c in credentials if c.provider.lower() == prov), None)
 
     api_key = (body.api_key.strip() if body.api_key else "") or None
     account_id = (body.account_id.strip() if body.account_id else "") or None
+    base_url = (body.base_url.strip() if body.base_url else "") or None
 
     if prov == "cloudflare":
         if api_key and ":" in api_key and not account_id:
@@ -206,9 +285,19 @@ async def test_provider_connection(
             api_key = os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_API_KEY")
 
     if api_key:
-        credential = WorkspaceProviderCredential(prov, api_key, body.base_url, account_id)
-    elif body.base_url:
-        raise HTTPException(status_code=400, detail="A custom endpoint test requires an explicit API key")
+        credential = WorkspaceProviderCredential(
+            prov,
+            api_key,
+            base_url or (credential.base_url if credential else None),
+            account_id or (credential.account_id if credential else None),
+            body.extra_config or (credential.extra_config if credential else {}),
+        )
+    elif base_url:
+        if spec.auth_method == "optional_local":
+            credential = WorkspaceProviderCredential(prov, "__local_no_key__", base_url, account_id, body.extra_config or {})
+        else:
+            raise HTTPException(status_code=400, detail="A custom endpoint test requires an explicit API key")
+
     if credential is None:
         raise HTTPException(status_code=400, detail="No credential configured in this workspace")
     if credential.base_url:
@@ -218,15 +307,34 @@ async def test_provider_connection(
     adapter = build_workspace_registry([credential]).get(prov)
     if adapter is None:
         raise HTTPException(status_code=400, detail="Provider unavailable")
+
+    ok = False
+    message = "Connection failed"
     try:
         ok = await adapter.test_connection(body.model)
-        return {
-            "provider": prov,
-            "success": ok,
-            "message": "Connection verified" if ok else "Connection failed",
-        }
+        message = "Connection verified" if ok else "Connection failed"
     except ModelProviderError as exc:
-        return {"provider": prov, "success": False, "message": f"Provider connection failed: {exc.category}"}
+        ok = False
+        message = f"Provider connection failed: {exc.category}"
+
+    stored_row = await db.scalar(
+        select(ProviderCredential).where(
+            ProviderCredential.workspace_id == workspace_id,
+            ProviderCredential.provider == prov,
+        )
+    )
+    if stored_row and not body.api_key:
+        stored_row.last_tested_at = datetime.utcnow()
+        stored_row.last_test_ok = ok
+        stored_row.last_test_message = message[:255]
+        await db.commit()
+
+    return {
+        "provider": prov,
+        "success": ok,
+        "message": message,
+        "tested_at": datetime.utcnow().isoformat(),
+    }
 
 
 @router.post("/configure", status_code=status.HTTP_200_OK)
@@ -236,7 +344,6 @@ async def configure_provider(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Dynamically registers, updates, and encrypts API credentials for a provider (Admin only)."""
-    # Authorize via WorkspaceMember role (Finding OR-10)
     user_ws_ids = await get_user_workspace_ids(user.id, db)
     if not user_ws_ids:
         raise HTTPException(
@@ -257,21 +364,31 @@ async def configure_provider(
         )
 
     prov = body.provider.lower()
-    if prov not in DEFAULT_MODELS:
+    spec = get_provider_spec(prov)
+    if not spec or not is_known_provider(prov):
         raise HTTPException(status_code=400, detail="Unknown model provider")
 
-    # SSRF protection on custom URL
-    if body.base_url:
+    base_url = (body.base_url.strip() if body.base_url else "") or None
+    if not base_url and "base_url" in spec.required_fields and spec.default_base_url:
+        base_url = spec.default_base_url
+    if not base_url and "base_url" in spec.required_fields:
+        raise HTTPException(status_code=400, detail=f"{spec.display_name} requires a base_url endpoint.")
+
+    if base_url:
         settings = get_settings()
-        is_safe, reason = is_safe_provider_url(body.base_url, prov, settings.app_env)
+        is_safe, reason = is_safe_provider_url(base_url, prov, settings.app_env)
         if not is_safe:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"SSRF_PROHIBITED: {reason}",
             )
 
-    # Parse and validate credentials
     api_key = body.api_key.strip()
+    if not api_key and spec.auth_method != "optional_local":
+        raise HTTPException(status_code=400, detail="api_key is required for this provider.")
+    if not api_key and spec.auth_method == "optional_local":
+        api_key = "__local_no_key__"
+
     account_id = (body.account_id.strip() if body.account_id else "") or None
     if prov == "cloudflare":
         if ":" in api_key and not account_id:
@@ -281,7 +398,6 @@ async def configure_provider(
         if not account_id:
             account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 
-    # Persist encrypted credential to database scoped by workspace (Finding OR-10, OR-11)
     stmt = select(ProviderCredential).where(
         ProviderCredential.workspace_id == target_ws_id,
         ProviderCredential.provider == prov,
@@ -291,8 +407,9 @@ async def configure_provider(
     enc_key = encrypt_secret(api_key)
     if cred:
         cred.encrypted_key = enc_key
-        cred.base_url = body.base_url
+        cred.base_url = base_url
         cred.account_id = account_id
+        cred.extra_config_json = body.extra_config
         cred.is_active = True
         cred.updated_at = datetime.utcnow()
     else:
@@ -300,8 +417,9 @@ async def configure_provider(
             workspace_id=target_ws_id,
             provider=prov,
             encrypted_key=enc_key,
-            base_url=body.base_url,
+            base_url=base_url,
             account_id=account_id,
+            extra_config_json=body.extra_config,
             is_active=True,
         )
         db.add(cred)
@@ -318,15 +436,12 @@ async def configure_provider(
     )
     await db.commit()
 
-    # Deliberately do NOT mutate the process-global provider registry with this
-    # tenant's key. Runtime callers (worker, session agent) build a scoped
-    # registry from the database for the effective workspace only.
     logger.info(
         "Stored encrypted provider credential for workspace %s provider %s",
         target_ws_id,
         prov,
     )
-    return {"provider": body.provider, "status": "configured"}
+    return {"provider": prov, "status": "configured"}
 
 
 @router.delete("/{provider}", status_code=status.HTTP_200_OK)

@@ -1,22 +1,38 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Check, KeyRound, Loader2, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowDown, ArrowUp, Check, KeyRound, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "../../../lib/api-client";
 import { ProviderInfo } from "../../../types/contracts";
 import { useAuth } from "../../auth/AuthProvider";
 import { useSettingsTheme } from "../../theme/ThemeProvider";
 import { SettingsConfirmDialog, SettingsRow, SettingsSection, SettingsSelect } from "../SettingsPrimitives";
 
+const CATEGORIES = [
+  "All",
+  "Commercial APIs",
+  "Model Routers",
+  "Cloud AI Platforms",
+  "Open-Source Inference",
+  "Local Models",
+  "Custom Endpoints",
+] as const;
+
 export function ModelSettings({ highlightId }: { highlightId?: string | null }) {
   const { user } = useAuth();
   const { preferences, commitUserPreferences } = useSettingsTheme();
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<string>("All");
+  const [configuredOnly, setConfiguredOnly] = useState(false);
+
   const [editingProvider, setEditingProvider] = useState<string | null>(null);
   const [keyInput, setKeyInput] = useState("");
+  const [baseUrlInput, setBaseUrlInput] = useState("");
   const [accountInput, setAccountInput] = useState("");
   const [testing, setTesting] = useState<string | null>(null);
+  const [discovering, setDiscovering] = useState<string | null>(null);
   const [removingProvider, setRemovingProvider] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -37,47 +53,92 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
   const loadProviders = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await api.listProviders();
+      const list = await api.listProviders(primaryWs);
       setProviders(list);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [primaryWs]);
 
   useEffect(() => {
     void loadProviders();
   }, [loadProviders]);
 
-  const handleSaveKey = async (providerName: string) => {
-    if (!keyInput.trim()) return;
+  const filteredProviders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return providers.filter((p) => {
+      if (category !== "All" && (p.category || "Commercial APIs") !== category) return false;
+      if (configuredOnly && !p.has_api_key) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.display_name || "").toLowerCase().includes(q) ||
+        p.models.some((m) => m.toLowerCase().includes(q))
+      );
+    });
+  }, [providers, search, category, configuredOnly]);
+
+  const handleSaveKey = async (p: ProviderInfo) => {
+    if (!keyInput.trim() && p.auth_method !== "optional_local") return;
     setMsg(null);
     try {
-      await api.configureProvider(providerName, keyInput.trim(), undefined, accountInput.trim() || undefined);
+      await api.configureProvider(
+        p.name,
+        keyInput.trim(),
+        baseUrlInput.trim() || undefined,
+        accountInput.trim() || undefined
+      );
       setEditingProvider(null);
       setKeyInput("");
+      setBaseUrlInput("");
       setAccountInput("");
-      setMsg({ ok: true, text: `Encrypted credential saved for ${providerName}. Keys are never returned in plaintext.` });
+      setMsg({
+        ok: true,
+        text: `Encrypted configuration saved for ${p.display_name || p.name}. Keys are never returned in plaintext.`,
+      });
       await loadProviders();
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to save key." });
     }
   };
 
-  const handleTest = async (providerName: string, modelName?: string) => {
-    setTesting(providerName);
+  const handleTest = async (p: ProviderInfo) => {
+    setTesting(p.name);
     try {
-      const res = await api.testProvider(providerName, modelName);
+      const res = await api.testProvider(p.name, p.default_model || p.models[0]);
       setDiagnostics((prev) => ({
         ...prev,
-        [providerName]: { ok: res.success, text: res.message },
+        [p.name]: { ok: res.success, text: res.message },
       }));
     } catch (err) {
       setDiagnostics((prev) => ({
         ...prev,
-        [providerName]: { ok: false, text: err instanceof Error ? err.message : "Connection test failed." },
+        [p.name]: { ok: false, text: err instanceof Error ? err.message : "Connection test failed." },
       }));
     } finally {
       setTesting(null);
+    }
+  };
+
+  const handleDiscover = async (p: ProviderInfo) => {
+    setDiscovering(p.name);
+    try {
+      const res = await api.discoverProviderModels(p.name, primaryWs, true);
+      setDiagnostics((prev) => ({
+        ...prev,
+        [p.name]: {
+          ok: res.verified,
+          text: `Discovered ${res.models.length} model(s) [${res.source}]`,
+        },
+      }));
+      await loadProviders();
+    } catch (err) {
+      setDiagnostics((prev) => ({
+        ...prev,
+        [p.name]: { ok: false, text: err instanceof Error ? err.message : "Discovery failed." },
+      }));
+    } finally {
+      setDiscovering(null);
     }
   };
 
@@ -112,7 +173,7 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
   };
 
   const allModels = providers.flatMap((p) =>
-    p.models.map((m) => ({ value: `${p.name}:${m}`, label: `${p.name}: ${m}` }))
+    p.models.map((m) => ({ value: `${p.name}:${m}`, label: `${p.display_name || p.name}: ${m}` }))
   );
 
   if (loading) {
@@ -192,37 +253,110 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
       </SettingsSection>
 
       <SettingsSection title="Provider Credentials" description="API keys are encrypted at rest with Fernet and never returned in plaintext.">
-        {providers.map((p, idx) => {
-          const diag = diagnostics[p.name];
+        {/* Search & Category Filter */}
+        <div className="mb-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="flex-1 min-w-[200px] flex items-center gap-2 rounded-lg px-3 py-1.5"
+              style={{ backgroundColor: "var(--orion-surface)", border: "1px solid var(--orion-border)" }}
+            >
+              <Search className="h-3.5 w-3.5 opacity-60" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search providers or models..."
+                className="w-full bg-transparent text-xs outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setConfiguredOnly((v) => !v)}
+              className="px-3 py-1.5 rounded-lg text-xs cursor-pointer"
+              style={{
+                backgroundColor: configuredOnly ? "rgba(76,175,116,0.14)" : "var(--orion-surface)",
+                color: configuredOnly ? "#4CAF74" : "var(--orion-text-secondary)",
+                border: "1px solid var(--orion-border)",
+              }}
+            >
+              Configured Only
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className="px-2.5 py-1 rounded-md text-[11px] cursor-pointer"
+                style={{
+                  backgroundColor: category === cat ? "var(--orion-accent-dim)" : "var(--orion-surface)",
+                  color: category === cat ? "var(--orion-accent)" : "var(--orion-text-secondary)",
+                  border: "1px solid var(--orion-border)",
+                }}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredProviders.map((p, idx) => {
+          const diag = diagnostics[p.name] ?? (
+            p.last_tested_at && p.last_test_ok !== null && p.last_test_ok !== undefined
+              ? { ok: Boolean(p.last_test_ok), text: p.last_test_message || "Tested" }
+              : undefined
+          );
           const isEditing = editingProvider === p.name;
+          const needsBaseUrl = Boolean(p.allow_custom_base_url || p.required_fields?.includes("base_url"));
+          const needsAccount = Boolean(
+            p.required_fields?.includes("account_id") ||
+              p.name === "cloudflare" ||
+              p.name === "bedrock" ||
+              p.name === "vertex_ai"
+          );
+
           return (
             <SettingsRow
               key={p.name}
               id={idx === 0 ? "provider-keys" : undefined}
               highlighted={highlightId === "provider-keys" && idx === 0}
-              label={p.name.toUpperCase()}
+              label={`${p.display_name || p.name.toUpperCase()} (${p.category || "Provider"})`}
               description={
                 diag
                   ? diag.text
-                  : `${p.has_api_key ? "Configured (key masked)" : "Not configured"} • Models: ${p.models.slice(0, 2).join(", ")}`
+                  : `${p.has_api_key ? "Configured (key masked)" : "Not configured"} • ${p.models.slice(0, 3).join(", ")}`
               }
               vertical={isEditing}
             >
               {isEditing ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  {p.name === "cloudflare" && (
+                  {needsBaseUrl && (
                     <input
                       type="text"
-                      placeholder="Account ID"
+                      placeholder={p.default_base_url || "https://endpoint.example.com/v1"}
+                      value={baseUrlInput}
+                      onChange={(e) => setBaseUrlInput(e.target.value)}
+                      className="w-60 rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none"
+                      style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
+                    />
+                  )}
+                  {needsAccount && (
+                    <input
+                      type="text"
+                      placeholder={p.name === "bedrock" ? "AWS Region (us-east-1)" : "Account / Project ID"}
                       value={accountInput}
                       onChange={(e) => setAccountInput(e.target.value)}
-                      className="w-40 rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none"
+                      className="w-44 rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none"
                       style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
                     />
                   )}
                   <input
                     type="password"
-                    placeholder={`Enter new ${p.name} API key`}
+                    placeholder={
+                      p.auth_method === "optional_local"
+                        ? "Optional API key"
+                        : `Enter ${p.display_name || p.name} API key`
+                    }
                     value={keyInput}
                     onChange={(e) => setKeyInput(e.target.value)}
                     className="flex-1 min-w-[200px] rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none"
@@ -230,7 +364,7 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
                   />
                   <button
                     type="button"
-                    onClick={() => handleSaveKey(p.name)}
+                    onClick={() => void handleSaveKey(p)}
                     className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
                     style={{ backgroundColor: "var(--orion-accent)", color: "var(--orion-accent-foreground)" }}
                   >
@@ -242,6 +376,8 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
                     onClick={() => {
                       setEditingProvider(null);
                       setKeyInput("");
+                      setBaseUrlInput("");
+                      setAccountInput("");
                     }}
                     className="rounded-lg px-3 py-1.5 text-xs cursor-pointer"
                     style={{ backgroundColor: "var(--orion-surface)" }}
@@ -260,10 +396,22 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
                   >
                     {p.has_api_key ? "Configured" : "Unconfigured"}
                   </span>
+                  {p.supports_discovery !== false && (
+                    <button
+                      type="button"
+                      disabled={discovering === p.name}
+                      onClick={() => void handleDiscover(p)}
+                      className="rounded-lg px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-45 inline-flex items-center gap-1"
+                      style={{ backgroundColor: "var(--orion-surface)", border: "1px solid var(--orion-border)" }}
+                    >
+                      <RefreshCw className={`h-3 w-3 ${discovering === p.name ? "animate-spin" : ""}`} />
+                      <span>Discover</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={!canAdmin || testing === p.name}
-                    onClick={() => handleTest(p.name, p.models[0])}
+                    onClick={() => void handleTest(p)}
                     className="rounded-lg px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-45"
                     style={{ backgroundColor: "var(--orion-surface)", border: "1px solid var(--orion-border)" }}
                   >
@@ -275,6 +423,8 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
                     onClick={() => {
                       setEditingProvider(p.name);
                       setKeyInput("");
+                      setBaseUrlInput(p.configured_base_url || p.default_base_url || "");
+                      setAccountInput(p.configured_account_id || "");
                     }}
                     className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer disabled:opacity-45"
                     style={{ backgroundColor: "var(--orion-surface)", border: "1px solid var(--orion-border)" }}
