@@ -55,7 +55,7 @@ async def repair_finding(
         hits = await asyncio.to_thread(engine.scan_directory, root, str(state.repo_id), [path], coverage=coverage)
         if path not in coverage["files_scanned"]:
             raise ValueError("The affected file could not be scanned.")
-        return hits
+        return list(hits)
 
     before = await inspect()
     hit = next((h for h in before if h.compute_fingerprint(str(state.repo_id)) == finding["fingerprint"]), None)

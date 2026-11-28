@@ -50,7 +50,7 @@ class CIRepairSpecialist:
 
     async def discover_test_command(self, sandbox_id: str, supplied: object) -> list[str]:
         """Discovers a genuine verification command from the checked-out repository."""
-        return await discover_test_command(self.sandbox, sandbox_id, supplied)
+        return list(await discover_test_command(self.sandbox, sandbox_id, supplied))
 
     async def execute(
         self,

@@ -13,6 +13,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+_WIN_SUBPROCESS_KWARGS: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +149,13 @@ def sanitize_secret_text(text: str) -> str:
         flags=re.IGNORECASE,
     )
 
+    # Redact Slack webhooks
+    sanitized = re.sub(
+        r"(https://hooks\.slack\.com/services/)T[a-zA-Z0-9_]+/B[a-zA-Z0-9_]+/[a-zA-Z0-9_]+",
+        r"\1****/****/****",
+        sanitized,
+    )
+
     # Redact Private key contents
     if "-----BEGIN" in sanitized and "PRIVATE KEY-----" in sanitized:
         sanitized = re.sub(
@@ -158,13 +168,55 @@ def sanitize_secret_text(text: str) -> str:
     return sanitized
 
 
+_SYNTHETIC_MARKERS = (
+    "test",
+    "dummy",
+    "mock",
+    "example",
+    "placeholder",
+    "fake",
+    "fixture",
+    "canary",
+    "sample",
+    "xxxx",
+    "aaaa",
+    "0000",
+    "1234",
+    "secret_body",
+)
+
+
+def _is_test_or_doc_path(file_path: str) -> bool:
+    p = Path(file_path)
+    parts_lower = {part.lower() for part in p.parts}
+    if parts_lower & {"tests", "test", "__tests__", "fixtures", "docs", "examples"}:
+        return True
+    name_lower = p.name.lower()
+    if name_lower.startswith("test_") or any(
+        name_lower.endswith(suffix) for suffix in ("_test.py", ".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
+    ):
+        return True
+    return p.suffix.lower() in {".md", ".rst"}
+
+
+def _is_synthetic_secret_match(file_path: str, line: str, matched_text: str) -> bool:
+    if not _is_test_or_doc_path(file_path):
+        return False
+    combined = f"{line} {matched_text}".lower()
+    if any(marker in combined for marker in _SYNTHETIC_MARKERS):
+        return True
+    # Repeated single-character dummy tokens (e.g. 'ghp_aaaaaa...')
+    token_body = matched_text.split("_", 1)[-1] if "_" in matched_text else matched_text
+    return len(set(token_body)) <= 3
+
+
 class SecretScanner:
     """Detects credentials, keys, and tokens with immediate sanitization."""
 
     def scan_file(self, file_path: str, content: str) -> list[FindingRecord]:
         findings: list[FindingRecord] = []
         lines = content.splitlines()
-        in_test = any(part in {"tests", "__tests__", "fixtures"} for part in Path(file_path).parts)
+        in_test_or_doc = _is_test_or_doc_path(file_path)
 
         for idx, line in enumerate(lines, start=1):
             for name, pattern, cwe in SECRET_PATTERNS:
@@ -174,16 +226,38 @@ class SecretScanner:
                     if is_key and line[match.end():].startswith(r"\n[REDACTED SENSITIVE KEY CONTENT]\n-----END PRIVATE KEY-----"):
                         continue
                     sanitized_line = f"{name}: ****"
-                    context = " in test or fixture code" if in_test else ""
+                    synthetic = _is_synthetic_secret_match(file_path, line, match.group(0))
+                    if synthetic:
+                        title = f"Synthetic test or fixture pattern: {name}"
+                        description = (
+                            "[SYNTHETIC_TEST_FIXTURE] A placeholder/fixture credential pattern matched in test or "
+                            "documentation code. Still redacted cleanly; verify no real credential is committed."
+                        )
+                        severity = "info"
+                        confidence = "low"
+                    elif in_test_or_doc:
+                        title = f"Possible {name} in test or fixture code"
+                        description = (
+                            "A credential pattern matched in test or fixture code. "
+                            "Credential validity has not been established."
+                        )
+                        severity = "low"
+                        confidence = "low"
+                    else:
+                        title = f"Possible {name}"
+                        description = "A credential pattern matched. Credential validity has not been established."
+                        severity = "critical"
+                        confidence = "medium"
+
                     findings.append(
                         FindingRecord(
                             category="secret",
-                            scanner="gitleaks",
+                            scanner="orion-secret-patterns",
                             rule_id=f"secret-{name.lower().replace(' ', '-')}",
-                            title=f"Possible {name}{context}",
-                            description=f"A credential pattern matched{context}. Credential validity has not been established.",
-                            severity="critical",
-                            confidence="low" if in_test else "medium",
+                            title=title,
+                            description=description,
+                            severity=severity,
+                            confidence=confidence,
                             file_path=file_path,
                             line_start=idx,
                             line_end=idx,
@@ -616,7 +690,7 @@ class SCAScanner:
                     findings.append(
                             FindingRecord(
                                 category="sca",
-                                scanner="osv",
+                                scanner="orion-dependency-heuristic",
                                 rule_id=f"sca-{adv['cve'].lower()}",
                                 title=f"Vulnerable Dependency: {pkg_name} {version} ({adv['cve']})",
                                 description=adv["description"],
@@ -663,7 +737,7 @@ class SCAScanner:
                     findings.append(
                             FindingRecord(
                                 category="sca",
-                                scanner="npm-audit",
+                                scanner="orion-dependency-heuristic",
                                 rule_id=f"sca-{adv['cve'].lower()}",
                                 title=f"Vulnerable Package: {pkg_name}@{ver_spec} ({adv['cve']})",
                                 description=adv["description"],
@@ -702,7 +776,7 @@ class WorkflowSecurityScanner:
             findings.append(
                 FindingRecord(
                     category="workflow",
-                    scanner="workflow_analyzer",
+                    scanner="orion-workflow-analyzer",
                     rule_id="gha-pwn-request-pr-target",
                     title="Critical GitHub Actions Vulnerability: Pwn Request via pull_request_target",
                     description=(
@@ -741,7 +815,7 @@ class WorkflowSecurityScanner:
                     findings.append(
                         FindingRecord(
                             category="workflow",
-                            scanner="workflow_analyzer",
+                            scanner="orion-workflow-analyzer",
                             rule_id="gha-unpinned-action",
                             title=f"Unpinned GitHub Action: {action_name}@{ref}",
                             description=(
@@ -776,6 +850,246 @@ class SecurityScanningEngine:
         self.sca_scanner = SCAScanner()
         self.workflow_scanner = WorkflowSecurityScanner()
 
+    def _run_external_tools(
+        self,
+        repo_root: Path,
+        enabled: set[str],
+        coverage: dict[str, Any],
+    ) -> list[FindingRecord]:
+        """Runs installed external security CLIs (gitleaks, semgrep, pip-audit, npm audit) safely and reports real tool status."""
+        tool_statuses: dict[str, Any] = {
+            "orion-secret-patterns": {"status": "completed" if "secrets" in enabled else "skipped", "kind": "heuristic"},
+            "native-ast": {"status": "completed" if "sast" in enabled else "skipped", "kind": "ast"},
+            "native-heuristic": {"status": "completed" if "sast" in enabled else "skipped", "kind": "heuristic"},
+            "orion-dependency-heuristic": {"status": "completed" if "sca" in enabled else "skipped", "kind": "heuristic"},
+            "orion-workflow-analyzer": {"status": "completed" if "workflows" in enabled else "skipped", "kind": "heuristic"},
+        }
+        findings: list[FindingRecord] = []
+        root_resolved = repo_root.resolve()
+
+        def _rel(raw_path: str) -> str:
+            try:
+                candidate = Path(raw_path)
+                if candidate.is_absolute():
+                    return candidate.resolve().relative_to(root_resolved).as_posix()
+                return candidate.as_posix()
+            except Exception:
+                return raw_path.replace("\\", "/")
+
+        # 1. Gitleaks (secrets)
+        if "secrets" in enabled:
+            gitleaks_bin = shutil.which("gitleaks")
+            if not gitleaks_bin:
+                tool_statuses["gitleaks"] = {"status": "unavailable", "reason": "binary_not_installed"}
+            else:
+                try:
+                    proc = subprocess.run(
+                        [
+                            gitleaks_bin,
+                            "detect",
+                            "--no-git",
+                            "--source",
+                            str(repo_root),
+                            "--report-format",
+                            "json",
+                            "--report-path",
+                            "-",
+                            "--no-banner",
+                            "--exit-code",
+                            "0",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        **_WIN_SUBPROCESS_KWARGS,
+                    )
+                    if proc.returncode == 0:
+                        items = json.loads(proc.stdout or "[]")
+                        if isinstance(items, list):
+                            for item in items:
+                                if not isinstance(item, dict):
+                                    continue
+                                rel_f = _rel(str(item.get("File", "repository")))
+                                is_syn = _is_synthetic_secret_match(
+                                    rel_f, str(item.get("RuleID", "")), str(item.get("Match", ""))
+                                )
+                                findings.append(
+                                    FindingRecord(
+                                        category="secret",
+                                        scanner="gitleaks",
+                                        rule_id=str(item.get("RuleID") or "gitleaks-secret"),
+                                        title=f"Gitleaks: {item.get('Description') or item.get('RuleID') or 'Secret'}",
+                                        description=(
+                                            "[SYNTHETIC_TEST_FIXTURE] Pattern matched in test/doc context."
+                                            if is_syn
+                                            else "External gitleaks secret pattern matched. Value redacted."
+                                        ),
+                                        severity="info" if is_syn else ("low" if _is_test_or_doc_path(rel_f) else "high"),
+                                        confidence="low" if is_syn else "high",
+                                        file_path=rel_f,
+                                        line_start=int(item.get("StartLine") or 1),
+                                        line_end=int(item.get("EndLine") or item.get("StartLine") or 1),
+                                        sanitized_evidence="Gitleaks match: ****",
+                                        remediation_guidance="Revoke compromised credentials and remove from source.",
+                                        cwe="CWE-798",
+                                    )
+                                )
+                        tool_statuses["gitleaks"] = {"status": "completed", "kind": "external"}
+                    else:
+                        tool_statuses["gitleaks"] = {"status": "error", "exit_code": proc.returncode}
+                except Exception as exc:
+                    tool_statuses["gitleaks"] = {"status": "error", "reason": type(exc).__name__}
+
+        # 2. Semgrep (SAST)
+        if "sast" in enabled:
+            semgrep_bin = shutil.which("semgrep")
+            if not semgrep_bin:
+                tool_statuses["semgrep"] = {"status": "unavailable", "reason": "binary_not_installed"}
+            else:
+                try:
+                    proc = subprocess.run(
+                        [semgrep_bin, "scan", "--json", "--quiet", str(repo_root)],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        **_WIN_SUBPROCESS_KWARGS,
+                    )
+                    if proc.returncode in (0, 1) and proc.stdout.strip():
+                        parsed = json.loads(proc.stdout)
+                        for res in parsed.get("results", []):
+                            extra = res.get("extra", {})
+                            rel_f = _rel(str(res.get("path", "repository")))
+                            sev_raw = str(extra.get("severity", "WARNING")).lower()
+                            sev = "high" if sev_raw == "error" else ("medium" if sev_raw == "warning" else "low")
+                            findings.append(
+                                FindingRecord(
+                                    category="sast",
+                                    scanner="semgrep",
+                                    rule_id=str(res.get("check_id") or "semgrep-rule"),
+                                    title=f"Semgrep: {res.get('check_id', 'Finding')}",
+                                    description=str(extra.get("message") or "Static analysis finding from Semgrep."),
+                                    severity=sev,
+                                    confidence="high",
+                                    file_path=rel_f,
+                                    line_start=int(res.get("start", {}).get("line") or 1),
+                                    line_end=int(res.get("end", {}).get("line") or 1),
+                                    sanitized_evidence=sanitize_secret_text(str(extra.get("lines") or "")[:300]),
+                                    remediation_guidance="Inspect and remediate according to the Semgrep rule.",
+                                )
+                            )
+                        tool_statuses["semgrep"] = {"status": "completed", "kind": "external"}
+                    else:
+                        tool_statuses["semgrep"] = {"status": "error", "exit_code": proc.returncode}
+                except Exception as exc:
+                    tool_statuses["semgrep"] = {"status": "error", "reason": type(exc).__name__}
+
+        # 3. External SCA tools (pip-audit / npm audit on lockfiles only)
+        if "sca" in enabled:
+            pip_audit_bin = shutil.which("pip-audit")
+            req_files = [
+                Path(f) for f in coverage.get("files_scanned", [])
+                if Path(f).name.lower() in {"requirements.txt", "requirements-dev.txt"}
+            ]
+            if not req_files:
+                tool_statuses["pip-audit"] = {"status": "skipped", "reason": "no_requirements_manifest"}
+            elif not pip_audit_bin:
+                tool_statuses["pip-audit"] = {"status": "unavailable", "reason": "binary_not_installed"}
+            else:
+                try:
+                    for rel_req in req_files[:3]:
+                        proc = subprocess.run(
+                            [pip_audit_bin, "-r", str(repo_root / rel_req), "-f", "json", "--progress-spinner", "off"],
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            **_WIN_SUBPROCESS_KWARGS,
+                        )
+                        if proc.stdout.strip().startswith(("{", "[")):
+                            audit_data = json.loads(proc.stdout)
+                            deps = audit_data.get("dependencies", []) if isinstance(audit_data, dict) else audit_data
+                            for dep in deps:
+                                for vuln in dep.get("vulns", []):
+                                    vid = str(vuln.get("id") or "PYSEC")
+                                    findings.append(
+                                        FindingRecord(
+                                            category="sca",
+                                            scanner="pip-audit",
+                                            rule_id=f"pip-audit-{vid.lower()}",
+                                            title=f"pip-audit: {dep.get('name')}=={dep.get('version')} ({vid})",
+                                            description=str(vuln.get("description") or "PyPI advisory reported by pip-audit."),
+                                            severity="high",
+                                            confidence="high",
+                                            file_path=rel_req.as_posix(),
+                                            cve=vid,
+                                            cwe="CWE-1395",
+                                            sanitized_evidence=f"{dep.get('name')}=={dep.get('version')}",
+                                            remediation_guidance=f"Upgrade to fix versions: {', '.join(vuln.get('fix_versions', [])) or 'latest patched release'}.",
+                                        )
+                                    )
+                    tool_statuses["pip-audit"] = {"status": "completed", "kind": "external"}
+                except Exception as exc:
+                    tool_statuses["pip-audit"] = {"status": "error", "reason": type(exc).__name__}
+
+            npm_bin = shutil.which("npm")
+            lock_dirs = [
+                (repo_root / f).parent
+                for f in coverage.get("files_scanned", [])
+                if Path(f).name.lower() == "package-lock.json"
+            ]
+            if not lock_dirs:
+                tool_statuses["npm-audit"] = {"status": "skipped", "reason": "no_package_lockfile"}
+            elif not npm_bin:
+                tool_statuses["npm-audit"] = {"status": "unavailable", "reason": "binary_not_installed"}
+            else:
+                try:
+                    for lock_dir in lock_dirs[:3]:
+                        proc = subprocess.run(
+                            [npm_bin, "audit", "--json", "--package-lock-only"],
+                            cwd=str(lock_dir),
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            **_WIN_SUBPROCESS_KWARGS,
+                        )
+                        if proc.stdout.strip().startswith("{"):
+                            audit_json = json.loads(proc.stdout)
+                            vulns = audit_json.get("vulnerabilities", {})
+                            rel_lock = _rel(str(lock_dir / "package-lock.json"))
+                            if isinstance(vulns, dict):
+                                for pkg_name, vdata in vulns.items():
+                                    if not isinstance(vdata, dict):
+                                        continue
+                                    sev = str(vdata.get("severity") or "medium").lower()
+                                    if sev not in {"critical", "high", "medium", "low", "info"}:
+                                        sev = "medium"
+                                    findings.append(
+                                        FindingRecord(
+                                            category="sca",
+                                            scanner="npm-audit",
+                                            rule_id=f"npm-audit-{pkg_name}",
+                                            title=f"npm audit: {pkg_name} ({sev})",
+                                            description="npm audit advisory reported on package-lock.json.",
+                                            severity=sev,
+                                            confidence="high",
+                                            file_path=rel_lock,
+                                            cwe="CWE-1395",
+                                            sanitized_evidence=f'"{pkg_name}": "{vdata.get("range", "*")}"',
+                                            remediation_guidance="Run npm audit fix or upgrade affected dependency.",
+                                        )
+                                    )
+                    tool_statuses["npm-audit"] = {"status": "completed", "kind": "external"}
+                except Exception as exc:
+                    tool_statuses["npm-audit"] = {"status": "error", "reason": type(exc).__name__}
+
+        coverage["tools"] = tool_statuses
+        unavailable = [name for name, st in tool_statuses.items() if st.get("status") == "unavailable"]
+        if unavailable:
+            coverage["limitations"].append(
+                f"External security CLIs unavailable on this host ({', '.join(sorted(unavailable))}); "
+                "results for those checks rely on ORION built-in pattern/AST rules."
+            )
+        return findings
+
     def scan_directory(
         self,
         repo_root: Path,
@@ -785,12 +1099,24 @@ class SecurityScanningEngine:
         active_scanners: list[str] | None = None,
         coverage: dict[str, Any] | None = None,
         expected_blobs: dict[str, str] | None = None,
+        run_external_tools: bool = True,
     ) -> list[FindingRecord]:
         """Scans all eligible files in repo_root and returns deduplicated FindingRecords."""
         all_findings: list[FindingRecord] = []
         enabled = set(active_scanners if active_scanners is not None else ["sast", "sca", "secrets", "workflows"])
-        if coverage is not None:
-            coverage.update({"files_scanned": [], "files_skipped": [], "scanners": sorted(enabled), "limitations": ["Native rules are heuristic leads, not proof of exploitability.", "Dependency checks use a limited offline advisory set; not a complete CVE audit."]})
+        cov = coverage if coverage is not None else {}
+        cov.update(
+            {
+                "files_scanned": [],
+                "files_skipped": [],
+                "scanners": sorted(enabled),
+                "tools": {},
+                "limitations": [
+                    "ORION built-in rules are heuristic/AST leads, not proof of runtime exploitability.",
+                    "Built-in dependency checks use a bounded offline advisory catalog unless pip-audit/npm-audit execute.",
+                ],
+            }
+        )
         ignore_dirs = {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache", ".next", "dist", "build"}
 
         # Collect target file paths
@@ -819,23 +1145,19 @@ class SecurityScanningEngine:
                     continue
                 stat = p.stat()
                 if stat.st_size > max_file_size_bytes or stat.st_size == 0:
-                    if coverage is not None:
-                        coverage["files_skipped"].append(rel_path)
+                    cov["files_skipped"].append(rel_path)
                     continue
                 data = p.read_bytes()
                 if expected_blobs is not None:
                     digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
                     if expected_blobs.get(rel_path) != digest:
-                        if coverage is not None:
-                            coverage["files_skipped"].append(rel_path)
+                        cov["files_skipped"].append(rel_path)
                         continue
                 content = data.decode("utf-8")
             except Exception:
-                if coverage is not None:
-                    coverage["files_skipped"].append(rel_path)
+                cov["files_skipped"].append(rel_path)
                 continue
-            if coverage is not None:
-                coverage["files_scanned"].append(rel_path)
+            cov["files_scanned"].append(rel_path)
 
             ext = p.suffix.lower()
             name = p.name.lower()
@@ -857,6 +1179,9 @@ class SecurityScanningEngine:
             # 4. CI/CD workflow security
             if "workflows" in enabled and ".github/workflows" in rel_path and ext in (".yml", ".yaml"):
                 all_findings.extend(self.workflow_scanner.scan_workflow(rel_path, content))
+
+        if run_external_tools and changed_files_only is None:
+            all_findings.extend(self._run_external_tools(repo_root, enabled, cov))
 
         return all_findings
 

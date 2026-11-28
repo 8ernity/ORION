@@ -89,6 +89,15 @@ export function BackendConnectionModal({
             </button>
           </div>
 
+          {targetUrl.trim().replace(/\/+$/, "") !== currentUrl.trim().replace(/\/+$/, "") && (
+            <div className="flex items-start gap-2 rounded-lg border border-[#F59E0B]/30 bg-[#451A03]/25 p-2.5 text-xs text-[#FCD34D]">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+              <span>
+                Switching backends clears the current desktop session and requires signing in against the new server.
+              </span>
+            </div>
+          )}
+
           {error && (
             <div className="flex items-start gap-2 rounded-lg border border-[#EF4444]/30 bg-[#450A0A]/20 p-2.5 text-xs text-[#FCA5A5]">
               <AlertTriangle className="h-4 w-4 shrink-0 text-[#EF4444]" />

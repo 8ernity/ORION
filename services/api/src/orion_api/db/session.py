@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from orion_api.config import get_settings
+from orion_api.config import get_settings, normalize_database_url
 from orion_api.db.models import Base
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -21,8 +21,8 @@ def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
         settings = get_settings()
-        # For testing, if sqlite url is passed or fallback
-        url = settings.database_url
+        # Normalize Render/managed postgres:// & postgresql:// URIs to postgresql+asyncpg://
+        url = normalize_database_url(settings.database_url)
         if url.startswith("sqlite"):
             _engine = create_async_engine(url, echo=False)
         else:

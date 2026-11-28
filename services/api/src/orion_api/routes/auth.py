@@ -2,9 +2,11 @@
 
 import hashlib
 import hmac
+import html
+import json
 import secrets
 from datetime import datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
@@ -15,7 +17,7 @@ from orion_api.config import get_settings
 from orion_api.db.models import OAuthState, User, Workspace, WorkspaceMember
 from orion_api.db.session import get_db
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -68,13 +70,14 @@ class LoginResponse(BaseModel):
 
 
 class DesktopPairingInitiateRequest(BaseModel):
-    client_challenge: str = Field(..., min_length=32, max_length=128)
+    client_challenge: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$")
 
 
 class DesktopPairingInitiateResponse(BaseModel):
     pairing_id: str
     authorize_url: str
     expires_in_seconds: int = 300
+    client_secret: str
 
 
 class DesktopPairingAuthorizeRequest(BaseModel):
@@ -88,8 +91,9 @@ class DesktopPairingAuthorizeResponse(BaseModel):
 
 class DesktopPairingExchangeRequest(BaseModel):
     pairing_id: str
-    client_nonce: str
-    code: str | None = None
+    client_nonce: str = Field(..., min_length=16, max_length=256)
+    code: str = Field(..., min_length=16, max_length=256)
+    client_secret: str = Field(..., min_length=16, max_length=256)
 
 
 @router.get("/me", response_model=CurrentUserResponse)
@@ -270,17 +274,29 @@ async def sync_supabase_session(
     )
 
 
+def _parse_pairing_uuid(pairing_id: str) -> str:
+    """Validates and normalizes a desktop pairing identifier as a canonical UUID."""
+    try:
+        return str(UUID(pairing_id.strip()))
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="INVALID_PAIRING_ID: pairing_id must be a valid UUID.",
+        ) from exc
+
+
 @router.get("/callback", response_class=HTMLResponse)
-async def auth_callback() -> str:
+async def auth_callback() -> HTMLResponse:
     """OAuth callback receiver that processes token fragments and synchronizes session."""
-    return """<!DOCTYPE html>
+    csp_nonce = secrets.token_urlsafe(16)
+    html_body = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <title>ORION Authentication</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
-    body {
+    body {{
       background-color: #121212;
       color: #ECECEC;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -291,18 +307,18 @@ async def auth_callback() -> str:
       margin: 0;
       padding: 16px;
       box-sizing: border-box;
-    }
-    .card {
+    }}
+    .card {{
       background: #1C1C1C;
       border: 1px solid #303030;
       border-radius: 20px;
       padding: 36px 32px;
       text-align: center;
-      max-width: 420px;
+      max-width: 440px;
       width: 100%;
       box-shadow: 0 20px 40px rgba(0,0,0,0.6);
-    }
-    .icon-wrap {
+    }}
+    .icon-wrap {{
       width: 56px;
       height: 56px;
       margin: 0 auto 20px;
@@ -312,26 +328,26 @@ async def auth_callback() -> str:
       display: flex;
       align-items: center;
       justify-content: center;
-    }
-    .icon-wrap svg {
+    }}
+    .icon-wrap svg {{
       width: 28px;
       height: 28px;
       color: #4ADE80;
-    }
-    h2 {
+    }}
+    h2 {{
       font-size: 20px;
       font-weight: 700;
       margin: 0 0 10px;
       color: #F5F5F5;
       letter-spacing: -0.01em;
-    }
-    p {
+    }}
+    p {{
       font-size: 13px;
       color: #949494;
       line-height: 1.6;
-      margin: 0 0 24px;
-    }
-    .user-pill {
+      margin: 0 0 20px;
+    }}
+    .user-pill {{
       display: inline-block;
       padding: 6px 14px;
       border-radius: 9999px;
@@ -340,9 +356,26 @@ async def auth_callback() -> str:
       color: #ECECEC;
       font-size: 12px;
       font-weight: 500;
-      margin-bottom: 24px;
-    }
-    .btn {
+      margin-bottom: 20px;
+    }}
+    .code-box {{
+      display: none;
+      margin: 0 0 18px;
+      padding: 12px;
+      border-radius: 12px;
+      background: #141414;
+      border: 1px solid #333333;
+      text-align: left;
+    }}
+    .code-box code {{
+      display: block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      color: #4ADE80;
+      word-break: break-all;
+      margin-top: 6px;
+    }}
+    .btn {{
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -358,9 +391,15 @@ async def auth_callback() -> str:
       transition: background-color 0.15s ease;
       width: 100%;
       box-sizing: border-box;
-    }
-    .btn:hover { background: #2EA043; }
-    .spinner {
+      margin-top: 8px;
+    }}
+    .btn:hover {{ background: #2EA043; }}
+    .btn-secondary {{
+      background: #262626;
+      border: 1px solid #383838;
+      color: #ECECEC;
+    }}
+    .spinner {{
       border: 3px solid #333333;
       border-top: 3px solid #4CAF74;
       border-radius: 50%;
@@ -368,8 +407,8 @@ async def auth_callback() -> str:
       height: 32px;
       animation: spin 0.8s linear infinite;
       margin: 0 auto 20px;
-    }
-    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    }}
+    @keyframes spin {{ 0% {{ transform: rotate(0deg); }} 100% {{ transform: rotate(360deg); }} }}
   </style>
 </head>
 <body>
@@ -388,71 +427,110 @@ async def auth_callback() -> str:
       </div>
       <h2>Signed In Successfully!</h2>
       <div id="userPill" class="user-pill"></div>
-      <p>You can now return to the ORION Desktop App. Your workspace session is active and ready.</p>
-      <button class="btn" onclick="window.close()">Close Window</button>
+      <p id="statusDesc">You can now return to the ORION Desktop App. Your workspace session is active and ready.</p>
+      <div id="codeBox" class="code-box">
+        <div style="font-size:11px; color:#949494;">One-Time Desktop Verification Code (paste in Desktop if it did not open automatically):</div>
+        <code id="oneTimeCodeText"></code>
+        <button id="copyCodeBtn" class="btn btn-secondary" type="button">Copy Verification Code</button>
+      </div>
+      <button id="closeBtn" class="btn" type="button">Close Window</button>
     </div>
   </div>
 
-  <script>
-    (async function() {
-      try {
+  <script nonce="{csp_nonce}">
+    (async function() {{
+      const closeBtn = document.getElementById('closeBtn');
+      const copyCodeBtn = document.getElementById('copyCodeBtn');
+      if (closeBtn) {{
+        closeBtn.addEventListener('click', function() {{ window.close(); }});
+      }}
+      try {{
         const hash = window.location.hash.startsWith('#') ? window.location.hash.substring(1) : window.location.hash;
         const queryParams = new URLSearchParams(window.location.search);
         const hashParams = new URLSearchParams(hash);
         const accessToken = hashParams.get('access_token') || queryParams.get('access_token');
+        const requestedPairingId = queryParams.get('pairing_id');
 
-        if (accessToken) {
-          const res = await fetch('/auth/supabase/sync', {
+        if (accessToken) {{
+          const res = await fetch('/auth/supabase/sync', {{
             method: 'POST',
-            headers: {
+            headers: {{
               'Content-Type': 'application/json',
               'Authorization': 'Bearer ' + accessToken
-            },
-            body: JSON.stringify({ access_token: accessToken })
-          });
+            }},
+            body: JSON.stringify({{ access_token: accessToken }})
+          }});
           const data = await res.json();
           const name = data?.user?.display_name || data?.user?.email || 'ORION User';
           document.getElementById('loadingState').style.display = 'none';
           document.getElementById('userPill').textContent = 'Signed in as: ' + name;
           document.getElementById('successState').style.display = 'block';
 
-          try {
-            const pairRes = await fetch('/auth/desktop/pairing/complete-pending', {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(data.csrf_token ? { 'X-CSRF-Token': data.csrf_token } : {})
-              },
-              body: JSON.stringify({ pairing_id: queryParams.get('pairing_id') || null })
-            });
-            if (pairRes.ok) {
-              const pairData = await pairRes.json().catch(() => null);
-              if (pairData?.one_time_code && pairData?.pairing_id) {
-                window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(pairData.one_time_code) + '&state=' + encodeURIComponent(pairData.pairing_id);
-              }
-            }
-          } catch (e) {}
-
-          try {
-            if (queryParams.get('code')) {
-              window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(queryParams.get('code')) + '&state=' + encodeURIComponent(queryParams.get('state') || '');
-            }
-          } catch (e) {}
-        } else {
+          if (requestedPairingId) {{
+            try {{
+              const pairRes = await fetch('/auth/desktop/pairing/complete-pending', {{
+                method: 'POST',
+                credentials: 'include',
+                headers: {{
+                  'Content-Type': 'application/json',
+                  ...(data.csrf_token ? {{ 'X-CSRF-Token': data.csrf_token }} : {{}})
+                }},
+                body: JSON.stringify({{ pairing_id: requestedPairingId }})
+              }});
+              if (pairRes.ok) {{
+                const pairData = await pairRes.json().catch(() => null);
+                if (pairData?.one_time_code && pairData?.pairing_id) {{
+                  const codeBox = document.getElementById('codeBox');
+                  const codeText = document.getElementById('oneTimeCodeText');
+                  if (codeText && codeBox) {{
+                    codeText.textContent = pairData.one_time_code;
+                    codeBox.style.display = 'block';
+                    if (copyCodeBtn) {{
+                      copyCodeBtn.addEventListener('click', async function() {{
+                        try {{
+                          await navigator.clipboard.writeText(pairData.one_time_code);
+                          copyCodeBtn.textContent = 'Copied!';
+                        }} catch (e) {{}}
+                      }});
+                    }}
+                  }}
+                  window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(pairData.one_time_code) + '&state=' + encodeURIComponent(pairData.pairing_id);
+                }}
+              }} else {{
+                const pairErr = await pairRes.json().catch(() => ({{}}));
+                document.getElementById('statusDesc').textContent =
+                  'Desktop pairing authorization failed: ' + (pairErr.detail || 'Invalid or expired pairing request.');
+              }}
+            }} catch (e) {{
+              document.getElementById('statusDesc').textContent =
+                'Network error completing desktop pairing. Please retry from ORION Desktop.';
+            }}
+          }}
+        }} else {{
           document.getElementById('loadingState').style.display = 'none';
           document.getElementById('userPill').textContent = 'Workspace Connected';
           document.getElementById('successState').style.display = 'block';
-        }
-      } catch (err) {
+        }}
+      }} catch (err) {{
         document.getElementById('loadingState').style.display = 'none';
-        document.getElementById('userPill').textContent = 'Authentication Complete';
+        document.getElementById('userPill').textContent = 'Authentication Error';
+        document.getElementById('statusDesc').textContent = 'Failed to synchronize session cleanly.';
         document.getElementById('successState').style.display = 'block';
-      }
-    })();
+      }}
+    }})();
   </script>
 </body>
 </html>"""
+    return HTMLResponse(
+        content=html_body,
+        headers={
+            "Content-Security-Policy": (
+                f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{csp_nonce}'; "
+                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/desktop/pairing/initiate", response_model=DesktopPairingInitiateResponse)
@@ -465,10 +543,17 @@ async def initiate_desktop_pairing(
     state_key = f"pair_{pairing_id}"
     expires_at = datetime.utcnow() + timedelta(seconds=300)
 
+    client_secret = secrets.token_urlsafe(32)
+    client_token_hash = hashlib.sha256(client_secret.encode("utf-8")).hexdigest()
+    verifier_record = json.dumps(
+        {"ch": req.client_challenge.lower(), "cth": client_token_hash},
+        separators=(",", ":"),
+    )
+
     state_record = OAuthState(
         id=str(uuid4()),
         state=state_key,
-        code_verifier=req.client_challenge,
+        code_verifier=verifier_record,
         expires_at=expires_at,
     )
     db.add(state_record)
@@ -478,17 +563,20 @@ async def initiate_desktop_pairing(
         pairing_id=pairing_id,
         authorize_url=f"/auth/desktop/pairing?pairing_id={pairing_id}",
         expires_in_seconds=300,
+        client_secret=client_secret,
     )
 
 
 @router.get("/desktop/pairing", response_class=HTMLResponse)
 async def desktop_pairing_page(
+    request: Request,
     pairing_id: str = Query(...),
     user: User | None = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Renders the browser-based desktop pairing approval interface."""
-    state_key = f"pair_{pairing_id}"
+    normalized_pid = _parse_pairing_uuid(pairing_id)
+    state_key = f"pair_{normalized_pid}"
     stmt = select(OAuthState).where(OAuthState.state == state_key)
     res = await db.execute(stmt)
     state_record = res.scalar_one_or_none()
@@ -499,23 +587,37 @@ async def desktop_pairing_page(
             <h2>Pairing Expired or Invalid</h2><p>This pairing request has expired or is invalid. Please return to ORION Desktop and retry.</p>
             </body></html>""",
             status_code=400,
+            headers={"Cache-Control": "no-store"},
         )
 
-    user_name = user.display_name if user else "Not Signed In"
-    user_email = user.email or "" if user else ""
+    safe_user_name = html.escape(user.display_name) if user else "Not Signed In"
+    safe_user_email = html.escape(user.email) if user and user.email else ""
+    identity_badge = f"{safe_user_name} ({safe_user_email})" if safe_user_email else safe_user_name
+    csrf_token = request.cookies.get("orion_csrf") or ""
+    csp_nonce = secrets.token_urlsafe(16)
+    safe_context_json = json.dumps(
+        {
+            "pairingId": normalized_pid,
+            "csrfToken": csrf_token,
+            "signedIn": user is not None,
+        }
+    ).replace("</", "<\\/")
 
-    html = f"""<!DOCTYPE html>
+    html_body = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>Authorize ORION Desktop</title>
   <style>
     body {{ background: #121212; color: #ECECEC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
-    .card {{ background: #1C1C1C; border: 1px solid #303030; border-radius: 16px; padding: 36px 32px; max-width: 420px; width: 100%; box-shadow: 0 20px 40px rgba(0,0,0,0.6); text-align: center; }}
-    .btn {{ display: inline-flex; align-items: center; justify-content: center; background: #238636; color: #fff; padding: 12px 24px; border-radius: 12px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; width: 100%; box-sizing: border-box; margin-top: 16px; }}
+    .card {{ background: #1C1C1C; border: 1px solid #303030; border-radius: 16px; padding: 36px 32px; max-width: 440px; width: 100%; box-shadow: 0 20px 40px rgba(0,0,0,0.6); text-align: center; }}
+    .btn {{ display: inline-flex; align-items: center; justify-content: center; background: #238636; color: #fff; padding: 12px 24px; border-radius: 12px; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; width: 100%; box-sizing: border-box; margin-top: 12px; }}
     .btn:hover {{ background: #2EA043; }}
+    .btn:disabled {{ opacity: 0.5; cursor: not-allowed; }}
     .btn-secondary {{ background: #262626; border: 1px solid #383838; color: #ECECEC; }}
     .user-pill {{ display: inline-block; padding: 6px 14px; border-radius: 9999px; background: #262626; border: 1px solid #383838; font-size: 12px; margin: 12px 0 20px; }}
+    .code-box {{ display: none; margin: 16px 0; padding: 12px; border-radius: 12px; background: #141414; border: 1px solid #333333; text-align: left; }}
+    .code-box code {{ display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; color: #4ADE80; word-break: break-all; margin-top: 6px; }}
   </style>
 </head>
 <body>
@@ -523,51 +625,139 @@ async def desktop_pairing_page(
     <h2>Authorize ORION Desktop</h2>
     <p style="color:#949494; font-size:13px;">Allow ORION Desktop Application to access your workspaces and repositories.</p>
     <div id="authContent">
-      <div class="user-pill">{user_name} {f'({user_email})' if user_email else ''}</div>
-      <button class="btn" id="authorizeBtn" onclick="doAuthorize()">Authorize Desktop Application</button>
+      <div class="user-pill">{identity_badge}</div>
+      <div id="errorBox" style="display:none;color:#F87171;font-size:12px;margin-bottom:12px;"></div>
+      <button class="btn" id="authorizeBtn" type="button" {"disabled" if user is None else ""}>
+        {"Sign In via ORION Web First" if user is None else "Authorize Desktop Application"}
+      </button>
     </div>
     <div id="resultContent" style="display:none; margin-top:20px;">
       <h3 style="color:#4ADE80;">Desktop Paired Successfully!</h3>
-      <p style="color:#949494; font-size:13px;">You can now close this browser tab and return to ORION Desktop.</p>
-      <button class="btn btn-secondary" onclick="window.close()">Close Window</button>
+      <p style="color:#949494; font-size:13px;">ORION Desktop has been authorized. You may copy this one-time verification code if the Desktop window did not open automatically.</p>
+      <div id="codeBox" class="code-box">
+        <div style="font-size:11px; color:#949494;">One-Time Verification Code:</div>
+        <code id="oneTimeCodeText"></code>
+        <button id="copyCodeBtn" class="btn btn-secondary" type="button">Copy Verification Code</button>
+      </div>
+      <button class="btn btn-secondary" id="closeWindowBtn" type="button">Close Window</button>
     </div>
   </div>
-  <script>
-    async function doAuthorize() {{
+  <script nonce="{csp_nonce}" id="pairingContext" type="application/json">{safe_context_json}</script>
+  <script nonce="{csp_nonce}">
+    (function() {{
+      const ctxEl = document.getElementById('pairingContext');
+      const ctx = JSON.parse(ctxEl ? ctxEl.textContent || '{{}}' : '{{}}');
       const btn = document.getElementById('authorizeBtn');
-      btn.disabled = true;
-      btn.textContent = 'Authorizing...';
-      try {{
-        const res = await fetch('/auth/desktop/pairing/authorize', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ pairing_id: '{pairing_id}' }})
-        }});
-        if (!res.ok) {{
-          const err = await res.json().catch(() => ({{ detail: 'Authorization failed' }}));
-          alert(err.detail || 'Authorization failed. Please ensure you are logged into ORION in this browser.');
+      const closeBtn = document.getElementById('closeWindowBtn');
+      const copyCodeBtn = document.getElementById('copyCodeBtn');
+      const errBox = document.getElementById('errorBox');
+      if (closeBtn) {{
+        closeBtn.addEventListener('click', function() {{ window.close(); }});
+      }}
+      if (!btn || !ctx.signedIn) return;
+      btn.addEventListener('click', async function() {{
+        btn.disabled = true;
+        btn.textContent = 'Authorizing...';
+        if (errBox) errBox.style.display = 'none';
+        try {{
+          const res = await fetch('/auth/desktop/pairing/authorize', {{
+            method: 'POST',
+            credentials: 'include',
+            headers: {{
+              'Content-Type': 'application/json',
+              ...(ctx.csrfToken ? {{ 'X-CSRF-Token': ctx.csrfToken }} : {{}})
+            }},
+            body: JSON.stringify({{ pairing_id: ctx.pairingId }})
+          }});
+          if (!res.ok) {{
+            const err = await res.json().catch(() => ({{ detail: 'Authorization failed' }}));
+            if (errBox) {{
+              errBox.textContent = err.detail || 'Authorization failed. Please ensure you are logged into ORION in this browser.';
+              errBox.style.display = 'block';
+            }}
+            btn.disabled = false;
+            btn.textContent = 'Retry Authorization';
+            return;
+          }}
+          const data = await res.json();
+          document.getElementById('authContent').style.display = 'none';
+          document.getElementById('resultContent').style.display = 'block';
+          if (data.one_time_code) {{
+            const codeBox = document.getElementById('codeBox');
+            const codeText = document.getElementById('oneTimeCodeText');
+            if (codeText && codeBox) {{
+              codeText.textContent = data.one_time_code;
+              codeBox.style.display = 'block';
+              if (copyCodeBtn) {{
+                copyCodeBtn.addEventListener('click', async function() {{
+                  try {{
+                    await navigator.clipboard.writeText(data.one_time_code);
+                    copyCodeBtn.textContent = 'Copied!';
+                  }} catch (e) {{}}
+                }});
+              }}
+            }}
+            try {{
+              window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(data.one_time_code) + '&state=' + encodeURIComponent(ctx.pairingId);
+            }} catch (e) {{}}
+          }}
+        }} catch (e) {{
+          if (errBox) {{
+            errBox.textContent = 'Network error authorizing desktop pairing.';
+            errBox.style.display = 'block';
+          }}
           btn.disabled = false;
           btn.textContent = 'Retry Authorization';
-          return;
         }}
-        const data = await res.json();
-        document.getElementById('authContent').style.display = 'none';
-        document.getElementById('resultContent').style.display = 'block';
-        if (data.one_time_code) {{
-          try {{
-            window.location.href = 'orion://auth/callback?code=' + encodeURIComponent(data.one_time_code) + '&state={pairing_id}';
-          }} catch(e) {{}}
-        }}
-      }} catch (e) {{
-        alert('Network error authorizing desktop pairing.');
-        btn.disabled = false;
-        btn.textContent = 'Retry Authorization';
-      }}
-    }}
+      }});
+    }})();
   </script>
 </body>
 </html>"""
-    return HTMLResponse(content=html)
+    return HTMLResponse(
+        content=html_body,
+        headers={
+            "Content-Security-Policy": (
+                f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{csp_nonce}'; "
+                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+async def _atomic_authorize_pairing(db: AsyncSession, *, pairing_id: str, user_id: str) -> str:
+    """Atomically binds an active, unconsumed pairing challenge to the authorizing user."""
+    normalized_pid = _parse_pairing_uuid(pairing_id)
+    state_key = f"pair_{normalized_pid}"
+    now = datetime.utcnow()
+    one_time_code = secrets.token_urlsafe(32)
+
+    upd = (
+        update(OAuthState)
+        .where(
+            OAuthState.state == state_key,
+            OAuthState.consumed_at.is_(None),
+            OAuthState.initiating_user_id.is_(None),
+            OAuthState.expires_at >= now,
+        )
+        .values(initiating_user_id=user_id, redirect_uri=one_time_code)
+        .returning(OAuthState.id)
+    )
+    updated_id = (await db.execute(upd)).scalar_one_or_none()
+    if not updated_id:
+        existing = (await db.execute(select(OAuthState).where(OAuthState.state == state_key))).scalar_one_or_none()
+        if not existing:
+            raise HTTPException(status_code=404, detail="PAIRING_NOT_FOUND: Invalid or expired pairing request.")
+        if existing.consumed_at is not None or existing.expires_at < now:
+            raise HTTPException(status_code=410, detail="PAIRING_EXPIRED: Pairing request has expired.")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="PAIRING_ALREADY_AUTHORIZED: Pairing request has already been authorized.",
+        )
+
+    await db.commit()
+    return one_time_code
 
 
 @router.post("/desktop/pairing/authorize", response_model=DesktopPairingAuthorizeResponse)
@@ -577,36 +767,22 @@ async def authorize_desktop_pairing(
     db: AsyncSession = Depends(get_db),
 ) -> DesktopPairingAuthorizeResponse:
     """Authorizes an active pairing challenge with the authenticated web user identity."""
-    state_key = f"pair_{req.pairing_id}"
-    stmt = select(OAuthState).where(OAuthState.state == state_key)
-    res = await db.execute(stmt)
-    state_record = res.scalar_one_or_none()
-
-    if not state_record:
-        raise HTTPException(status_code=404, detail="PAIRING_NOT_FOUND: Invalid or expired pairing request.")
-    if state_record.consumed_at or state_record.expires_at < datetime.utcnow():
-        raise HTTPException(status_code=410, detail="PAIRING_EXPIRED: Pairing request has expired.")
-
-    one_time_code = secrets.token_urlsafe(32)
-    state_record.initiating_user_id = user.id
-    state_record.redirect_uri = one_time_code
-    await db.commit()
-
+    one_time_code = await _atomic_authorize_pairing(db, pairing_id=req.pairing_id, user_id=user.id)
     return DesktopPairingAuthorizeResponse(status="authorized", one_time_code=one_time_code)
 
 
 class CompletePendingPairingRequest(BaseModel):
-    pairing_id: str | None = None
+    pairing_id: str = Field(..., min_length=1)
 
 
 @router.post("/desktop/pairing/complete-pending")
 async def complete_pending_desktop_pairing(
     request: Request,
-    req: CompletePendingPairingRequest | None = None,
+    req: CompletePendingPairingRequest,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict[str, str | None]:
-    """Completes a pending loopback desktop pairing after browser SSO callback."""
+) -> dict[str, str]:
+    """Completes a specific loopback desktop pairing after browser SSO callback."""
     client_host = request.client.host if request.client else "unknown"
     if client_host not in ("127.0.0.1", "::1", "localhost", "testclient", "testserver"):
         raise HTTPException(
@@ -614,29 +790,9 @@ async def complete_pending_desktop_pairing(
             detail="LOOPBACK_REQUIRED: Pending auto-pairing is restricted to loopback requests.",
         )
 
-    now = datetime.utcnow()
-    requested_pid = req.pairing_id if req else None
-    stmt = (
-        select(OAuthState)
-        .where(
-            OAuthState.state == f"pair_{requested_pid}" if requested_pid else OAuthState.state.startswith("pair_"),
-            OAuthState.consumed_at.is_(None),
-            OAuthState.initiating_user_id.is_(None),
-            OAuthState.expires_at >= now,
-        )
-        .order_by(OAuthState.expires_at.desc())
-        .limit(1)
-    )
-    state_record = (await db.execute(stmt)).scalar_one_or_none()
-    if not state_record:
-        return {"status": "no_pending_pairing", "pairing_id": None, "one_time_code": None}
-
-    one_time_code = secrets.token_urlsafe(32)
-    state_record.initiating_user_id = user.id
-    state_record.redirect_uri = one_time_code
-    await db.commit()
-    pairing_id = state_record.state.removeprefix("pair_")
-    return {"status": "authorized", "pairing_id": pairing_id, "one_time_code": one_time_code}
+    normalized_pid = _parse_pairing_uuid(req.pairing_id)
+    one_time_code = await _atomic_authorize_pairing(db, pairing_id=normalized_pid, user_id=user.id)
+    return {"status": "authorized", "pairing_id": normalized_pid, "one_time_code": one_time_code}
 
 
 @router.post("/desktop/pairing/exchange", response_model=LoginResponse)
@@ -646,31 +802,59 @@ async def exchange_desktop_pairing(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Redeems an authorized pairing challenge with proof-of-possession of the client nonce."""
-    state_key = f"pair_{req.pairing_id}"
+    """Redeems an authorized pairing challenge with proof-of-possession and one-time code."""
+    normalized_pid = _parse_pairing_uuid(req.pairing_id)
+    state_key = f"pair_{normalized_pid}"
     stmt = select(OAuthState).where(OAuthState.state == state_key)
     res = await db.execute(stmt)
     state_record = res.scalar_one_or_none()
 
+    now = datetime.utcnow()
     if not state_record:
         raise HTTPException(status_code=404, detail="PAIRING_NOT_FOUND: Invalid pairing request.")
     if state_record.consumed_at:
         raise HTTPException(status_code=400, detail="PAIRING_ALREADY_USED: This pairing code has already been redeemed.")
-    if state_record.expires_at < datetime.utcnow():
+    if state_record.expires_at < now:
         raise HTTPException(status_code=410, detail="PAIRING_EXPIRED: Pairing session has expired.")
-    if not state_record.initiating_user_id:
+    if not state_record.initiating_user_id or not state_record.redirect_uri:
         raise HTTPException(status_code=403, detail="PAIRING_PENDING: Desktop pairing has not yet been approved in the browser.")
+
+    try:
+        verifier_data = json.loads(state_record.code_verifier)
+        expected_challenge = str(verifier_data["ch"])
+        expected_secret_hash = str(verifier_data["cth"])
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="PAIRING_CORRUPT: Invalid pairing challenge record.") from exc
+
+    # Verify initiating desktop client binding
+    computed_secret_hash = hashlib.sha256(req.client_secret.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(computed_secret_hash.lower(), expected_secret_hash.lower()):
+        raise HTTPException(status_code=403, detail="CLIENT_BINDING_FAILED: Invalid initiating desktop client credential.")
 
     # Cryptographic Proof-of-Possession check
     computed_challenge = hashlib.sha256(req.client_nonce.encode("utf-8")).hexdigest()
-    if not hmac.compare_digest(computed_challenge.lower(), state_record.code_verifier.lower()):
+    if not hmac.compare_digest(computed_challenge.lower(), expected_challenge.lower()):
         raise HTTPException(status_code=403, detail="PROOF_OF_POSSESSION_FAILED: Invalid client nonce.")
 
-    if req.code and state_record.redirect_uri and not hmac.compare_digest(req.code, state_record.redirect_uri):
+    # Validate single-use browser authorization code
+    if not hmac.compare_digest(req.code, state_record.redirect_uri):
         raise HTTPException(status_code=403, detail="INVALID_AUTHORIZATION_CODE: Code mismatch.")
 
-    # Mark as single-use consumed immediately
-    state_record.consumed_at = datetime.utcnow()
+    # Atomic single-use redemption guard against concurrent replay races
+    consume_stmt = (
+        update(OAuthState)
+        .where(
+            OAuthState.id == state_record.id,
+            OAuthState.consumed_at.is_(None),
+            OAuthState.expires_at >= now,
+            OAuthState.initiating_user_id == state_record.initiating_user_id,
+        )
+        .values(consumed_at=now)
+        .returning(OAuthState.id)
+    )
+    consumed_id = (await db.execute(consume_stmt)).scalar_one_or_none()
+    if not consumed_id:
+        raise HTTPException(status_code=409, detail="PAIRING_ALREADY_USED: Concurrent pairing redemption rejected.")
 
     # Load authenticated user
     user_stmt = select(User).where(User.id == state_record.initiating_user_id)

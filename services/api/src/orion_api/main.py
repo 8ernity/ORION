@@ -65,13 +65,16 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if auth_header.lower().startswith("bearer "):
             return await call_next(request)
 
-        # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login, and auth handshake
+        # Exempt endpoints: GitHub webhook (HMAC authenticated), dev login, and
+        # non-cookie credentialed desktop pairing initiation/exchange handshake.
         path = request.url.path
         if (
             path.startswith("/webhooks/")
-            or path.startswith("/auth/desktop/pairing")
-            or path.startswith("/api/v1/auth/desktop/pairing")
             or path in (
+                "/auth/desktop/pairing/initiate",
+                "/auth/desktop/pairing/exchange",
+                "/api/v1/auth/desktop/pairing/initiate",
+                "/api/v1/auth/desktop/pairing/exchange",
                 "/auth/login/dev",
                 "/auth/login",
                 "/api/v1/auth/login/dev",
@@ -131,8 +134,15 @@ async def _start_port_forwarder(target_base: str) -> list[asyncio.Server]:
                 if not h or h == b"\r\n":
                     break
 
+            import html
+            import json
+            import secrets
+
             dest_base = target_base.rstrip("/")
             dest_url = f"{dest_base}{path}"
+            safe_dest_url_html = html.escape(dest_url, quote=True)
+            safe_dest_base_js = json.dumps(dest_base).replace("</", "<\\/")
+            csp_nonce = secrets.token_urlsafe(16)
             html_body = (
                 "<!DOCTYPE html>\n"
                 "<html>\n"
@@ -142,9 +152,10 @@ async def _start_port_forwarder(target_base: str) -> list[asyncio.Server]:
                 "</head>\n"
                 '<body style="background:#121212;color:#eee;font-family:sans-serif;text-align:center;padding:50px;">\n'
                 "  <h2>Redirecting to ORION Web Dashboard...</h2>\n"
-                f'  <p>Connecting to {dest_url}... If you are not redirected, <a id="destLink" style="color:#4CAF74;" href="{dest_url}">click here</a>.</p>\n'
-                "  <script>\n"
-                f'    var target = "{dest_base}" + window.location.pathname + window.location.search + window.location.hash;\n'
+                f'  <p>Connecting to {safe_dest_url_html}... If you are not redirected, <a id="destLink" style="color:#4CAF74;" href="{safe_dest_url_html}">click here</a>.</p>\n'
+                f'  <script nonce="{csp_nonce}">\n'
+                f"    var destBase = {safe_dest_base_js};\n"
+                '    var target = destBase + window.location.pathname + window.location.search + window.location.hash;\n'
                 '    var link = document.getElementById("destLink");\n'
                 "    if (link) link.href = target;\n"
                 "    window.location.replace(target);\n"
@@ -156,6 +167,7 @@ async def _start_port_forwarder(target_base: str) -> list[asyncio.Server]:
             response = (
                 f"HTTP/1.1 200 OK\r\n"
                 f"Content-Type: text/html; charset=utf-8\r\n"
+                f"Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{csp_nonce}'; base-uri 'none'; form-action 'none'\r\n"
                 f"Content-Length: {len(html_bytes)}\r\n"
                 f"Connection: close\r\n"
                 f"\r\n"

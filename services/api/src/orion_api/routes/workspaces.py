@@ -69,9 +69,9 @@ async def _resolve_sandbox_id(
                 sandbox_id = await sandbox_service.ensure_session_sandbox(session.id)
         except RepositorySourceError as exc:
             raise exc.http_error() from exc
-        session.sandbox_id = sandbox_id
+        session.sandbox_id = str(sandbox_id)
         await db.commit()
-        return sandbox_id
+        return str(sandbox_id)
 
     # 2. Check if workspace_id matches a registered workspace
     ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
@@ -79,7 +79,7 @@ async def _resolve_sandbox_id(
     if workspace:
         await verify_workspace_access(workspace_id, user, db, min_role=min_role)
         sandbox_service = get_sandbox_service()
-        return await sandbox_service.ensure_session_sandbox(workspace_id)
+        return str(await sandbox_service.ensure_session_sandbox(workspace_id))
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -97,7 +97,7 @@ async def get_workspace_files(
     sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.VIEWER)
     sandbox_service = get_sandbox_service()
     try:
-        return sandbox_service.get_file_tree(sandbox_id)
+        return list(sandbox_service.get_file_tree(sandbox_id))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to read workspace file tree: {e}") from e
 
@@ -138,7 +138,7 @@ async def save_file_content(
     sandbox_id = await _resolve_sandbox_id(workspace_id, user, db, min_role=UserRole.MAINTAINER)
     sandbox_service = get_sandbox_service()
     try:
-        return await sandbox_service.write_file(sandbox_id, body.path, body.content)
+        return dict(await sandbox_service.write_file(sandbox_id, body.path, body.content))
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     except Exception as e:

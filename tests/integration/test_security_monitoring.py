@@ -179,12 +179,93 @@ def test_secret_review_distinguishes_redaction_templates_and_fixture_matches() -
     token = "ghp_" + "a" * 36
     fixture, = scanner.scan_file("tests/test_config.py", f"canary_token = '{token}'")
     assert "test or fixture" in fixture.title
+    assert fixture.scanner == "orion-secret-patterns"
+    assert fixture.severity == "info"
+    assert "[SYNTHETIC_TEST_FIXTURE]" in fixture.description
     assert fixture.confidence == "low"
     assert token not in fixture.sanitized_evidence
     assert fixture.ai_proposed_patch is None
     candidate, = scanner.scan_file("config.py", f"token = '{token}'")
+    assert candidate.severity == "critical"
     assert "test or fixture" not in candidate.title
     assert "If it is an issued credential" in candidate.remediation_guidance
+
+    # Honest scanner provenance & tool availability metadata
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+        (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (root / "requirements.txt").write_text("requests==2.28.0\n", encoding="utf-8")
+        cov: dict[str, Any] = {}
+        engine = SecurityScanningEngine()
+        findings = engine.scan_directory(root, repo_id="repo-honesty", coverage=cov)
+        assert any(f.scanner == "orion-dependency-heuristic" for f in findings)
+        assert "tools" in cov
+        assert cov["tools"]["orion-secret-patterns"]["kind"] == "heuristic"
+        assert "limitations" in cov and len(cov["limitations"]) >= 2
+
+        # Slack webhook & DB URI redaction + JS/Python extra SAST checks + external tool mock coverage
+        slack_tok = "https://hooks.slack.com/services/" + "T12345678/B12345678/abcdefghijklmnop"
+        db_uri = "postgresql://admin:Sup3rS3cretP@ss@db.internal:5432/prod"
+        assert slack_tok not in sanitize_secret_text(slack_tok)
+        assert "Sup3rS3cretP@ss" not in sanitize_secret_text(db_uri)
+        js_hits = SASTScanner().scan_javascript(
+            "ui.tsx",
+            "const x = <div dangerouslySetInnerHTML={{__html: user}} />;\neval(code);\n",
+        )
+        assert any(h.rule_id == "js-react-dangerously-set-inner-html" for h in js_hits)
+        py_hits = SASTScanner().scan_python(
+            "net.py",
+            "import hashlib, httpx\nhashlib.md5(b'abc')\nhttpx.get(target_url)\n",
+        )
+        assert {h.rule_id for h in py_hits} >= {"py-weak-cryptographic-hash", "py-ssrf-missing-timeout"}
+
+
+def test_external_scanner_tool_runners_with_mocked_clis(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
+    from types import SimpleNamespace
+
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests==2.32.3\n", encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text('{"name":"demo","lockfileVersion":3}\n', encoding="utf-8")
+
+    monkeypatch.setattr(_shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        exe = Path(argv[0]).name
+        if "gitleaks" in exe:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=_json.dumps(
+                    [{"RuleID": "gl-1", "Description": "Token", "File": str(tmp_path / "app.py"), "StartLine": 1, "Match": "x"}]
+                ),
+            )
+        if "semgrep" in exe:
+            return SimpleNamespace(
+                returncode=1,
+                stdout=_json.dumps(
+                    {"results": [{"check_id": "sg.eval", "path": str(tmp_path / "app.py"), "start": {"line": 1}, "end": {"line": 1}, "extra": {"severity": "ERROR", "message": "Eval", "lines": "eval(x)"}}]}
+                ),
+            )
+        if "pip-audit" in exe:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=_json.dumps(
+                    {"dependencies": [{"name": "requests", "version": "2.28.0", "vulns": [{"id": "CVE-2023-32681", "description": "Leak", "fix_versions": ["2.31.0"]}]}]}
+                ),
+            )
+        return SimpleNamespace(
+            returncode=0,
+            stdout=_json.dumps({"vulnerabilities": {"axios": {"severity": "high", "range": "<1.6.0"}}}),
+        )
+
+    monkeypatch.setattr(_subprocess, "run", fake_run)
+    cov: dict[str, Any] = {}
+    findings = SecurityScanningEngine().scan_directory(tmp_path, repo_id="cli-mock", coverage=cov)
+    scanners = {f.scanner for f in findings}
+    assert {"gitleaks", "semgrep", "pip-audit", "npm-audit"} <= scanners
+    assert all(cov["tools"][k]["status"] == "completed" for k in ("gitleaks", "semgrep", "pip-audit", "npm-audit"))
 
 
 def test_sca_dependency_scanner_flags_vulnerable_packages() -> None:
@@ -282,6 +363,7 @@ async def test_manual_scan_trigger_and_state_reconciliation(
     assert data["status"] == "queued"
     completed = await security_service.get_security_service().execute_scan(repo.id, test_session, scan_type="manual", scan_id=data["id"])
     assert completed.status in ("completed", "partial")
+    assert completed.scanners_executed is not None
     assert "sast" in completed.scanners_executed
     assert data["duration_seconds"] >= 0.0
 
@@ -386,10 +468,13 @@ async def test_autonomous_remediation_human_approval_gate(
     assert data["candidate_patch"] == "" and not data["verification_passed"]
     assert (await auth_client.post(url)).json()["run_id"] == data["run_id"]
     run = await test_session.get(Run, data["run_id"])
+    assert run is not None
     assert run.base_commit_sha == finding.commit_sha
     task = await test_session.get(Task, run.task_id)
+    assert task is not None
     assert task.source_id == finding.id
     event = await test_session.scalar(select(OutboxEvent).where(OutboxEvent.aggregate_id == task.id))
+    assert event is not None
     assert event.payload_json["run_id"] == run.id
     assert not await test_session.scalar(select(Approval).where(Approval.run_id == run.id))
     retry_url = f"{url}?retry_run_id={run.id}"
@@ -404,6 +489,7 @@ async def test_autonomous_remediation_human_approval_gate(
     response = await auth_client.post(retry_url)
     assert response.status_code == 200, response.text
     next_run = await test_session.get(Run, response.json()["run_id"])
+    assert next_run is not None
     assert next_run.id != run.id and next_run.attempt == 2
     assert next_run.task_id == task.id and next_run.base_commit_sha == finding.commit_sha
     assert (await auth_client.post(retry_url)).status_code == 409

@@ -63,7 +63,7 @@ class RepositorySource:
             await self.broker._ensure_token()
             if self.broker._token_installation_id != int(self.installation.github_installation_id):
                 raise ValueError("No scoped installation token")
-            return self.broker._headers()
+            return dict(self.broker._headers())
         except httpx.HTTPStatusError as exc:
             raise RepositorySourceError(
                 "GITHUB_INSTALLATION_AUTH_FAILED", "GitHub rejected installation authentication.",

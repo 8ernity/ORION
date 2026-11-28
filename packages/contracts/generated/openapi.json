@@ -547,7 +547,7 @@
           "auth"
         ],
         "summary": "Complete Pending Desktop Pairing",
-        "description": "Completes a pending loopback desktop pairing after browser SSO callback.",
+        "description": "Completes a specific loopback desktop pairing after browser SSO callback.",
         "operationId": "complete_pending_desktop_pairing_api_v1_auth_desktop_pairing_complete_pending_post",
         "parameters": [
           {
@@ -584,18 +584,11 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/CompletePendingPairingRequest"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Req"
+                "$ref": "#/components/schemas/CompletePendingPairingRequest"
               }
             }
           }
@@ -608,14 +601,7 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                    "type": "string"
                   },
                   "title": "Response Complete Pending Desktop Pairing Api V1 Auth Desktop Pairing Complete Pending Post"
                 }
@@ -641,7 +627,7 @@
           "auth"
         ],
         "summary": "Exchange Desktop Pairing",
-        "description": "Redeems an authorized pairing challenge with proof-of-possession of the client nonce.",
+        "description": "Redeems an authorized pairing challenge with proof-of-possession and one-time code.",
         "operationId": "exchange_desktop_pairing_api_v1_auth_desktop_pairing_exchange_post",
         "requestBody": {
           "content": {
@@ -9161,18 +9147,15 @@
       "CompletePendingPairingRequest": {
         "properties": {
           "pairing_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "minLength": 1,
             "title": "Pairing Id"
           }
         },
         "type": "object",
+        "required": [
+          "pairing_id"
+        ],
         "title": "CompletePendingPairingRequest"
       },
       "ConfigureProviderRequest": {
@@ -9492,24 +9475,29 @@
           },
           "client_nonce": {
             "type": "string",
+            "maxLength": 256,
+            "minLength": 16,
             "title": "Client Nonce"
           },
           "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 16,
             "title": "Code"
+          },
+          "client_secret": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Client Secret"
           }
         },
         "type": "object",
         "required": [
           "pairing_id",
-          "client_nonce"
+          "client_nonce",
+          "code",
+          "client_secret"
         ],
         "title": "DesktopPairingExchangeRequest"
       },
@@ -9517,8 +9505,9 @@
         "properties": {
           "client_challenge": {
             "type": "string",
-            "maxLength": 128,
-            "minLength": 32,
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-fA-F]{64}$",
             "title": "Client Challenge"
           }
         },
@@ -9542,12 +9531,17 @@
             "type": "integer",
             "title": "Expires In Seconds",
             "default": 300
+          },
+          "client_secret": {
+            "type": "string",
+            "title": "Client Secret"
           }
         },
         "type": "object",
         "required": [
           "pairing_id",
-          "authorize_url"
+          "authorize_url",
+          "client_secret"
         ],
         "title": "DesktopPairingInitiateResponse"
       },

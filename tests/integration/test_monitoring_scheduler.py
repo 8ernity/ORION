@@ -307,3 +307,73 @@ async def test_alert_pagination_and_failure_are_reported(monkeypatch):
     assert statuses["github_secret_scanning"]["http_status"] == 403
     assert statuses["github_code_scanning"]["status"] == "unavailable"
     assert any("page=2" in url for url in requests)
+
+
+@pytest.mark.asyncio
+async def test_monitoring_health_degrades_gracefully_on_redis_outage(monkeypatch):
+    from orion_api.services.monitoring import monitoring_health
+    from redis import Redis, RedisError
+
+    def boom(*args, **kwargs):
+        raise RedisError("Connection refused")
+
+    monkeypatch.setattr(Redis, "from_url", boom)
+    status = monitoring_health()
+    assert status["operational"] is False
+    assert status["broker_ready"] is False
+    assert status["worker_ready"] is False
+    assert status["scheduler_ready"] is False
+
+
+@pytest.mark.asyncio
+async def test_github_rate_limit_preserves_existing_findings(auth_client, test_session, monkeypatch):
+    from orion_worker.security_scanner import SecurityScanningEngine
+
+    def respond_rate_limit(_request):
+        return httpx.Response(429, headers={"Retry-After": "60"}, json={"message": "rate limit exceeded"})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original(**kw, transport=httpx.MockTransport(respond_rate_limit))
+    )
+    statuses = {}
+    findings = await SecurityScanningEngine().ingest_github_alerts(
+        "owner/private", "fixture-token", statuses=statuses
+    )
+    assert findings == []
+    assert statuses["github_dependabot"]["http_status"] == 429
+    assert statuses["github_dependabot"]["status"] == "unavailable"
+
+
+def test_render_staging_config_normalizes_db_and_decouples_disabled_sandbox():
+    from orion_api.config import Settings, normalize_database_url
+
+    assert normalize_database_url("postgres://u:p@host/db") == "postgresql+asyncpg://u:p@host/db"
+    assert normalize_database_url("postgresql://u:p@host/db") == "postgresql+asyncpg://u:p@host/db"
+    assert normalize_database_url("sqlite+aiosqlite:///./orion.db") == "sqlite+aiosqlite:///./orion.db"
+
+    # Staging API/monitor boots cleanly without Docker when ENABLE_SANDBOX_EXECUTION=false
+    st = Settings(
+        APP_ENV="staging",
+        DATABASE_URL="postgres://orion:pass@dpg-example.oregon-postgres.render.com/orion_db",
+        SESSION_SECRET="s" * 40,
+        CSRF_SECRET="c" * 40,
+        CREDENTIAL_ENCRYPTION_KEY="k" * 40,
+        SESSION_COOKIE_SECURE=True,
+        ENABLE_SANDBOX_EXECUTION=False,
+        SANDBOX_ADAPTER="local_isolated",
+    )
+    assert st.database_url.startswith("postgresql+asyncpg://")
+
+    # Enabling sandbox execution in staging/production without Docker still fails closed
+    with pytest.raises(ValueError, match="SANDBOX_ADAPTER=docker"):
+        Settings(
+            APP_ENV="staging",
+            DATABASE_URL="postgresql://u:p@host/db",
+            SESSION_SECRET="s" * 40,
+            CSRF_SECRET="c" * 40,
+            CREDENTIAL_ENCRYPTION_KEY="k" * 40,
+            SESSION_COOKIE_SECURE=True,
+            ENABLE_SANDBOX_EXECUTION=True,
+            SANDBOX_ADAPTER="local_isolated",
+        )

@@ -37,7 +37,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [success, setSuccess] = useState<string | null>(null);
 
   // Desktop pairing state
-  const [pairingState, setPairingState] = useState<{ pairingId: string; clientNonce: string } | null>(null);
+  const [pairingState, setPairingState] = useState<{
+    pairingId: string;
+    clientNonce: string;
+    clientSecret: string;
+  } | null>(null);
+  const [manualPairingCode, setManualPairingCode] = useState("");
 
   // Detect desktop Tauri shell vs full browser viewport
   const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -50,28 +55,84 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
   };
 
-  // Poll pairing exchange when waiting for external browser approval
-  React.useEffect(() => {
-    if (!pairingState) return;
-    const interval = setInterval(async () => {
+  const completeDesktopPairingExchange = React.useCallback(
+    async (code: string) => {
+      if (!pairingState) return;
+      const trimmedCode = code.trim();
+      if (!trimmedCode) {
+        setError("Please enter the one-time verification code shown in your browser.");
+        return;
+      }
+      setSubmitting(true);
+      setError(null);
       try {
-        const syncedUser = await api.exchangeDesktopPairing(pairingState.pairingId, pairingState.clientNonce);
+        const syncedUser = await api.exchangeDesktopPairing(
+          pairingState.pairingId,
+          pairingState.clientNonce,
+          trimmedCode,
+          pairingState.clientSecret
+        );
         if (syncedUser) {
           setSuccess(`Connected as ${syncedUser.display_name}! Entering workspace...`);
           setSessionUser(syncedUser);
           setPairingState(null);
+          setManualPairingCode("");
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("PAIRING_EXPIRED") || msg.includes("PAIRING_NOT_FOUND")) {
-          setError(msg);
+        setError(msg);
+        if (msg.includes("PAIRING_EXPIRED") || msg.includes("PAIRING_NOT_FOUND") || msg.includes("PAIRING_ALREADY_USED")) {
           setPairingState(null);
+          setManualPairingCode("");
         }
-        // Still pending authorization
+      } finally {
+        setSubmitting(false);
       }
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [pairingState, setSessionUser]);
+    },
+    [pairingState, setSessionUser]
+  );
+
+  // Listen for OS deep-link callback (orion://auth/callback?code=...&state=...) carrying the single-use authorization code
+  React.useEffect(() => {
+    if (!pairingState || !isDesktop) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    const handleDeepLinkPayload = (rawUrl: string) => {
+      if (!active || typeof rawUrl !== "string") return;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== "orion:" || parsed.hostname !== "auth" || parsed.pathname !== "/callback") {
+          return;
+        }
+        const state = parsed.searchParams.get("state");
+        const code = parsed.searchParams.get("code");
+        if (state === pairingState.pairingId && code) {
+          void completeDesktopPairingExchange(code);
+        }
+      } catch {
+        // Ignore malformed payloads
+      }
+    };
+
+    void (async () => {
+      try {
+        // @ts-expect-error Tauri event dynamic import
+        const { listen } = await import("@tauri-apps/api/event");
+        if (!active) return;
+        unlisten = await listen("deep-link-received", (event: { payload: string }) => {
+          handleDeepLinkPayload(event.payload);
+        });
+      } catch {
+        // Not running in Tauri desktop environment
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [pairingState, isDesktop, completeDesktopPairingExchange]);
 
   // 1. Landing page is public
   if (pathname === "/landing") {
@@ -216,8 +277,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         window.open(fullAuthUrl, "_blank");
       }
 
-      setPairingState({ pairingId: init.pairing_id, clientNonce: nonce });
-      setSuccess("Opened external browser for secure authentication. Please approve access in your browser to sign into Desktop.");
+      setPairingState({
+        pairingId: init.pairing_id,
+        clientNonce: nonce,
+        clientSecret: init.client_secret,
+      });
+      setManualPairingCode("");
+      setSuccess("Opened external browser for secure authentication. Approve access there—Desktop will complete sign-in automatically or via the one-time code shown in your browser.");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to initiate secure desktop pairing";
       setError(msg);
@@ -239,11 +305,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       }
 
       if (isDesktop) {
-        // Pair this OAuth browser login back to the Desktop window via PKCE proof-of-possession.
+        // Pair this OAuth browser login back to the specific Desktop challenge via PKCE + one-time code.
         const { nonce, challenge } = await createPairingChallenge();
         const init = await api.initiateDesktopPairing(challenge);
         const apiBase = api.baseUrl.replace(/\/+$/, "");
-        const redirectTo = `${apiBase}/auth/callback`;
+        const redirectTo = `${apiBase}/auth/callback?pairing_id=${encodeURIComponent(init.pairing_id)}`;
         const { data, error: oauthError } = await sb.auth.signInWithOAuth({
           provider,
           options: {
@@ -256,7 +322,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         if (oauthError) throw oauthError;
 
         if (data?.url) {
-          setPairingState({ pairingId: init.pairing_id, clientNonce: nonce });
+          setPairingState({
+            pairingId: init.pairing_id,
+            clientNonce: nonce,
+            clientSecret: init.client_secret,
+          });
+          setManualPairingCode("");
           try {
             // @ts-expect-error Tauri shell dynamic import
             const { open } = await import("@tauri-apps/plugin-shell");
@@ -376,7 +447,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
           {/* Desktop Secure Browser Authentication */}
           {isDesktop && (
-            <div className="mb-4">
+            <div className="mb-4 space-y-2.5">
               <button
                 type="button"
                 onClick={handleDesktopBrowserPairing}
@@ -395,6 +466,41 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                   </>
                 )}
               </button>
+
+              {pairingState && (
+                <div className="rounded-xl border border-[#303030] bg-[#181818] p-3 space-y-2">
+                  <div className="text-[11px] text-[#949494]">
+                    If the browser did not automatically return to Desktop, paste the one-time code shown in the browser:
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={manualPairingCode}
+                      onChange={(e) => setManualPairingCode(e.target.value)}
+                      placeholder="Paste verification code..."
+                      className="flex-1 rounded-lg border border-[#333333] bg-[#121212] px-2.5 py-1.5 text-xs text-[#F5F5F5] focus:outline-none focus:border-[#4CAF74]"
+                    />
+                    <button
+                      type="button"
+                      disabled={submitting || !manualPairingCode.trim()}
+                      onClick={() => void completeDesktopPairingExchange(manualPairingCode)}
+                      className="rounded-lg bg-[#238636] hover:bg-[#2EA043] disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
+                    >
+                      Verify
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPairingState(null);
+                        setManualPairingCode("");
+                      }}
+                      className="rounded-lg border border-[#383838] bg-[#262626] px-2.5 py-1.5 text-xs text-[#C7C7C7] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

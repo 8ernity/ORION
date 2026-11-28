@@ -4,11 +4,23 @@ import json
 from functools import lru_cache
 
 from dotenv import find_dotenv, load_dotenv
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Ensure .env is loaded into os.environ for all consumers
 load_dotenv(find_dotenv(usecwd=True))
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalizes Postgres connection strings to use the asyncpg driver cleanly."""
+    clean = (url or "").strip()
+    if clean.startswith("postgres://"):
+        return "postgresql+asyncpg://" + clean[len("postgres://") :]
+    if clean.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + clean[len("postgresql://") :]
+    if clean.startswith("postgresql+psycopg://"):
+        return "postgresql+asyncpg://" + clean[len("postgresql+psycopg://") :]
+    return clean
 
 
 class Settings(BaseSettings):
@@ -140,38 +152,46 @@ class Settings(BaseSettings):
     enable_backups: bool = Field(default=False, alias="ENABLE_BACKUPS")
     enable_auto_merge: bool = Field(default=False, alias="ENABLE_AUTO_MERGE")
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_db_url(cls, value: str) -> str:
+        return normalize_database_url(str(value))
+
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
-        if self.app_env == "production":
+        if self.app_env in ("staging", "production"):
             if self.session_secret == "dev-session-secret-change-in-prod":
                 raise ValueError(
-                    "CRITICAL: SESSION_SECRET must be configured with a secure key in production."
+                    "CRITICAL: SESSION_SECRET must be configured with a secure key in staging/production."
                 )
             if self.csrf_secret == "dev-csrf-secret-change-in-prod":
-                raise ValueError("CRITICAL: CSRF_SECRET must be configured with a secure key in production.")
+                raise ValueError(
+                    "CRITICAL: CSRF_SECRET must be configured with a secure key in staging/production."
+                )
             if self.github_webhook_secret == "test-webhook-secret-do-not-use-in-prod" and (
                 self.github_app_id or self.github_client_secret
             ):
                 raise ValueError(
-                    "CRITICAL: GITHUB_WEBHOOK_SECRET must be configured with a secure key in production."
+                    "CRITICAL: GITHUB_WEBHOOK_SECRET must be configured with a secure key in staging/production."
                 )
             if not self.session_cookie_secure:
-                raise ValueError("CRITICAL: SESSION_COOKIE_SECURE must be True in production.")
+                raise ValueError("CRITICAL: SESSION_COOKIE_SECURE must be True in staging/production.")
             if not self.credential_encryption_key:
                 raise ValueError(
-                    "CRITICAL: CREDENTIAL_ENCRYPTION_KEY must be a dedicated key in production "
+                    "CRITICAL: CREDENTIAL_ENCRYPTION_KEY must be a dedicated key in staging/production "
                     "(it must not be derived from SESSION_SECRET)."
                 )
-            if self.sandbox_adapter != "docker":
-                raise ValueError(
-                    "CRITICAL: Production requires SANDBOX_ADAPTER=docker; host execution of "
-                    "untrusted repository code is prohibited."
-                )
-            if not self.sandbox_image_digest:
-                raise ValueError(
-                    "CRITICAL: Production requires a pinned SANDBOX_IMAGE_DIGEST "
-                    "(registry/image@sha256:<digest>)."
-                )
+            if self.enable_sandbox_execution:
+                if self.sandbox_adapter != "docker":
+                    raise ValueError(
+                        "CRITICAL: Sandbox execution in staging/production requires SANDBOX_ADAPTER=docker; "
+                        "host execution of untrusted repository code is prohibited."
+                    )
+                if not self.sandbox_image_digest:
+                    raise ValueError(
+                        "CRITICAL: Sandbox execution in staging/production requires a pinned "
+                        "SANDBOX_IMAGE_DIGEST (registry/image@sha256:<digest>)."
+                    )
         return self
 
 

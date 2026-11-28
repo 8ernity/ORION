@@ -158,7 +158,7 @@ def cmd_backups_create(args: argparse.Namespace) -> int:
             if args.dry_run:
                 val = bm.verify_and_validate(snap, dry_run=True)
                 return {"dry_run": True, "validation": val}
-            return snap
+            return dict(snap)
 
     try:
         result = asyncio.run(_run())

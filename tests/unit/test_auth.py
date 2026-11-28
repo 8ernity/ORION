@@ -202,3 +202,146 @@ async def test_supabase_jwt_issuer_mismatch_rejected() -> None:
     token = _make_supabase_jwt(payload, secret=secret)
     verified = await verify_supabase_token(token, settings=settings)
     assert verified is None
+
+
+@pytest.mark.asyncio
+async def test_supabase_jwt_hardened_alg_issuer_prefix_role_and_jwks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from orion_api.auth.supabase import clear_supabase_caches
+
+    clear_supabase_caches()
+    secret = "jwt-secret-xyz-987"
+    settings = Settings(
+        SUPABASE_JWT_SECRET=secret,
+        SUPABASE_URL="https://trusted.supabase.co",
+        APP_ENV="development",
+    )
+
+    # 1. alg=none rejected even if signature segment crafted
+    header_none = base64.urlsafe_b64encode(json.dumps({"alg": "none"}).encode()).decode().rstrip("=")
+    payload_ok = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "sub": "user-uuid-1",
+                "aud": "authenticated",
+                "iss": "https://trusted.supabase.co/auth/v1",
+                "exp": int(time.time()) + 3600,
+            }
+        ).encode()
+    ).decode().rstrip("=")
+    assert await verify_supabase_token(f"{header_none}.{payload_ok}.", settings=settings) is None
+
+    # 2. Subdomain prefix spoofing rejected (must match exact /auth/v1 issuer)
+    spoof_tok = _make_supabase_jwt(
+        {
+            "sub": "user-uuid-1",
+            "aud": "authenticated",
+            "iss": "https://trusted.supabase.co.attacker.example/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
+        secret=secret,
+    )
+    assert await verify_supabase_token(spoof_tok, settings=settings) is None
+
+    # 3. Missing audience or service_role rejected
+    no_aud = _make_supabase_jwt(
+        {"sub": "u1", "iss": "https://trusted.supabase.co/auth/v1", "exp": int(time.time()) + 3600},
+        secret=secret,
+    )
+    assert await verify_supabase_token(no_aud, settings=settings) is None
+
+    svc_role = _make_supabase_jwt(
+        {
+            "sub": "u1",
+            "aud": "authenticated",
+            "role": "service_role",
+            "iss": "https://trusted.supabase.co/auth/v1",
+            "exp": int(time.time()) + 3600,
+        },
+        secret=secret,
+    )
+    assert await verify_supabase_token(svc_role, settings=settings) is None
+
+    # 4. Synthetic sb_mock_ token rejected when APP_ENV != "test"
+    assert await verify_supabase_token("sb_mock_attacker", settings=settings) is None
+
+    # 5. Asymmetric RS256 JWKS verification succeeds with valid signature & fails with wrong key
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_nums = priv.public_key().public_numbers()
+
+    def _int_b64(val: int) -> str:
+        raw = val.to_bytes((val.bit_length() + 7) // 8, "big")
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    async def _fake_jwks(_url: str, _now: float) -> list[dict[str, Any]]:
+        return [{"kty": "RSA", "kid": "k1", "n": _int_b64(pub_nums.n), "e": _int_b64(pub_nums.e)}]
+
+    monkeypatch.setattr("orion_api.auth.supabase._fetch_jwks", _fake_jwks)
+
+    rs_hdr = base64.urlsafe_b64encode(json.dumps({"alg": "RS256", "kid": "k1"}).encode()).decode().rstrip("=")
+    rs_pay = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "sub": "rs-user-1",
+                "aud": "authenticated",
+                "role": "authenticated",
+                "iss": "https://trusted.supabase.co/auth/v1",
+                "exp": int(time.time()) + 300,
+            }
+        ).encode()
+    ).decode().rstrip("=")
+    signing_in = f"{rs_hdr}.{rs_pay}".encode()
+    rs_sig = base64.urlsafe_b64encode(priv.sign(signing_in, padding.PKCS1v15(), hashes.SHA256())).decode().rstrip("=")
+    jwks_settings = Settings(SUPABASE_URL="https://trusted.supabase.co", APP_ENV="development")
+    rs_verified = await verify_supabase_token(f"{rs_hdr}.{rs_pay}.{rs_sig}", settings=jwks_settings)
+    assert rs_verified is not None
+    assert rs_verified["sub"] == "rs-user-1"
+
+    # 6. Remote /auth/v1/user fallback when local key unavailable & network rejection handling
+    import httpx
+
+    clear_supabase_caches()
+
+    def _remote_ok(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "remote-sb-1", "sub": "remote-sb-1", "email": "rem@example.com"})
+
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: orig_client(**kw, transport=httpx.MockTransport(_remote_ok))
+    )
+    remote_tok = _make_supabase_jwt(
+        {
+            "sub": "remote-sb-1",
+            "aud": "authenticated",
+            "iss": "https://trusted.supabase.co/auth/v1",
+            "exp": int(time.time()) + 120,
+        },
+        secret="other-unknown-secret",
+    )
+    rem_verified = await verify_supabase_token(remote_tok, settings=jwks_settings)
+    assert rem_verified is not None
+    assert rem_verified["sub"] == "remote-sb-1"
+
+    # 7. Cache hit on verified token respects TTL & clears cleanly
+    cached_again = await verify_supabase_token(remote_tok, settings=jwks_settings)
+    assert cached_again is not None and cached_again["sub"] == "remote-sb-1"
+    clear_supabase_caches()
+
+
+@pytest.mark.asyncio
+async def test_supabase_token_blocked_outside_test_env_in_dependencies(test_session: Any) -> None:
+    from unittest.mock import patch
+
+    from orion_api.auth.dependencies import get_current_user
+
+    prod_like = Settings(APP_ENV="development", SESSION_SECRET="s" * 40, CSRF_SECRET="c" * 40)
+    with patch("orion_api.auth.dependencies.get_settings", return_value=prod_like):
+        with pytest.raises(HTTPException) as exc_info:
+            await get_current_user(
+                request=None,  # type: ignore[arg-type]
+                authorization="Bearer sb_mock_attacker",
+                orion_session=None,
+                db=test_session,
+            )
+        assert exc_info.value.status_code == 401

@@ -479,7 +479,7 @@ class OrchestrationEngine:
                 raise RuntimeError(
                     "NON_DRAFT_PR_REJECTED: GitHub broker did not confirm a draft pull request."
                 )
-            return pr_res
+            return dict(pr_res)
 
         run_row = await db.get(Run, str(state.run_id))
         if run_row:

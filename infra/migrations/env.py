@@ -2,7 +2,7 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from orion_api.config import get_settings
+from orion_api.config import get_settings, normalize_database_url
 from orion_api.db.models import Base
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
@@ -18,7 +18,7 @@ target_metadata = Base.metadata
 
 def run_migrations_offline() -> None:
     settings = get_settings()
-    url = settings.database_url
+    url = normalize_database_url(settings.database_url)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -39,7 +39,7 @@ def do_run_migrations(connection: Connection) -> None:
 async def run_async_migrations() -> None:
     settings = get_settings()
     config_section = config.get_section(config.config_ini_section, {})
-    config_section["sqlalchemy.url"] = settings.database_url
+    config_section["sqlalchemy.url"] = normalize_database_url(settings.database_url)
 
     connectable = async_engine_from_config(
         config_section,

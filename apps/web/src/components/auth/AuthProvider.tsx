@@ -146,6 +146,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await sb.auth.signOut().catch(() => {});
       }
       await api.logout().catch(() => {});
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem("orion_desktop_session_token");
+        localStorage.removeItem("orion_csrf_token");
+      }
       setUser(null);
       setSupabaseAccessToken(null);
     } catch (err) {

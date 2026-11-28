@@ -5,6 +5,7 @@ import contextlib
 import fnmatch
 import logging
 import shutil
+import ssl
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -48,6 +49,12 @@ celery_app = Celery(
     backend=settings.redis_url,
 )
 
+_celery_extra: dict[str, Any] = {}
+if settings.redis_url.startswith("rediss://"):
+    _tls_opts = {"ssl_cert_reqs": ssl.CERT_REQUIRED}
+    _celery_extra["broker_use_ssl"] = _tls_opts
+    _celery_extra["redis_backend_use_ssl"] = _tls_opts
+
 celery_app.conf.update(
     task_serializer="json",
     accept_content=["json"],
@@ -56,6 +63,7 @@ celery_app.conf.update(
     enable_utc=True,
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    **_celery_extra,
 )
 
 celery_app.conf.beat_schedule = {
@@ -549,7 +557,9 @@ def execute_task(self: Any, task_id: str, run_id: str) -> dict[str, Any]:
         logger.error(
             "Worker failed task execution", exc_info=True, extra={"task_id": task_id, "run_id": run_id}
         )
-        raise self.retry(exc=exc, countdown=10) from exc
+        retries = int(getattr(getattr(self, "request", None), "retries", 0) or 0)
+        countdown = min(300, 15 * (2**retries))
+        raise self.retry(exc=exc, countdown=countdown) from exc
 
 
 async def run_security_scan_async(
@@ -622,7 +632,9 @@ def execute_security_scan(
         logger.error(
             "Worker failed security scan", exc_info=True, extra={"repo_id": repo_id}
         )
-        raise self.retry(exc=exc, countdown=15) from exc
+        retries = int(getattr(getattr(self, "request", None), "retries", 0) or 0)
+        countdown = min(300, 15 * (2**retries))
+        raise self.retry(exc=exc, countdown=countdown) from exc
 
 
 async def _publish_task_event(event_type: str, payload: dict[str, Any]) -> None:
@@ -647,12 +659,12 @@ async def _publish_task_event(event_type: str, payload: dict[str, Any]) -> None:
 
 async def _dispatch_outbox_async() -> int:
     async with get_db_context() as db:
-        return await dispatch_pending_outbox_events(db, broker_callable=_publish_task_event)
+        return int(await dispatch_pending_outbox_events(db, broker_callable=_publish_task_event))
 
 
 async def _reap_outbox_async() -> int:
     async with get_db_context() as db:
-        return await reap_stuck_outbox_events(db)
+        return int(await reap_stuck_outbox_events(db))
 
 
 @celery_app.task(name="orion.dispatch_outbox")
@@ -676,7 +688,7 @@ async def _reconcile_monitoring_schedules_async() -> int:
     await asyncio.to_thread(record_monitor_heartbeat, "scheduler", {
         "runner": runner, "writes": get_settings().enable_github_write_actions,
     })
-    return count
+    return int(count)
 
 
 @celery_app.task(name="orion.reconcile_monitoring_schedules")

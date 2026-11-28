@@ -40,7 +40,7 @@ function renderRouteContent(route: DesktopRoute) {
 }
 
 function DesktopShellContent() {
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
   const [currentRoute, setCurrentRoute] = useState<DesktopRoute>(() =>
     parseDesktopRoute(window.location.pathname + window.location.search)
   );
@@ -126,13 +126,33 @@ function DesktopShellContent() {
   }, []);
 
   const handleSaveBackend = async (newUrl: string) => {
+    const cleanUrl = newUrl.trim().replace(/\/+$/, "");
+    const previousUrl = backendUrl.trim().replace(/\/+$/, "");
+
+    // Verify target identity and health before switching backend targets
+    const probe = await fetch(`${cleanUrl}/health/live`, {
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => null);
+    if (!probe || !probe.ok) {
+      throw new Error(`Unable to verify ORION API health at ${cleanUrl}. Check the URL and confirm the server is running.`);
+    }
+    const payload = await probe.json().catch(() => null);
+    if (!payload || payload.service !== "orion-api") {
+      throw new Error(`Target at ${cleanUrl} did not identify itself as an ORION API server.`);
+    }
+
+    const switchingTarget = cleanUrl !== previousUrl;
+    if (switchingTarget) {
+      await signOut().catch(() => {});
+    }
+
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("set_backend_target", { url: newUrl });
+      await invoke("set_backend_target", { url: cleanUrl });
     }
-    setBackendUrl(newUrl);
-    localStorage.setItem("orion_active_api_url", newUrl);
-    void refreshStatus();
+    setBackendUrl(cleanUrl);
+    localStorage.setItem("orion_active_api_url", cleanUrl);
+    await refreshStatus(true);
   };
 
   return (

@@ -64,6 +64,14 @@ ignore = ["B008", "E501"]
 python_version = "3.11"
 strict = true
 ignore_missing_imports = true
+explicit_package_bases = true
+mypy_path = [
+    "packages/contracts/src",
+    "packages/policy/src",
+    "services/api/src",
+    "services/orchestrator/src",
+    "services/worker/src",
+]
 exclude = ["build", "dist", ".venv"]
 
 [[tool.mypy.overrides]]

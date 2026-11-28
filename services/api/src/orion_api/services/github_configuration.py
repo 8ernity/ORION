@@ -31,7 +31,7 @@ class GitHubHealth(BaseModel):
 
 def read_app_private_key(settings: Settings) -> str:
     if settings.github_app_private_key:
-        return settings.github_app_private_key
+        return str(settings.github_app_private_key)
     if settings.github_private_key_path:
         return Path(settings.github_private_key_path).read_text(encoding="utf-8")
     return ""

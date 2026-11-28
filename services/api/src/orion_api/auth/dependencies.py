@@ -55,8 +55,8 @@ async def get_current_user(
     # Strip surrounding quotes if cookie value was double-quoted
     clean_token = token.strip('"') if token.startswith('"') and token.endswith('"') else token
 
-    # 1. If explicit Supabase JWT or mock token, verify via Supabase Auth
-    if is_supabase_jwt(clean_token) or clean_token.startswith("sb_mock_"):
+    # 1. If explicit Supabase JWT (or synthetic test token strictly in test env), verify via Supabase Auth
+    if is_supabase_jwt(clean_token) or (settings.app_env == "test" and clean_token.startswith("sb_mock_")):
         try:
             supabase_data = await verify_supabase_token(clean_token, settings)
             if supabase_data:

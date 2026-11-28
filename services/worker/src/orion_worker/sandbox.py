@@ -151,7 +151,7 @@ def _redact_output(value: str) -> str:
     try:
         from orion_api.logging import redact_string
 
-        return redact_string(value)
+        return str(redact_string(value))
     except Exception:
         # Never persist/log potentially secret output when redaction is broken.
         return "[REDACTION_FAILED_OUTPUT_WITHHELD]"

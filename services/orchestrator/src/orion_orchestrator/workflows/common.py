@@ -33,7 +33,7 @@ def is_prohibited_patch_path(path: str) -> bool:
 async def read_optional(sandbox: SandboxAdapter, sandbox_id: str, rel_path: str) -> str:
     """Reads a repository file, returning an empty string when it is absent."""
     try:
-        return await sandbox.collect_artifact(sandbox_id, rel_path)
+        return str(await sandbox.collect_artifact(sandbox_id, rel_path))
     except Exception:
         return ""
 

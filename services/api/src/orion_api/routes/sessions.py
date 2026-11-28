@@ -216,7 +216,7 @@ async def get_session_source_tree(
     session_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     try:
-        return await (await _authorized_source(session_id, user, db)).tree()
+        return dict(await (await _authorized_source(session_id, user, db)).tree())
     except RepositorySourceError as exc:
         raise exc.http_error() from exc
 
@@ -227,7 +227,7 @@ async def get_session_source_content(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     try:
-        return await (await _authorized_source(session_id, user, db)).read_file(path)
+        return dict(await (await _authorized_source(session_id, user, db)).read_file(path))
     except RepositorySourceError as exc:
         raise exc.http_error() from exc
 

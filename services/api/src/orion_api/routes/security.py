@@ -148,7 +148,7 @@ async def get_security_overview(
         }
 
     service = get_security_service()
-    return await service.get_overview(db, list(workspace_ids))
+    return dict(await service.get_overview(db, list(workspace_ids)))
 
 
 @router.get("/api/v1/repos/{repo_id}/security/overview")
@@ -164,7 +164,7 @@ async def get_repo_security_overview(
 
     await verify_workspace_access(repo.workspace_id, user, db, min_role=UserRole.VIEWER)
     service = get_security_service()
-    return await service.get_repo_overview(repo_id, db)
+    return dict(await service.get_repo_overview(repo_id, db))
 
 
 @router.get("/api/v1/repos/{repo_id}/security/findings")

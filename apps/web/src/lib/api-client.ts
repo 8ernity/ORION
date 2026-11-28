@@ -48,15 +48,10 @@ export function resolveApiBaseUrl(): string {
   if (typeof window !== "undefined") {
     const cached = localStorage.getItem("orion_active_api_url");
     if (cached) {
-      // Discard stale 8001 cache if env points to 8000 or if default is 8000
-      if (cached.includes("8001") && (!envUrl || envUrl.includes("8000"))) {
-        localStorage.setItem("orion_active_api_url", envUrl || "http://127.0.0.1:8000");
-        return envUrl || "http://127.0.0.1:8000";
-      }
-      return cached;
+      return cached.replace(/\/+$/, "");
     }
   }
-  return envUrl || "http://127.0.0.1:8000";
+  return (envUrl || "http://127.0.0.1:8000").replace(/\/+$/, "");
 }
 
 export const DEFAULT_API_BASE_URL = resolveApiBaseUrl();
@@ -295,34 +290,8 @@ export class OrionApiClient {
         }
 
         if (err.name === "TypeError" || err.message.toLowerCase().includes("fetch")) {
-          // Self-heal: If connecting to baseUrl failed, check if alternate port (8000 <-> 8001) is active
-          const is8001 = this.baseUrl.includes("8001");
-          const is8000 = this.baseUrl.includes("8000");
-          const altPort = is8001 ? "8000" : is8000 ? "8001" : null;
-          if (altPort) {
-            try {
-              const probeUrl = `http://127.0.0.1:${altPort}/health/live`;
-              const probe = await fetch(probeUrl, { signal: AbortSignal.timeout(1500) });
-              if (probe.ok) {
-                const newBase = `http://127.0.0.1:${altPort}`;
-                this.baseUrl = newBase;
-                if (typeof window !== "undefined") {
-                  try {
-                    localStorage.setItem("orion_active_api_url", newBase);
-                  } catch {
-                    // Ignore localStorage quota errors
-                  }
-                }
-                const retryUrl = url.replace(/:(8000|8001)\b/, `:${altPort}`);
-                return await fetch(retryUrl, { ...opts, cache: "no-store" });
-              }
-            } catch {
-              // Alt probe failed; continue to standard error report
-            }
-          }
-
           throw new Error(
-            `Cannot connect to ORION API server. Please verify the backend service is running on ${this.baseUrl} (run start.bat or uv run uvicorn orion_api.main:app).`
+            `Cannot connect to ORION API server at ${this.baseUrl}. Please verify the configured backend is running or update Backend Target Settings.`
           );
         }
       }
@@ -575,7 +544,9 @@ export class OrionApiClient {
     return data.user;
   }
 
-  async initiateDesktopPairing(clientChallenge: string): Promise<{ pairing_id: string; authorize_url: string; expires_in_seconds: number }> {
+  async initiateDesktopPairing(
+    clientChallenge: string
+  ): Promise<{ pairing_id: string; authorize_url: string; expires_in_seconds: number; client_secret: string }> {
     const res = await this.fetchAuth(this.resolveUrl("/auth/desktop/pairing/initiate"), {
       method: "POST",
       body: JSON.stringify({ client_challenge: clientChallenge }),
@@ -587,13 +558,19 @@ export class OrionApiClient {
     return res.json();
   }
 
-  async exchangeDesktopPairing(pairingId: string, clientNonce: string, code?: string): Promise<CurrentUser> {
+  async exchangeDesktopPairing(
+    pairingId: string,
+    clientNonce: string,
+    code: string,
+    clientSecret: string
+  ): Promise<CurrentUser> {
     const res = await this.fetchAuth(this.resolveUrl("/auth/desktop/pairing/exchange"), {
       method: "POST",
       body: JSON.stringify({
         pairing_id: pairingId,
         client_nonce: clientNonce,
-        code: code || null,
+        code,
+        client_secret: clientSecret,
       }),
     });
     if (!res.ok) {
