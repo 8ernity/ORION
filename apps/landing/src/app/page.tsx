@@ -13,7 +13,7 @@ import {
 
 const WEB_APP_URL = "https://orion-8ernity.onrender.com";
 const WINDOWS_DOWNLOAD_URL =
-  "https://github.com/8ernity/ORION/releases/download/v0.1.0/ORION_0.1.0_x64-setup.exe";
+  "https://github.com/8ernity/ORION/releases/latest/download/ORION-Setup-x64.exe";
 const APP_URL = process.env.NEXT_PUBLIC_ORION_APP_URL || WEB_APP_URL;
 
 const Globe = dynamic(

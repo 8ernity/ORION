@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/8ernity/ORION/releases/download/v0.1.0/ORION_0.1.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows-v0.1.0%20Installer-95FF14?style=for-the-badge&logo=windows&logoColor=black" alt="Download for Windows" /></a>
+    <a href="https://github.com/8ernity/ORION/releases/latest/download/ORION-Setup-x64.exe"><img src="https://img.shields.io/badge/Windows-Installer-95FF14?style=for-the-badge&logo=windows&logoColor=black" alt="Download for Windows" /></a>
     <a href="https://orion-8ernity.onrender.com"><img src="https://img.shields.io/badge/Web%20App-orion--8ernity.onrender.com-14F5D0?style=for-the-badge" alt="Use ORION in Web" /></a>
     <a href="https://nextjs.org"><img src="https://img.shields.io/badge/Next.js%2016-black?style=for-the-badge&logo=next.js&logoColor=white" alt="Next.js 16" /></a>
     <a href="https://fastapi.tiangolo.com"><img src="https://img.shields.io/badge/FastAPI%200.115-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" /></a>
@@ -27,7 +27,7 @@
   <p>
     <a href="#quickstart--setup">Quickstart</a> |
     <a href="https://orion-8ernity.onrender.com">Use in Web</a> |
-    <a href="https://github.com/8ernity/ORION/releases/download/v0.1.0/ORION_0.1.0_x64-setup.exe">Windows .exe</a> |
+    <a href="https://github.com/8ernity/ORION/releases/latest/download/ORION-Setup-x64.exe">Windows .exe</a> |
     <a href="#operator-surfaces">Surfaces</a> |
     <a href="#system-architecture">Architecture</a> |
     <a href="#security--containment-boundaries">Security</a> |

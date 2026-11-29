@@ -26,7 +26,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/web/package-lock.json
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -36,8 +38,10 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri
 
-      - name: Install desktop dependencies
-        run: npm ci --prefix apps/desktop
+      - name: Install web and desktop dependencies
+        run: |
+          npm ci --prefix apps/web
+          npm ci --prefix apps/desktop
 
       - name: Build Tauri NSIS installer & attach to Release
         uses: tauri-apps/tauri-action@v0
@@ -51,3 +55,15 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: --bundles nsis
+
+      - name: Upload unversioned latest installer alias
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $installer = Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*_x64-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "Built NSIS installer not found in apps/desktop/src-tauri/target/release/bundle/nsis/"
+          }
+          Copy-Item $installer.FullName "ORION-Setup-x64.exe" -Force
+          gh release upload "${{ github.ref_name }}" "ORION-Setup-x64.exe" --clobber
