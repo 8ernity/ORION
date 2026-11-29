@@ -1,7 +1,13 @@
 """Unit tests for GitHub broker and Draft PR idempotency reconciliation (Deliverable P2-07)."""
 
+import base64
+import json
+import time
+
 import pytest
-from orion_worker.github_broker import MockGitHubBroker
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from orion_worker.github_broker import MockGitHubBroker, generate_github_app_jwt
 
 
 @pytest.mark.asyncio
@@ -72,3 +78,25 @@ async def test_lost_response_reconciles_without_duplicate_pr(enable_github_write
 
     assert reconciled_pr["number"] == created_pr_number
     assert len(broker.pull_requests[repo]) == 1  # Exactly one PR exists!
+
+
+def test_github_app_jwt_keeps_clock_skew_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies generated App JWT leaves a 60s buffer below GitHub's 10-minute exp cap."""
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    fixed_now = 1_796_638_000
+    monkeypatch.setattr(time, "time", lambda: float(fixed_now))
+
+    token = generate_github_app_jwt("5802919", pem)
+    _, payload_b64, _ = token.split(".")
+    padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+    payload = json.loads(base64.urlsafe_b64decode(padded))
+
+    assert payload["iss"] == "5802919"
+    assert payload["iat"] == fixed_now - 60
+    assert payload["exp"] == fixed_now + (9 * 60)
+    assert payload["exp"] - payload["iat"] == 10 * 60

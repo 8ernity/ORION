@@ -25,7 +25,8 @@ def generate_github_app_jwt(app_id: str | int, private_key_pem: str | bytes) -> 
     header = {"alg": "RS256", "typ": "JWT"}
     payload = {
         "iat": now - 60,
-        "exp": now + (10 * 60),
+        # Leave a 60s forward clock-drift buffer below GitHub's strict 10-minute exp ceiling.
+        "exp": now + (9 * 60),
         "iss": str(app_id),
     }
 

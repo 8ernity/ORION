@@ -481,7 +481,7 @@ export default function SecurityPolicyPage() {
       )}
 
       {/* Main Tab Content */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-7xl">
+      <div className="flex-1 overflow-y-auto p-6 space-y-6 w-full">
         {activeTab === "findings" ? (
           <>
             {/* Top Posture Banner & Severity Cards */}

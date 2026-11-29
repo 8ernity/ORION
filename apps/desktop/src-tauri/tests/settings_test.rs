@@ -7,7 +7,10 @@ fn test_device_settings_defaults_and_honest_capabilities() {
     let defaults = DeviceSettings::default();
     assert_eq!(defaults.preferred_runtime, "docker");
     assert_eq!(defaults.autostart_supported, cfg!(target_os = "windows"));
-    assert!(!defaults.close_to_tray_supported);
+    assert_eq!(
+        defaults.close_to_tray_supported,
+        cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+    );
     assert!(defaults.storage_limit_mb >= 256);
 }
 

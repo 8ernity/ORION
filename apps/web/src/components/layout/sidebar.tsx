@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { syncDesktopTraySessions } from "../../lib/desktop-bridge";
 import { RepositorySummary, SessionSummary } from "../../types/contracts";
 import { useAuth } from "../auth/AuthProvider";
 import { UserAvatar } from "../common/UserAvatar";
@@ -137,10 +138,15 @@ export function Sidebar() {
   }, [pathname]);
 
   useEffect(() => {
-    const saved = localStorage.getItem("orion_sidebar_collapsed");
-    if (saved !== null) {
-      const frame = requestAnimationFrame(() => setCollapsed(saved === "true"));
-      return () => cancelAnimationFrame(frame);
+    try {
+      localStorage.removeItem("orion_sidebar_collapsed");
+      const saved = sessionStorage.getItem("orion_sidebar_collapsed");
+      if (saved !== null) {
+        const frame = requestAnimationFrame(() => setCollapsed(saved === "true"));
+        return () => cancelAnimationFrame(frame);
+      }
+    } catch {
+      // Ignore storage access errors
     }
   }, []);
 
@@ -148,7 +154,11 @@ export function Sidebar() {
     const handleToggle = () => {
       setCollapsed((prev) => {
         const next = !prev;
-        localStorage.setItem("orion_sidebar_collapsed", String(next));
+        try {
+          sessionStorage.setItem("orion_sidebar_collapsed", String(next));
+        } catch {
+          // Ignore storage access errors
+        }
         return next;
       });
     };
@@ -159,7 +169,11 @@ export function Sidebar() {
         return;
       }
       setCollapsed(false);
-      localStorage.setItem("orion_sidebar_collapsed", "false");
+      try {
+        sessionStorage.setItem("orion_sidebar_collapsed", "false");
+      } catch {
+        // Ignore storage access errors
+      }
       setIsSearching(true);
     };
     window.addEventListener("orion:toggle-sidebar", handleToggle);
@@ -221,7 +235,11 @@ export function Sidebar() {
   const toggleCollapsed = () => {
     const next = !collapsed;
     setCollapsed(next);
-    localStorage.setItem("orion_sidebar_collapsed", String(next));
+    try {
+      sessionStorage.setItem("orion_sidebar_collapsed", String(next));
+    } catch {
+      // Ignore storage access errors
+    }
   };
 
   const loadData = useCallback(async () => {
@@ -255,6 +273,16 @@ export function Sidebar() {
       window.removeEventListener("orion:sessions-changed", handleRefresh);
     };
   }, [loadData]);
+
+  useEffect(() => {
+    const repoNames = new Map(repos.map((r) => [r.id, r.full_name.split("/").pop() || r.full_name]));
+    const recentItems = sessions.slice(0, 3).map((s) => ({
+      id: s.id,
+      title: s.title || "Untitled conversation",
+      subtitle: (s.repo_id ? repoNames.get(s.repo_id) : undefined) || "Chats",
+    }));
+    void syncDesktopTraySessions(recentItems);
+  }, [sessions, repos]);
 
   const filteredSessions = useMemo(
     () =>
@@ -383,6 +411,29 @@ export function Sidebar() {
               className="h-6 w-6 object-contain"
             />
           </Link>
+
+          {!isSettingsActive && collapsed && (
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              className="group relative flex h-[38px] w-[38px] items-center justify-center rounded-xl transition hover:bg-[var(--orion-surface-hover)] cursor-pointer focus:outline-none focus-visible:ring-2 mb-0.5"
+              style={{ color: "var(--orion-text-secondary)" }}
+              title="Expand sidebar (Ctrl+B)"
+              aria-label="Expand sidebar"
+            >
+              <PanelLeft className="h-[19px] w-[19px]" strokeWidth={1.75} />
+              <span
+                className="pointer-events-none absolute left-[56px] top-1/2 -translate-y-1/2 rounded-lg px-2.5 py-1 text-[11.5px] font-medium opacity-0 shadow-lg group-hover:opacity-100 transition duration-150 z-50 whitespace-nowrap border"
+                style={{
+                  backgroundColor: "var(--orion-surface)",
+                  color: "var(--orion-text)",
+                  borderColor: "var(--orion-border)",
+                }}
+              >
+                Expand sidebar
+              </span>
+            </button>
+          )}
 
           {railItems.map((item) => {
             const Icon = item.icon;
@@ -867,26 +918,6 @@ export function Sidebar() {
             />
           )}
         </aside>
-      )}
-
-      {/* Re-open Sidebar Button when collapsed */}
-      {!isSettingsActive && collapsed && (
-        <div className="absolute left-[64px] top-2.5 z-40">
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border shadow-sm transition hover:bg-[var(--orion-surface-hover)] cursor-pointer"
-            style={{
-              backgroundColor: "var(--orion-surface)",
-              borderColor: "var(--orion-border)",
-              color: "var(--orion-text-secondary)",
-            }}
-            title="Expand sidebar (Ctrl+B)"
-            aria-label="Expand sidebar"
-          >
-            <PanelLeft className="h-4 w-4" />
-          </button>
-        </div>
       )}
     </div>
   );

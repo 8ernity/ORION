@@ -360,7 +360,7 @@ export default function IntegrationsPage() {
       )}
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-6xl">
+      <div className="flex-1 overflow-y-auto p-6 space-y-6 w-full">
         {/* Section 1: AI Model Providers */}
         <ProviderCatalogSection
           providers={providers}

@@ -38,7 +38,7 @@ impl Default for DeviceSettings {
             auto_cleanup_snapshots: true,
             auto_cleanup_days: 14,
             autostart_supported: cfg!(target_os = "windows"),
-            close_to_tray_supported: false,
+            close_to_tray_supported: cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")),
         }
     }
 }
@@ -161,7 +161,7 @@ pub fn get_device_settings() -> Result<DeviceSettings, String> {
         DeviceSettings::default()
     };
     settings.autostart_supported = cfg!(target_os = "windows");
-    settings.close_to_tray_supported = false;
+    settings.close_to_tray_supported = cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"));
     Ok(settings)
 }
 
@@ -174,8 +174,10 @@ pub fn save_device_settings(mut settings: DeviceSettings) -> Result<DeviceSettin
         return Err("storage_limit_mb must be between 256 MB and 102400 MB.".to_string());
     }
     settings.autostart_supported = cfg!(target_os = "windows");
-    settings.close_to_tray_supported = false;
-    settings.close_to_tray = false;
+    settings.close_to_tray_supported = cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"));
+    if !settings.close_to_tray_supported {
+        settings.close_to_tray = false;
+    }
 
     if settings.autostart_supported {
         apply_windows_autostart(settings.launch_on_startup, settings.start_minimized)?;

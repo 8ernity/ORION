@@ -162,7 +162,7 @@ export function ProviderCatalogSection({
   };
 
   return (
-    <div>
+    <div className="@container">
       {/* Header + Counters */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-2">
@@ -248,8 +248,8 @@ export function ProviderCatalogSection({
         </div>
       </div>
 
-      {/* Preserved 2-Column Provider Card Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Responsive Provider Card Grid (2 -> 3 -> 4 columns based on available width) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 @[920px]:grid-cols-3 @[1320px]:grid-cols-4 gap-4">
         {filteredProviders.map((p) => {
           const testResult = testResults[p.name] ?? (
             p.last_tested_at && p.last_test_ok !== null && p.last_test_ok !== undefined
@@ -395,7 +395,7 @@ export function ProviderCatalogSection({
                     />
                   )}
                   <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
+                    <div className="relative flex-1 min-w-0">
                       <KeyRound className="h-3 w-3 text-[#666666] absolute left-2.5 top-2" />
                       <input
                         type="password"

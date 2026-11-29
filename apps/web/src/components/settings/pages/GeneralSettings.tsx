@@ -235,9 +235,9 @@ export function GeneralSettings({ highlightId }: { highlightId?: string | null }
         >
           <SettingsSwitch
             label="Close to tray"
-            disabled={!deviceCfg?.close_to_tray_supported}
-            checked={false}
-            onChange={() => {}}
+            disabled={!isDesktop || !deviceCfg?.close_to_tray_supported}
+            checked={Boolean(deviceCfg?.close_to_tray)}
+            onChange={(checked) => updateDesktopOption({ close_to_tray: checked })}
           />
         </SettingsRow>
       </SettingsSection>

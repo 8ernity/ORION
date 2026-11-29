@@ -56,7 +56,7 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     label: "General",
     description: "Default mode, workspace, repository, language, timestamps, and desktop startup behavior.",
     group: "Workspace & Experience",
-    keywords: ["mode", "chat", "work", "language", "timestamp", "autosave", "startup", "tray", "minimized"],
+    keywords: ["mode", "chat", "language", "timestamp", "autosave", "startup", "tray", "minimized"],
   },
   {
     id: "appearance",

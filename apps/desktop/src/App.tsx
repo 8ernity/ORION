@@ -107,6 +107,14 @@ function DesktopShellContent() {
           const { listen } = await import("@tauri-apps/api/event");
           return listen<string>("deep-link-received", (ev) => cb(ev.payload));
         },
+        syncTraySessions: async (sessions) => {
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("update_tray_sessions", { sessions });
+        },
+        listenTrayAction: async (cb) => {
+          const { listen } = await import("@tauri-apps/api/event");
+          return listen("tray-action", (ev) => cb(ev.payload as { type: "open-session" | "new-chat" | "navigate"; sessionId?: string; path?: string }));
+        },
         windowControls: {
           minimize: async () => {
             const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -150,12 +158,45 @@ function DesktopShellContent() {
     window.addEventListener("orion:open-connection-settings", handleOpenSettings);
     window.addEventListener("orion:open-backend-modal", handleOpenConnectionModal);
 
+    let unlistenTray: (() => void) | undefined;
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      import("@tauri-apps/api/event")
+        .then(({ listen }) =>
+          listen<{ type: string; sessionId?: string; path?: string }>("tray-action", (ev) => {
+            const action = ev.payload;
+            if (!action) return;
+            if (action.type === "open-session" && action.sessionId) {
+              const target = `/?session=${encodeURIComponent(action.sessionId)}`;
+              window.history.pushState(null, "", target);
+              window.dispatchEvent(new PopStateEvent("popstate"));
+              window.dispatchEvent(
+                new CustomEvent("orion:session-selected", {
+                  detail: { sessionId: action.sessionId },
+                })
+              );
+            } else if (action.type === "new-chat") {
+              window.history.pushState(null, "", "/");
+              window.dispatchEvent(new PopStateEvent("popstate"));
+              window.dispatchEvent(new CustomEvent("orion:new-task"));
+            } else if (action.type === "navigate" && action.path) {
+              window.history.pushState(null, "", action.path);
+              window.dispatchEvent(new PopStateEvent("popstate"));
+            }
+          })
+        )
+        .then((fn) => {
+          unlistenTray = fn;
+        })
+        .catch(() => {});
+    }
+
     return () => {
       window.clearTimeout(timer);
       window.clearInterval(interval);
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("orion:open-connection-settings", handleOpenSettings);
       window.removeEventListener("orion:open-backend-modal", handleOpenConnectionModal);
+      if (unlistenTray) unlistenTray();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
