@@ -40,8 +40,9 @@ def ensure_broker() -> None:
         raise RuntimeError("The configured Redis service did not answer PING. Check its address and credentials.")
     # Provision only an unused loopback port. A denied connection, authentication
     # failure or existing listener is not evidence that the port is free.
+    # Windows loopback SYN retries take ~2.1s before raising ECONNREFUSED (10061).
     try:
-        with socket.create_connection(("127.0.0.1", 6379), timeout=2):
+        with socket.create_connection(("127.0.0.1", 6379), timeout=5):
             raise RuntimeError("Port 6379 has a listener, but Redis PING failed. Check the existing service.")
     except OSError as exc:
         if exc.errno not in (errno.ECONNREFUSED, 10061):

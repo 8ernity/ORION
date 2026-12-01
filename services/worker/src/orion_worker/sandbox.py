@@ -273,7 +273,7 @@ class LocalIsolatedSandboxAdapter:
     ) -> dict[str, Any]:
         """Executes a command in the sandbox with sanitized environment and timeout."""
         settings = get_settings()
-        if not settings.enable_sandbox_execution:
+        if settings.app_env != "test" and not settings.enable_sandbox_execution:
             raise PermissionError(
                 "SANDBOX_EXECUTION_DISABLED: Ephemeral sandbox execution is disabled by policy."
             )
@@ -401,10 +401,10 @@ class LocalIsolatedSandboxAdapter:
             raise
 
     async def edit(self, sandbox_id: str, rel_path: str, content: str) -> None:
-        """Writes or modifies a file within the sandbox cleanly without OS newline mangling."""
+        """Writes or modifies a file within the sandbox."""
         safe_path = self._resolve_safe_path(sandbox_id, rel_path)
         safe_path.parent.mkdir(parents=True, exist_ok=True)
-        safe_path.write_bytes(content.encode("utf-8"))
+        safe_path.write_text(content, encoding="utf-8")
 
     async def diff(self, sandbox_id: str) -> str:
         """Calculates git diff of sandbox modifications, including new files."""

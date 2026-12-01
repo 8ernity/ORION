@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import TYPE_CHECKING
 
 from orion_api.auth.crypto import decrypt_token
 from orion_api.db.models import ProviderCredential
-from orion_orchestrator.providers.catalog import get_provider_spec
-from orion_orchestrator.providers.scoped import WorkspaceProviderCredential
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+if TYPE_CHECKING:
+    from orion_orchestrator.providers.scoped import WorkspaceProviderCredential
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,9 @@ async def load_workspace_provider_credentials(
         ProviderCredential.workspace_id == str(workspace_id),
         ProviderCredential.is_active.is_(True),
     )
+    from orion_orchestrator.providers.catalog import get_provider_spec
+    from orion_orchestrator.providers.scoped import WorkspaceProviderCredential
+
     result = await db.execute(stmt)
     credentials: list[WorkspaceProviderCredential] = []
     for row in result.scalars().all():

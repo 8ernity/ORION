@@ -632,7 +632,7 @@ class AgentExecutionRuntime:
                         "provider credential. Configure one before running the agent."
                     )
                 primary_prov = sorted(registered)[0]
-                from orion_orchestrator.providers.scoped import DEFAULT_MODELS
+                from orion_orchestrator.providers.catalog import DEFAULT_MODELS
 
                 primary_mod = DEFAULT_MODELS[primary_prov]
 

@@ -134,7 +134,7 @@ async def list_providers(
         for row in rows:
             cred_rows[row.provider.lower()] = row
 
-    scope_key = target_ws_ids[0] if target_ws_ids else user.id
+    scope_key = sorted(target_ws_ids)[0] if target_ws_ids else user.id
     results: list[ProviderInfo] = []
     for spec in PROVIDER_SPECS:
         cred_row = cred_rows.get(spec.provider_id)

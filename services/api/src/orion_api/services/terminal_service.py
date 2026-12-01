@@ -262,9 +262,10 @@ class TerminalSessionHandle:
         assert self._proc is not None and self._proc.stdout is not None
         loop = asyncio.get_running_loop()
         stdout = self._proc.stdout
+        read_fn = getattr(stdout, "read1", stdout.read)
         while True:
             try:
-                chunk = await loop.run_in_executor(None, stdout.read1, 4096)
+                chunk = await loop.run_in_executor(None, read_fn, 4096)
                 if not chunk:
                     break
                 text = chunk.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\n", "\r\n")

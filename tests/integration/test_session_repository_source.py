@@ -264,14 +264,24 @@ async def test_restart_restores_real_files_at_pinned_commit(
     assert initial_files.status_code == 200, initial_files.text
     first_sandbox = github["sandbox"]._sessions[session["id"]]
     github["branch_sha"] = "c" * 40
+    # Warm restart with persisted disk runtime re-attaches existing sandbox at pinned SHA
     restarted = SandboxService(LocalIsolatedSandboxAdapter(tmp_path / "sandboxes"))
     monkeypatch.setattr(sandbox_service, "_service_instance", restarted)
     response = await auth_client.get(files_url + "/content", params={"path": "src/main.py"})
     assert response.status_code == 200, response.text
     assert response.json()["content"] == FILES["src/main.py"].decode()
-    assert restarted._sessions[session["id"]] != first_sandbox
-    assert all(SHA in url for url in github["requests"] if "/tarball/" in url)
+    assert restarted._sessions[session["id"]] == first_sandbox
     assert (tmp_path / "sandboxes" / first_sandbox / "src" / "main.py").exists()
+
+    # Cold restart after ephemeral disk wipe re-checkouts at pinned SHA (never branch tip c*40)
+    await github["sandbox"].adapter.destroy(first_sandbox)
+    cold_restarted = SandboxService(LocalIsolatedSandboxAdapter(tmp_path / "sandboxes"))
+    monkeypatch.setattr(sandbox_service, "_service_instance", cold_restarted)
+    cold_response = await auth_client.get(files_url + "/content", params={"path": "src/main.py"})
+    assert cold_response.status_code == 200, cold_response.text
+    assert cold_response.json()["content"] == FILES["src/main.py"].decode()
+    assert cold_restarted._sessions[session["id"]] != first_sandbox
+    assert all(SHA in url for url in github["requests"] if "/tarball/" in url)
 
 
 @pytest.mark.asyncio

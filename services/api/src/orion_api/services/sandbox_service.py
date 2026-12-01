@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import shlex
 import shutil
 import subprocess
@@ -56,6 +57,13 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _has_non_git_files(root: Path) -> bool:
+    """Returns True when sandbox directory exists and contains at least one non-.git file."""
+    return root.is_dir() and any(
+        p.is_file() and ".git" not in p.relative_to(root).parts for p in root.rglob("*")
+    )
+
+
 class SandboxService:
     """High-level service connecting interactive workspace UI with sandboxes."""
 
@@ -64,6 +72,34 @@ class SandboxService:
         self._sessions: dict[str, str] = {}
         self._source_bindings: dict[str, tuple[str, str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    def rehydrate_runtime(
+        self,
+        session_id: str,
+        sandbox_id: str,
+        workspace_path: str,
+        *,
+        repo_id: str | None = None,
+        pinned_commit_sha: str | None = None,
+    ) -> bool:
+        """Re-attaches a persisted on-disk sandbox directory after server restart."""
+        if not sandbox_id or not workspace_path or not re.fullmatch(r"sbx-[A-Za-z0-9_-]+", sandbox_id):
+            return False
+        base = Path(self.adapter.base_dir).resolve()
+        candidate = Path(workspace_path).resolve()
+        try:
+            candidate.relative_to(base)
+        except ValueError:
+            logger.warning("Refusing sandbox rehydration outside base_dir: %s", candidate)
+            return False
+        if candidate == base or candidate.name != sandbox_id or not _has_non_git_files(candidate):
+            return False
+
+        self.adapter.active_sandboxes[sandbox_id] = candidate
+        self._sessions[session_id] = sandbox_id
+        if repo_id and pinned_commit_sha:
+            self._source_bindings[session_id] = (repo_id, str(pinned_commit_sha))
+        return True
 
     async def ensure_repository_sandbox(self, session_id: str, source: "RepositorySource") -> str:
         """Restore a repository session from its authorized immutable snapshot."""
@@ -77,9 +113,8 @@ class SandboxService:
             if (
                 sandbox_id
                 and root
-                and root.is_dir()
                 and self._source_bindings.get(session_id) == binding
-                and any(p.is_file() and ".git" not in p.relative_to(root).parts for p in root.rglob("*"))
+                and _has_non_git_files(root)
             ):
                 return sandbox_id
             with tempfile.TemporaryDirectory(prefix="orion-src-") as download_dir:
@@ -328,7 +363,7 @@ class SandboxService:
                 raise FileConflictError(rel_path, expected_sha256, current_hash)
 
         await self.adapter.edit(sandbox_id, rel_path, content)
-        new_hash = _sha256_bytes(content.encode("utf-8"))
+        new_hash = _sha256_bytes(safe_path.read_bytes())
         return {"path": rel_path, "success": True, "sha256": new_hash}
 
     async def create_entry(
@@ -347,7 +382,7 @@ class SandboxService:
             "path": rel_path,
             "type": "file",
             "created": True,
-            "sha256": _sha256_bytes(content.encode("utf-8")),
+            "sha256": _sha256_bytes(safe_path.read_bytes()),
         }
 
     async def rename_entry(self, sandbox_id: str, old_path: str, new_path: str) -> dict[str, Any]:

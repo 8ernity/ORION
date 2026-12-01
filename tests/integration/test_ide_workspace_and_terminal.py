@@ -323,3 +323,57 @@ async def test_pty_cleanup_after_close(
     assert del_res.status_code == 200
     assert del_res.json()["closed"] is True
     await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_sandbox_runtime_rehydration_after_restart_and_path_confinement(
+    auth_client: AsyncClient,
+    test_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENABLE_SANDBOX_EXECUTION", "true")
+    monkeypatch.setenv("SANDBOX_ALLOW_LOCAL", "true")
+    from orion_api.config import get_settings
+    from orion_api.services.sandbox_service import SandboxService, get_sandbox_service
+
+    get_settings.cache_clear()
+
+    sess_res = await auth_client.post(
+        "/api/v1/sessions",
+        json={"title": "Restart Rehydration Check", "mode": "autonomous"},
+    )
+    assert sess_res.status_code == 201
+    sid = sess_res.json()["id"]
+
+    init_res = await auth_client.post(f"/api/v1/workspaces/{sid}/runtime/init")
+    assert init_res.status_code == 200
+    assert (
+        await auth_client.post(
+            f"/api/v1/workspaces/{sid}/files/create",
+            json={"path": "persisted.txt", "type": "file", "content": "survives-restart"},
+        )
+    ).status_code == 200
+
+    # Simulate process restart by resetting in-memory SandboxService state
+    svc = get_sandbox_service()
+    svc._sessions.clear()
+    svc._source_bindings.clear()
+    svc.adapter.active_sandboxes.clear()
+
+    tree_res = await auth_client.get(f"/api/v1/workspaces/{sid}/files")
+    assert tree_res.status_code == 200
+    assert any(node["path"] == "persisted.txt" for node in tree_res.json())
+
+    content_res = await auth_client.get(f"/api/v1/workspaces/{sid}/files/content?path=persisted.txt")
+    assert content_res.status_code == 200
+    assert content_res.json()["content"] == "survives-restart"
+
+    # Rehydration must reject paths escaping adapter base_dir
+    fresh_svc = SandboxService(adapter=svc.adapter)
+    outside = Path(svc.adapter.base_dir).parent / "sbx-escape"
+    assert fresh_svc.rehydrate_runtime("s-escape", "sbx-escape", str(outside)) is False
+    runtime_row = await test_session.scalar(
+        select(SandboxRuntime).where(SandboxRuntime.session_id == sid)
+    )
+    assert runtime_row is not None
+    assert runtime_row.runtime_type == "local_isolated"

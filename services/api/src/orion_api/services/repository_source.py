@@ -18,8 +18,6 @@ import httpx
 from fastapi import HTTPException
 from orion_api.auth.dependencies import verify_workspace_access
 from orion_api.db.models import Installation, Repository, Session, User
-from orion_worker.github_broker import RealGitHubBroker
-from orion_worker.repo_checkout import RepositoryCheckoutError, fetch_repository_at_sha
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,6 +49,8 @@ class RepositorySource:
         self.repo = repo
         self.installation = installation
         self.sha = sha
+        from orion_worker.github_broker import RealGitHubBroker
+
         self.broker = RealGitHubBroker(
             installation_id=int(installation.github_installation_id),
             repository_ids=[int(repo.github_repo_id)], permissions={"contents": "read"},
@@ -181,6 +181,8 @@ class RepositorySource:
         return {**evidence, "content": content}
 
     async def snapshot(self, *, base_dir: str | None = None) -> str:
+        from orion_worker.repo_checkout import RepositoryCheckoutError, fetch_repository_at_sha
+
         await self._file_index()
         await self._headers()
         try:

@@ -12,7 +12,15 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from orion_api.auth.dependencies import get_current_user, verify_workspace_access
 from orion_api.config import get_settings
-from orion_api.db.models import Repository, SandboxRuntime, Session, TerminalCommand, User, Workspace
+from orion_api.db.models import (
+    Installation,
+    Repository,
+    SandboxRuntime,
+    Session,
+    TerminalCommand,
+    User,
+    Workspace,
+)
 from orion_api.db.session import get_db
 from orion_api.services.repository_source import RepositorySourceError, session_source
 from orion_api.services.sandbox_service import FileConflictError, get_sandbox_service
@@ -98,6 +106,124 @@ class SandboxContext:
         self.pinned_commit_sha = pinned_commit_sha
 
 
+async def _try_rehydrate_session_sandbox(
+    session: Session,
+    db: AsyncSession,
+    *,
+    persist_heartbeat: bool = True,
+) -> SandboxContext | None:
+    """Re-attaches a previously initialized sandbox after restart once DB/GitHub auth is verified."""
+    sandbox_service = get_sandbox_service()
+    runtime_row = await db.scalar(
+        select(SandboxRuntime).where(SandboxRuntime.session_id == session.id)
+    )
+    if runtime_row is None:
+        return None
+
+    branch: str | None = runtime_row.branch
+    pinned_sha: str | None = session.pinned_commit_sha or runtime_row.pinned_commit_sha
+
+    if session.repo_id:
+        repo = await db.get(Repository, session.repo_id)
+        if repo is None or repo.workspace_id != session.workspace_id:
+            return None
+        if repo.installation_id:
+            inst = await db.get(Installation, repo.installation_id)
+            if inst is None:
+                return None
+        branch = branch or repo.default_branch
+
+        mem_sbx = sandbox_service._sessions.get(session.id)
+        mem_root = sandbox_service.adapter.active_sandboxes.get(mem_sbx or "")
+        mem_binding = sandbox_service._source_bindings.get(session.id)
+        if (
+            mem_sbx
+            and mem_root
+            and mem_root.is_dir()
+            and mem_binding
+            and mem_binding[0] == repo.id
+            and (not session.pinned_commit_sha or mem_binding[1] == str(session.pinned_commit_sha))
+        ):
+            return SandboxContext(
+                sandbox_id=mem_sbx,
+                workspace_id=session.workspace_id,
+                session_id=session.id,
+                repo_id=session.repo_id,
+                branch=branch,
+                pinned_commit_sha=mem_binding[1],
+            )
+
+        if (
+            not runtime_row
+            or runtime_row.repo_id != repo.id
+            or not runtime_row.sandbox_id
+            or not runtime_row.workspace_path
+        ):
+            return None
+        if (
+            session.pinned_commit_sha
+            and runtime_row.pinned_commit_sha
+            and runtime_row.pinned_commit_sha != session.pinned_commit_sha
+        ):
+            return None
+        effective_sha = str(runtime_row.pinned_commit_sha or session.pinned_commit_sha or "")
+        if not sandbox_service.rehydrate_runtime(
+            session.id,
+            runtime_row.sandbox_id,
+            runtime_row.workspace_path,
+            repo_id=repo.id,
+            pinned_commit_sha=effective_sha or None,
+        ):
+            return None
+    else:
+        mem_sbx = sandbox_service._sessions.get(session.id)
+        mem_root = sandbox_service.adapter.active_sandboxes.get(mem_sbx or "")
+        if mem_sbx and mem_root and mem_root.is_dir():
+            return SandboxContext(
+                sandbox_id=mem_sbx,
+                workspace_id=session.workspace_id,
+                session_id=session.id,
+                repo_id=None,
+                branch=branch,
+                pinned_commit_sha=pinned_sha,
+            )
+        if (
+            not runtime_row
+            or runtime_row.repo_id is not None
+            or not runtime_row.sandbox_id
+            or not runtime_row.workspace_path
+            or not sandbox_service.rehydrate_runtime(
+                session.id,
+                runtime_row.sandbox_id,
+                runtime_row.workspace_path,
+            )
+        ):
+            return None
+
+    assert runtime_row is not None
+    if persist_heartbeat:
+        session.sandbox_id = runtime_row.sandbox_id
+        await sandbox_service.record_runtime_state(
+            db,
+            session_id=session.id,
+            workspace_id=session.workspace_id,
+            repo_id=session.repo_id,
+            sandbox_id=runtime_row.sandbox_id,
+            status="ready",
+            branch=branch,
+            pinned_commit_sha=pinned_sha,
+        )
+        await db.commit()
+    return SandboxContext(
+        sandbox_id=runtime_row.sandbox_id,
+        workspace_id=session.workspace_id,
+        session_id=session.id,
+        repo_id=session.repo_id,
+        branch=branch,
+        pinned_commit_sha=pinned_sha,
+    )
+
+
 async def _resolve_sandbox_context(
     workspace_or_session_id: str,
     user: User,
@@ -115,6 +241,10 @@ async def _resolve_sandbox_context(
             raise HTTPException(
                 status_code=403, detail="Session mode prohibits file writes and command execution"
             )
+        rehydrated = await _try_rehydrate_session_sandbox(session, db, persist_heartbeat=True)
+        if rehydrated is not None:
+            return rehydrated
+
         sandbox_service = get_sandbox_service()
         branch: str | None = None
         pinned_sha: str | None = session.pinned_commit_sha
@@ -134,7 +264,7 @@ async def _resolve_sandbox_context(
                 repo_id=session.repo_id,
                 sandbox_id=session.sandbox_id or f"uninitialized-{session.id[:8]}",
                 status="unavailable",
-                last_error=exc.message,
+                last_error=str(exc),
             )
             await db.commit()
             raise exc.http_error() from exc
@@ -219,6 +349,9 @@ async def get_workspace_runtime_status(
     terminal_service = get_terminal_service()
     policy_ok, policy_reason = terminal_service.check_execution_policy(sandbox_service.adapter)
 
+    if session:
+        await _try_rehydrate_session_sandbox(session, db, persist_heartbeat=False)
+
     runtime_row = await db.scalar(select(SandboxRuntime).where(SandboxRuntime.session_id == workspace_id))
     in_memory_sbx = sandbox_service._sessions.get(workspace_id)
     in_memory_ready = bool(
@@ -234,6 +367,13 @@ async def get_workspace_runtime_status(
         terminal_ok = policy_ok
         terminal_reason = policy_reason
 
+    settings = get_settings()
+    live_runtime_type = (
+        "docker"
+        if settings.sandbox_adapter == "docker"
+        else ("local_isolated" if settings.enable_sandbox_execution else "unavailable")
+    )
+
     return {
         "session_id": workspace_id,
         "workspace_id": actual_ws_id,
@@ -243,7 +383,7 @@ async def get_workspace_runtime_status(
         "pinned_commit_sha": (runtime_row.pinned_commit_sha if runtime_row else None) or pinned_sha,
         "sandbox_id": in_memory_sbx or (runtime_row.sandbox_id if runtime_row else None),
         "sandbox_status": "ready" if in_memory_ready else (runtime_row.status if runtime_row else "uninitialized"),
-        "runtime_type": runtime_row.runtime_type if runtime_row else get_settings().sandbox_adapter,
+        "runtime_type": live_runtime_type,
         "terminal_available": terminal_ok,
         "terminal_unavailable_reason": terminal_reason,
         "read_only": bool(
