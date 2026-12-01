@@ -99,6 +99,43 @@ function DesktopShellContent() {
   };
 
   useEffect(() => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      window.__ORION_DESKTOP_BRIDGE__ = {
+        openExternal: async (url: string) => {
+          const { open } = await import("@tauri-apps/plugin-shell");
+          await open(url);
+        },
+        listenDeepLink: async (cb: (payload: string) => void) => {
+          const { listen } = await import("@tauri-apps/api/event");
+          return listen<string>("deep-link-received", (ev) => cb(ev.payload));
+        },
+        windowControls: {
+          minimize: async () => {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            await getCurrentWindow().minimize();
+          },
+          toggleMaximize: async () => {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            const win = getCurrentWindow();
+            await win.toggleMaximize();
+            return win.isMaximized();
+          },
+          isMaximized: async () => {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            return getCurrentWindow().isMaximized();
+          },
+          close: async () => {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            await getCurrentWindow().close();
+          },
+          onResized: async (cb: () => void) => {
+            const { getCurrentWindow } = await import("@tauri-apps/api/window");
+            return getCurrentWindow().onResized(cb);
+          },
+        },
+      };
+    }
+
     const timer = window.setTimeout(() => {
       void refreshStatus(true);
     }, 0);

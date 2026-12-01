@@ -2,6 +2,7 @@
 
 import React, { useMemo, useRef, useState } from "react";
 import {
+  ArrowUp,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -9,10 +10,12 @@ import {
   FileCode,
   FolderGit2,
   Loader2,
-  Send,
+  Plus,
+  Settings,
   Sparkles,
   Terminal as TerminalIcon,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 import type { MessageRecord, ProviderInfo, RepositorySummary } from "../../types/contracts";
@@ -36,6 +39,10 @@ interface AgentPanelProps {
   latestErrorText?: string;
   onChangeModel?: (modelSpec: string) => void;
   onSendMessage: (promptText: string, displayContent: string) => Promise<void>;
+  onSelectFile?: (path: string) => void;
+  onOpenSettings?: () => void;
+  onNewChat?: () => void;
+  onClose?: () => void;
 }
 
 const CONTEXT_CHIPS: { kind: ContextChipKind; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -63,6 +70,10 @@ export function AgentPanel({
   latestErrorText,
   onChangeModel,
   onSendMessage,
+  onSelectFile,
+  onOpenSettings,
+  onNewChat,
+  onClose,
 }: AgentPanelProps) {
   const [input, setInput] = useState("");
   const [selectedChips, setSelectedChips] = useState<ContextChipKind[]>([]);
@@ -131,53 +142,64 @@ export function AgentPanel({
   return (
     <div
       data-testid="ide-agent-panel"
-      className="flex flex-col h-full bg-[var(--orion-bg)] border-l border-[var(--orion-border)]"
+      className="flex flex-col h-full w-full min-w-0 overflow-hidden bg-[var(--orion-bg)] border-l border-[var(--orion-border)] text-[var(--orion-text)]"
     >
-      {/* Agent Header */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--orion-border)] bg-[var(--orion-surface)]">
+      {/* Header */}
+      <div className="flex h-[36px] shrink-0 items-center justify-between gap-2 px-3 border-b border-[var(--orion-border)] bg-[var(--orion-sidebar)] min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <Bot className="w-4 h-4 text-[var(--orion-accent)] shrink-0" />
-          <span className="text-[12px] font-semibold text-[var(--orion-text)] truncate">
+          <span className="text-[12.5px] font-semibold text-[var(--orion-text)] truncate">
             ORION Agent
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Cpu className="w-3.5 h-3.5 text-[var(--orion-text-muted)] shrink-0" />
-          {configuredModels.length > 0 && onChangeModel ? (
-            <select
-              aria-label="Active AI model"
-              value={activeModel}
-              onChange={(e) => onChangeModel(e.target.value)}
-              className="max-w-[170px] bg-[var(--orion-bg)] border border-[var(--orion-border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--orion-text)] outline-none"
+        <div className="flex items-center gap-0.5 shrink-0">
+          {onNewChat && (
+            <button
+              type="button"
+              onClick={onNewChat}
+              title="New Agent Conversation"
+              className="p-1 rounded text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)] hover:bg-[var(--orion-surface-hover)]"
             >
-              {!configuredModels.some((m) => m.value === activeModel) && activeModel && (
-                <option value={activeModel}>{activeModel}</option>
-              )}
-              {configuredModels.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-[11px] font-mono text-[var(--orion-text-muted)] truncate max-w-[160px]">
-              {configuredModels.length === 0 ? "No Provider Key" : activeModel}
-            </span>
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Agent & Model Settings"
+              className="p-1 rounded text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)] hover:bg-[var(--orion-surface-hover)]"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close Agent Panel"
+              className="p-1 rounded text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)] hover:bg-[var(--orion-surface-hover)]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
       </div>
 
-      {/* Messages Timeline */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-3">
+      {/* Scrollable Conversation History */}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-3 min-w-0">
         {messages.length === 0 ? (
-          <div className="rounded-xl border border-[var(--orion-border)] bg-[var(--orion-surface)] p-4 text-[12px] text-[var(--orion-text-muted)] space-y-2">
-            <div className="flex items-center gap-2 font-medium text-[var(--orion-text)]">
-              <Sparkles className="w-4 h-4 text-[var(--orion-accent)]" />
-              <span>Repository Engineering Agent Ready</span>
+          <div className="border border-[var(--orion-border)] bg-[var(--orion-surface)] rounded-xl p-3.5 text-[13px] text-[var(--orion-text-secondary)] space-y-1.5">
+            <div className="flex items-center gap-1.5 font-medium text-[var(--orion-text)]">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--orion-accent)]" />
+              <span>Repository Agent Ready</span>
             </div>
-            <p>
-              Inspect code, apply edits directly in the sandbox, run tests in the terminal, and attach live IDE context using <span className="font-mono text-[var(--orion-text)]">@file</span>, <span className="font-mono text-[var(--orion-text)]">@selection</span>, or <span className="font-mono text-[var(--orion-text)]">@terminal</span>.
+            <p className="leading-relaxed">
+              Ask ORION to inspect code, propose patches, or run sandbox checks. Attach IDE context with{" "}
+              <span className="font-mono text-[var(--orion-text)]">@file</span>,{" "}
+              <span className="font-mono text-[var(--orion-text)]">@selection</span>, or{" "}
+              <span className="font-mono text-[var(--orion-text)]">@terminal</span>.
             </p>
           </div>
         ) : (
@@ -189,13 +211,13 @@ export function AgentPanel({
             return (
               <div
                 key={msg.id}
-                className={`rounded-xl p-3 text-[12px] ${
+                className={`min-w-0 overflow-hidden break-words ${
                   isUser
-                    ? "bg-[var(--orion-surface)] border border-[var(--orion-border)] ml-4"
-                    : "bg-[var(--orion-surface)]/40 border border-[var(--orion-border)]/70"
+                    ? "bg-[var(--orion-surface)] border border-[var(--orion-border)] border-l-2 border-l-[var(--orion-accent)] rounded-lg px-3 py-2 text-[13.5px]"
+                    : "px-0.5 py-1 text-[13.5px]"
                 }`}
               >
-                <div className="flex items-center justify-between mb-1.5 text-[10px] uppercase tracking-wider text-[var(--orion-text-subtle)]">
+                <div className="flex items-center justify-between mb-1 text-[10.5px] uppercase tracking-wider text-[var(--orion-text-secondary)]">
                   <span>{isUser ? "You" : "ORION"}</span>
                   {!isUser && calls.length > 0 && (
                     <button
@@ -210,25 +232,41 @@ export function AgentPanel({
                       ) : (
                         <ChevronRight className="w-3 h-3" />
                       )}
-                      <span>{calls.length} tool call(s)</span>
+                      <span>Used {calls.length} tool{calls.length === 1 ? "" : "s"}</span>
                     </button>
                   )}
                 </div>
 
                 {!isUser && isExpanded && calls.length > 0 && (
-                  <div className="mb-2 space-y-1 p-2 rounded bg-[var(--orion-bg)] border border-[var(--orion-border)] font-mono text-[10px] text-[var(--orion-text-muted)]">
+                  <div className="mb-2 space-y-1 p-2 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)] font-mono text-[11px] text-[var(--orion-text-secondary)]">
                     {calls.map((c: unknown, idx: number) => {
-                      const callObj = c as { tool?: string; status?: string; arguments?: { path?: string; command?: string } };
+                      const callObj = c as {
+                        tool?: string;
+                        status?: string;
+                        arguments?: { path?: string; command?: string };
+                      };
+                      const targetPath = callObj.arguments?.path;
                       return (
-                        <div key={idx} className="truncate">
-                          {callObj.tool || "tool"} — {callObj.arguments?.path || callObj.arguments?.command || callObj.status || "executed"}
+                        <div key={idx} className="flex items-center justify-between gap-2 truncate">
+                          <span className="truncate">
+                            {callObj.tool || "tool"} — {targetPath || callObj.arguments?.command || callObj.status || "executed"}
+                          </span>
+                          {targetPath && onSelectFile && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectFile(targetPath)}
+                              className="text-[var(--orion-accent)] hover:underline shrink-0"
+                            >
+                              Open
+                            </button>
+                          )}
                         </div>
                       );
                     })}
                   </div>
                 )}
 
-                <div className="prose prose-invert prose-xs max-w-none">
+                <div className="prose prose-invert prose-sm max-w-none min-w-0 overflow-x-auto break-words text-[13.5px] leading-relaxed text-[var(--orion-text)] [&_pre]:bg-[var(--orion-sidebar)] [&_pre]:border [&_pre]:border-[var(--orion-border)] [&_pre]:rounded-lg [&_pre]:overflow-x-auto [&_pre]:max-w-full [&_code]:break-all">
                   <MarkdownView content={msg.content} />
                 </div>
               </div>
@@ -237,21 +275,22 @@ export function AgentPanel({
         )}
 
         {sending && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)] text-[12px] text-[var(--orion-text-muted)]">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)] text-[12px] text-[var(--orion-text-secondary)]">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--orion-accent)]" />
-            <span>Running engineering turn...</span>
+            <span>Thinking and checking repository...</span>
           </div>
         )}
 
         {error && (
-          <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-400">
+          <div className="p-2.5 rounded-lg bg-[#D96B6B]/10 border border-[#D96B6B]/30 text-[12px] text-[#D96B6B]">
             {error}
           </div>
         )}
       </div>
 
-      {/* Context Chips + Composer */}
-      <div className="p-2.5 border-t border-[var(--orion-border)] bg-[var(--orion-surface)] space-y-2">
+      {/* Bottom Composer */}
+      <div className="p-2.5 border-t border-[var(--orion-border)] bg-[var(--orion-sidebar)] min-w-0 space-y-2">
+        {/* Context Chips */}
         <div className="flex flex-wrap gap-1">
           {CONTEXT_CHIPS.map((chip) => {
             const Icon = chip.icon;
@@ -269,10 +308,10 @@ export function AgentPanel({
                 type="button"
                 disabled={disabled}
                 onClick={() => toggleChip(chip.kind)}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-mono border transition-colors ${
                   active
                     ? "bg-[var(--orion-accent-dim)] border-[var(--orion-accent)] text-[var(--orion-accent)]"
-                    : "bg-[var(--orion-bg)] border-[var(--orion-border)] text-[var(--orion-text-muted)] hover:text-[var(--orion-text)] disabled:opacity-35"
+                    : "bg-[var(--orion-surface)] border-[var(--orion-border)] text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)] disabled:opacity-35"
                 }`}
               >
                 <Icon className="w-2.5 h-2.5" />
@@ -282,7 +321,10 @@ export function AgentPanel({
           })}
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="flex items-end gap-2">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="rounded-xl bg-[var(--orion-input)] border border-[var(--orion-border)] focus-within:border-[var(--orion-accent)] p-2.5 space-y-2"
+        >
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -294,16 +336,46 @@ export function AgentPanel({
             }}
             rows={2}
             placeholder="Ask ORION to inspect, edit, or test code..."
-            className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--orion-bg)] border border-[var(--orion-border)] text-[12px] text-[var(--orion-text)] outline-none focus:border-[var(--orion-accent)] resize-none placeholder:text-[var(--orion-text-subtle)]"
+            className="w-full bg-transparent text-[13px] text-[var(--orion-text)] outline-none resize-none placeholder:text-[var(--orion-text-subtle)]"
           />
-          <button
-            type="submit"
-            disabled={!input.trim() || sending}
-            className="p-2 rounded-lg bg-[var(--orion-accent)] text-white hover:opacity-90 disabled:opacity-40 shrink-0"
-            title="Send to Agent"
-          >
-            <Send className="w-3.5 h-3.5" />
-          </button>
+
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--orion-border)]/70">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Cpu className="w-3.5 h-3.5 text-[var(--orion-text-secondary)] shrink-0" />
+              {configuredModels.length > 0 && onChangeModel ? (
+                <select
+                  aria-label="Active AI model"
+                  value={activeModel}
+                  onChange={(e) => onChangeModel(e.target.value)}
+                  className="max-w-[200px] bg-transparent text-[11px] text-[var(--orion-text)] outline-none cursor-pointer truncate"
+                >
+                  {!configuredModels.some((m) => m.value === activeModel) && activeModel && (
+                    <option value={activeModel} className="bg-[var(--orion-surface)]">
+                      {activeModel}
+                    </option>
+                  )}
+                  {configuredModels.map((m) => (
+                    <option key={m.value} value={m.value} className="bg-[var(--orion-surface)]">
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-[11px] font-mono text-[var(--orion-text-secondary)] truncate max-w-[190px]">
+                  {configuredModels.length === 0 ? "No Provider Key" : activeModel}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={!input.trim() || sending}
+              className="flex items-center justify-center w-7 h-7 rounded-full bg-[var(--orion-accent)] text-white hover:opacity-90 disabled:opacity-35 shrink-0"
+              title="Send to ORION Agent"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </form>
       </div>
     </div>

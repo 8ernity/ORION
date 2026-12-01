@@ -5,7 +5,9 @@ import "@xterm/xterm/css/xterm.css";
 import {
   AlertTriangle,
   CheckCircle2,
-  GitCompare,
+  ChevronDown,
+  ChevronUp,
+  Network,
   Plus,
   RotateCcw,
   Search,
@@ -41,12 +43,27 @@ export interface VerificationItem {
   summary?: string;
 }
 
+export interface DebugTraceItem {
+  id: string;
+  tool: string;
+  target: string;
+  status: string;
+}
+
+export type BottomPanelTabId = "problems" | "output" | "debug" | "terminal" | "ports" | "checks" | "diff";
+
 interface IntegratedTerminalProps {
   workspaceId: string | null;
   runtimeStatus: WorkspaceRuntimeStatus | null;
   gitDiffText: string;
   problems: DiagnosticProblem[];
   verifications: VerificationItem[];
+  outputLogs?: string[];
+  debugTraces?: DebugTraceItem[];
+  activeTab?: BottomPanelTabId;
+  onChangeTab?: (tab: BottomPanelTabId) => void;
+  maximized?: boolean;
+  onToggleMaximize?: () => void;
   onRefreshDiff?: () => void;
   onTerminalStateChange?: (state: { status: string; activeCount: number; recentOutput: string }) => void;
   onCloseBottomPanel?: () => void;
@@ -65,11 +82,25 @@ export function IntegratedTerminal({
   gitDiffText,
   problems,
   verifications,
+  outputLogs = [],
+  debugTraces = [],
+  activeTab,
+  onChangeTab,
+  maximized = false,
+  onToggleMaximize,
   onRefreshDiff,
   onTerminalStateChange,
   onCloseBottomPanel,
 }: IntegratedTerminalProps) {
-  const [bottomTab, setBottomTab] = useState<"terminal" | "diff" | "problems" | "checks">("terminal");
+  const [internalTab, setInternalTab] = useState<BottomPanelTabId>("terminal");
+  const bottomTab = activeTab ?? internalTab;
+  const setBottomTab = useCallback(
+    (tab: BottomPanelTabId) => {
+      if (onChangeTab) onChangeTab(tab);
+      else setInternalTab(tab);
+    },
+    [onChangeTab]
+  );
   const [terminals, setTerminals] = useState<TerminalTabInstance[]>([]);
   const [activeTerminalId, setActiveTerminalId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -147,14 +178,15 @@ export function IntegratedTerminal({
 
       const term = new Terminal({
         cursorBlink: true,
-        fontSize: 12,
+        fontSize: 13,
+        lineHeight: 1.35,
         fontFamily: "var(--font-mono), Consolas, 'Courier New', monospace",
         scrollback: 5000,
         theme: {
-          background: "#0b0d12",
-          foreground: "#e6edf3",
-          cursor: "#58a6ff",
-          selectionBackground: "#264f78",
+          background: "#0F0F11",
+          foreground: "#EDEDED",
+          cursor: "#10A37F",
+          selectionBackground: "#10A37F40",
         },
       });
       const fit = new FitAddon();
@@ -263,7 +295,7 @@ export function IntegratedTerminal({
     } finally {
       setCreating(false);
     }
-  }, [workspaceId, creating, runtimeStatus, attachXtermAndSocket]);
+  }, [workspaceId, creating, runtimeStatus, attachXtermAndSocket, setBottomTab]);
 
   // Dispose bindings when workspace changes
   useEffect(() => {
@@ -338,104 +370,49 @@ export function IntegratedTerminal({
 
   const activeTerminal = terminals.find((t) => t.id === activeTerminalId) ?? null;
 
-  return (
-    <div className="flex flex-col h-full bg-[#0b0d12] border-t border-[var(--orion-border)]">
-      {/* Bottom Panel Header */}
-      <div className="flex items-center justify-between px-2.5 py-1 border-b border-[var(--orion-border)] bg-[var(--orion-surface)] text-[11px] shrink-0">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setBottomTab("terminal")}
-            className={`px-2 py-1 rounded font-medium flex items-center gap-1.5 ${
-              bottomTab === "terminal"
-                ? "bg-[var(--orion-accent-dim)] text-[var(--orion-accent)]"
-                : "text-[var(--orion-text-muted)] hover:text-[var(--orion-text)]"
-            }`}
-          >
-            <TerminalIcon className="w-3.5 h-3.5" />
-            <span>Terminal</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setBottomTab("diff");
-              onRefreshDiff?.();
-            }}
-            className={`px-2 py-1 rounded font-medium flex items-center gap-1.5 ${
-              bottomTab === "diff"
-                ? "bg-[var(--orion-accent-dim)] text-[var(--orion-accent)]"
-                : "text-[var(--orion-text-muted)] hover:text-[var(--orion-text)]"
-            }`}
-          >
-            <GitCompare className="w-3.5 h-3.5" />
-            <span>Git Diff</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setBottomTab("problems")}
-            className={`px-2 py-1 rounded font-medium flex items-center gap-1.5 ${
-              bottomTab === "problems"
-                ? "bg-[var(--orion-accent-dim)] text-[var(--orion-accent)]"
-                : "text-[var(--orion-text-muted)] hover:text-[var(--orion-text)]"
-            }`}
-          >
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>Problems ({problems.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setBottomTab("checks")}
-            className={`px-2 py-1 rounded font-medium flex items-center gap-1.5 ${
-              bottomTab === "checks"
-                ? "bg-[var(--orion-accent-dim)] text-[var(--orion-accent)]"
-                : "text-[var(--orion-text-muted)] hover:text-[var(--orion-text)]"
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>Checks ({verifications.length})</span>
-          </button>
+  const tabsSpec: { id: BottomPanelTabId; label: string; count?: number }[] = [
+    { id: "problems", label: "Problems", count: problems.length },
+    { id: "output", label: "Output" },
+    { id: "debug", label: "Debug Console", count: debugTraces.length },
+    { id: "terminal", label: "Terminal" },
+    { id: "ports", label: "Ports" },
+    { id: "checks", label: "Checks", count: verifications.length },
+    { id: "diff", label: "Git Diff" },
+  ];
 
-          {bottomTab === "terminal" && terminals.length > 0 && (
-            <div className="flex items-center gap-1 ml-2 pl-2 border-l border-[var(--orion-border)]">
-              {terminals.map((t, idx) => (
-                <div
-                  key={t.id}
-                  onClick={() => setActiveTerminalId(t.id)}
-                  className={`flex items-center gap-1.5 px-2 py-0.5 rounded cursor-pointer ${
-                    t.id === activeTerminalId
-                      ? "bg-[var(--orion-bg)] text-[var(--orion-text)] border border-[var(--orion-border)]"
-                      : "text-[var(--orion-text-muted)] hover:text-[var(--orion-text)]"
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      t.status === "connected"
-                        ? "bg-emerald-400"
-                        : t.status === "exited"
-                          ? "bg-amber-400"
-                          : t.status === "unavailable"
-                            ? "bg-red-400"
-                            : "bg-sky-400 animate-pulse"
-                    }`}
-                  />
-                  <span className="font-mono text-[10px]">
-                    {t.shell} #{idx + 1}
+  return (
+    <div
+      data-testid="ide-bottom-panel"
+      className="flex flex-col h-full w-full min-w-0 overflow-hidden bg-[var(--orion-bg)] border-t border-[var(--orion-border)] text-[var(--orion-text)]"
+    >
+      {/* Bottom Panel Header */}
+      <div className="flex h-[34px] items-center justify-between gap-2 px-2.5 border-b border-[var(--orion-border)] bg-[var(--orion-sidebar)] text-[11px] shrink-0 min-w-0">
+        <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar min-w-0 flex-1 h-full">
+          {tabsSpec.map((t) => {
+            const active = bottomTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setBottomTab(t.id);
+                  if (t.id === "diff") onRefreshDiff?.();
+                }}
+                className={`relative flex items-center gap-1.5 h-full px-0.5 text-[11px] uppercase tracking-wide shrink-0 transition-colors ${
+                  active
+                    ? "text-[var(--orion-text)] border-b-2 border-[var(--orion-accent)]"
+                    : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)] border-b-2 border-transparent"
+                }`}
+              >
+                <span>{t.label}</span>
+                {t.count !== undefined && t.count > 0 && (
+                  <span className="px-1.5 rounded-full bg-[var(--orion-surface)] text-[10px] font-mono text-[var(--orion-text)]">
+                    {t.count}
                   </span>
-                  <button
-                    type="button"
-                    aria-label="Close terminal tab"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleCloseTab(t.id);
-                    }}
-                    className="hover:text-red-400"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -446,10 +423,10 @@ export function IntegratedTerminal({
                 disabled={!workspaceId || creating || Boolean(runtimeStatus && !runtimeStatus.terminal_available)}
                 onClick={() => void openNewTerminal()}
                 title="New Interactive Terminal"
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--orion-bg)] border border-[var(--orion-border)] hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text)] disabled:opacity-40"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text)] disabled:opacity-40"
               >
-                <Plus className="w-3 h-3" />
-                <span>New</span>
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">New</span>
               </button>
               {activeTerminal && (
                 <>
@@ -457,7 +434,7 @@ export function IntegratedTerminal({
                     type="button"
                     onClick={() => setSearchOpen((s) => !s)}
                     title="Find in terminal"
-                    className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-muted)]"
+                    className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)]"
                   >
                     <Search className="w-3.5 h-3.5" />
                   </button>
@@ -465,7 +442,7 @@ export function IntegratedTerminal({
                     type="button"
                     onClick={() => bindingsRef.current.get(activeTerminal.id)?.term.clear()}
                     title="Clear terminal"
-                    className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-muted)]"
+                    className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -473,7 +450,7 @@ export function IntegratedTerminal({
                     type="button"
                     onClick={() => void handleInterrupt()}
                     title="Send Ctrl+C Interrupt"
-                    className="p-1 rounded hover:bg-amber-500/15 text-amber-400"
+                    className="p-1 rounded hover:bg-[#D4A557]/15 text-[#D4A557]"
                   >
                     <Square className="w-3 h-3" />
                   </button>
@@ -485,7 +462,7 @@ export function IntegratedTerminal({
                         void openNewTerminal();
                       }}
                       title="Restart terminal"
-                      className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-emerald-400"
+                      className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[#4CAF74]"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
@@ -494,12 +471,22 @@ export function IntegratedTerminal({
               )}
             </>
           )}
+          {onToggleMaximize && (
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              title={maximized ? "Restore Panel Size" : "Maximize Panel Size"}
+              className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)]"
+            >
+              {maximized ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            </button>
+          )}
           {onCloseBottomPanel && (
             <button
               type="button"
               onClick={onCloseBottomPanel}
-              title="Hide Bottom Panel"
-              className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-muted)]"
+              title="Hide Bottom Panel (Ctrl+`)"
+              className="p-1 rounded hover:bg-[var(--orion-surface-hover)] text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)]"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -510,7 +497,7 @@ export function IntegratedTerminal({
       {/* Optional Terminal Search Bar */}
       {bottomTab === "terminal" && searchOpen && (
         <div className="flex items-center gap-2 px-3 py-1 bg-[var(--orion-surface)] border-b border-[var(--orion-border)] text-[11px]">
-          <Search className="w-3 h-3 text-[var(--orion-text-muted)]" />
+          <Search className="w-3 h-3 text-[var(--orion-text-secondary)]" />
           <input
             autoFocus
             value={searchQuery}
@@ -531,7 +518,7 @@ export function IntegratedTerminal({
           <button
             type="button"
             onClick={() => setSearchOpen(false)}
-            className="text-[var(--orion-text-muted)] hover:text-[var(--orion-text)]"
+            className="text-[var(--orion-text-secondary)] hover:text-[var(--orion-text)]"
           >
             <X className="w-3 h-3" />
           </button>
@@ -539,101 +526,225 @@ export function IntegratedTerminal({
       )}
 
       {/* Body */}
-      <div className="flex-1 min-h-0 relative overflow-hidden">
-        {bottomTab === "terminal" && (
-          <>
-            <div ref={hostRef} className="w-full h-full p-1" />
-            {runtimeStatus && !runtimeStatus.terminal_available && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0b0d12]/95">
-                <XCircle className="w-7 h-7 text-amber-400 mb-2" />
-                <p className="text-[13px] font-medium text-[var(--orion-text)]">Execution Unavailable</p>
-                <p className="text-[12px] text-[var(--orion-text-muted)] mt-1 max-w-md">
-                  {runtimeStatus.terminal_unavailable_reason ||
-                    "Interactive shell execution requires an active Docker sandbox runner or local development sandbox."}
-                </p>
-              </div>
-            )}
-            {(!runtimeStatus || runtimeStatus.terminal_available) && terminals.length === 0 && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0b0d12]">
-                <TerminalIcon className="w-7 h-7 text-[var(--orion-text-muted)] mb-2 opacity-50" />
-                <p className="text-[12px] text-[var(--orion-text-muted)]">
-                  Start an interactive sandbox shell inside this repository.
-                </p>
-                <button
-                  type="button"
-                  disabled={!workspaceId || creating}
-                  onClick={() => void openNewTerminal()}
-                  className="mt-3 px-3 py-1.5 rounded-lg bg-[var(--orion-accent)] text-white text-[12px] font-medium disabled:opacity-40"
-                >
-                  {creating ? "Starting shell..." : "Launch Terminal"}
-                </button>
-              </div>
-            )}
-            {activeTerminal?.status === "unavailable" && activeTerminal.error && (
-              <div className="absolute inset-x-4 bottom-4 p-3 rounded-lg bg-red-500/15 border border-red-500/30 text-[12px] text-red-300">
-                {activeTerminal.error}
-              </div>
-            )}
-          </>
-        )}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {/* Main Tab Content */}
+        <div className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
+          <div
+            ref={hostRef}
+            className={`w-full h-full p-1 ${bottomTab === "terminal" ? "block" : "hidden"}`}
+          />
 
-        {bottomTab === "diff" && (
-          <pre className="w-full h-full overflow-auto p-3 text-[12px] font-mono text-[var(--orion-text)] whitespace-pre-wrap">
-            {gitDiffText || "No uncommitted modifications in this sandbox."}
-          </pre>
-        )}
+          {bottomTab === "terminal" && runtimeStatus && !runtimeStatus.terminal_available && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[var(--orion-bg)]/95">
+              <XCircle className="w-6 h-6 text-[#D4A557] mb-2" />
+              <p className="text-[13px] font-medium text-[var(--orion-text)]">Execution Unavailable</p>
+              <p className="text-[12px] text-[var(--orion-text-secondary)] mt-1 max-w-md">
+                {runtimeStatus.terminal_unavailable_reason ||
+                  "Interactive shell execution requires an active Docker sandbox runner or local development sandbox."}
+              </p>
+            </div>
+          )}
 
-        {bottomTab === "problems" && (
-          <div className="h-full overflow-auto p-3 space-y-1.5 text-[12px]">
-            {problems.length === 0 ? (
-              <p className="text-[var(--orion-text-muted)]">No reported problems or conflicts.</p>
-            ) : (
-              problems.map((p, i) => (
-                <div
-                  key={`${p.source}:${i}`}
-                  className="flex items-start gap-2 px-2.5 py-1.5 rounded bg-[var(--orion-surface)] border border-[var(--orion-border)]"
-                >
-                  <AlertTriangle
-                    className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
-                      p.severity === "error" ? "text-red-400" : "text-amber-400"
-                    }`}
-                  />
-                  <div className="min-w-0">
-                    <div className="font-mono text-[11px] text-[var(--orion-text)]">
-                      {p.path ? `${p.path}${p.line ? `:${p.line}` : ""}` : p.source}
-                    </div>
-                    <div className="text-[var(--orion-text-muted)]">{p.message}</div>
+          {bottomTab === "terminal" && (!runtimeStatus || runtimeStatus.terminal_available) && terminals.length === 0 && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[var(--orion-bg)]">
+              <TerminalIcon className="w-6 h-6 text-[var(--orion-text-secondary)] mb-2 opacity-60" />
+              <p className="text-[12.5px] text-[var(--orion-text-secondary)]">
+                Start an interactive sandbox shell inside this repository.
+              </p>
+              <button
+                type="button"
+                disabled={!workspaceId || creating}
+                onClick={() => void openNewTerminal()}
+                className="mt-3 px-3.5 py-1.5 rounded-lg bg-[var(--orion-accent)] text-white text-[12px] font-medium disabled:opacity-40 hover:opacity-90"
+              >
+                {creating ? "Starting shell..." : "Launch Terminal"}
+              </button>
+            </div>
+          )}
+
+          {bottomTab === "terminal" && activeTerminal?.status === "unavailable" && activeTerminal.error && (
+            <div className="absolute inset-x-4 bottom-4 p-2.5 rounded-lg bg-[#D96B6B]/15 border border-[#D96B6B]/30 text-[12px] text-[#D96B6B]">
+              {activeTerminal.error}
+            </div>
+          )}
+
+          {bottomTab === "diff" && (
+            <pre className="w-full h-full overflow-auto p-3 text-[12px] font-mono text-[var(--orion-text)] whitespace-pre-wrap">
+              {gitDiffText || "No uncommitted modifications in this sandbox."}
+            </pre>
+          )}
+
+          {bottomTab === "output" && (
+            <div className="h-full overflow-auto p-3 font-mono text-[12px] text-[var(--orion-text)] space-y-1">
+              {outputLogs.length === 0 ? (
+                <p className="text-[var(--orion-text-secondary)] font-sans">No workspace runtime output recorded yet.</p>
+              ) : (
+                outputLogs.map((line, i) => (
+                  <div key={i} className="text-[var(--orion-text)]/90 break-words">
+                    {line}
                   </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+                ))
+              )}
+            </div>
+          )}
 
-        {bottomTab === "checks" && (
-          <div className="h-full overflow-auto p-3 space-y-1.5 text-[12px]">
-            {verifications.length === 0 ? (
-              <p className="text-[var(--orion-text-muted)]">No automated verification checks run yet in this session.</p>
-            ) : (
-              verifications.map((v, i) => (
-                <div
-                  key={`${v.check_name}:${i}`}
-                  className="flex items-center justify-between px-3 py-2 rounded bg-[var(--orion-surface)] border border-[var(--orion-border)]"
-                >
-                  <div className="min-w-0">
-                    <div className="font-mono text-[12px] text-[var(--orion-text)]">{v.check_name}</div>
-                    {v.summary && <div className="text-[11px] text-[var(--orion-text-muted)]">{v.summary}</div>}
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                      v.passed ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"
-                    }`}
+          {bottomTab === "debug" && (
+            <div className="h-full overflow-auto p-3 font-mono text-[12px] space-y-1.5">
+              {debugTraces.length === 0 ? (
+                <p className="text-[var(--orion-text-secondary)] font-sans">No agent tool execution traces in this session yet.</p>
+              ) : (
+                debugTraces.map((tr) => (
+                  <div
+                    key={tr.id}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1 rounded bg-[var(--orion-surface)] border border-[var(--orion-border)]"
                   >
-                    {v.passed ? "Passed" : "Failed"}
-                  </span>
+                    <span className="truncate text-[var(--orion-text)]">
+                      [{tr.tool}] {tr.target}
+                    </span>
+                    <span
+                      className={`text-[10.5px] shrink-0 ${
+                        tr.status === "ok" ? "text-[#4CAF74]" : "text-[#D4A557]"
+                      }`}
+                    >
+                      {tr.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {bottomTab === "ports" && (
+            <div className="h-full overflow-auto p-3 text-[12px] space-y-2">
+              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Network className="w-4 h-4 text-[var(--orion-accent)] shrink-0" />
+                  <span className="font-mono truncate">{api.baseUrl}</span>
                 </div>
-              ))
-            )}
+                <span className="text-[11px] font-mono text-[#4CAF74] shrink-0">ORION API</span>
+              </div>
+              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)]">
+                <div className="min-w-0">
+                  <div className="font-mono truncate text-[var(--orion-text)]">
+                    {runtimeStatus?.sandbox_id || "No sandbox allocated"}
+                  </div>
+                  <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                    Runtime: {runtimeStatus?.runtime_type || "uninitialized"} · PTY:{" "}
+                    {runtimeStatus?.terminal_available ? "Enabled" : "Restricted"}
+                  </div>
+                </div>
+                <span
+                  className={`text-[11px] font-mono shrink-0 ${
+                    runtimeStatus?.sandbox_status === "ready" ? "text-[#4CAF74]" : "text-[#D4A557]"
+                  }`}
+                >
+                  {runtimeStatus?.sandbox_status || "uninitialized"}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {bottomTab === "problems" && (
+            <div className="h-full overflow-auto p-3 space-y-1.5 text-[12px]">
+              {problems.length === 0 ? (
+                <p className="text-[var(--orion-text-secondary)]">No problems have been detected in the workspace.</p>
+              ) : (
+                problems.map((p, i) => (
+                  <div
+                    key={`${p.source}:${i}`}
+                    className="flex items-start gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)]"
+                  >
+                    <AlertTriangle
+                      className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                        p.severity === "error" ? "text-[#D96B6B]" : "text-[#D4A557]"
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-mono text-[11px] text-[var(--orion-text)]">
+                        {p.path ? `${p.path}${p.line ? `:${p.line}` : ""}` : p.source}
+                      </div>
+                      <div className="text-[var(--orion-text-secondary)]">{p.message}</div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {bottomTab === "checks" && (
+            <div className="h-full overflow-auto p-3 space-y-1.5 text-[12px]">
+              {verifications.length === 0 ? (
+                <p className="text-[var(--orion-text-secondary)]">No automated verification checks run yet in this session.</p>
+              ) : (
+                verifications.map((v, i) => (
+                  <div
+                    key={`${v.check_name}:${i}`}
+                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--orion-surface)] border border-[var(--orion-border)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono text-[12px] text-[var(--orion-text)]">{v.check_name}</div>
+                      {v.summary && <div className="text-[11px] text-[var(--orion-text-secondary)]">{v.summary}</div>}
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium ${
+                        v.passed ? "bg-[#4CAF74]/15 text-[#4CAF74]" : "bg-[#D96B6B]/15 text-[#D96B6B]"
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      {v.passed ? "Passed" : "Failed"}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right Terminal Instance Switcher Strip */}
+        {bottomTab === "terminal" && terminals.length > 0 && (
+          <div className="hidden sm:flex flex-col w-[140px] shrink-0 border-l border-[var(--orion-border)] bg-[var(--orion-bg)] py-1 overflow-y-auto">
+            {terminals.map((t, idx) => {
+              const active = t.id === activeTerminalId;
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => setActiveTerminalId(t.id)}
+                  className={`group flex items-center justify-between gap-1.5 px-2.5 h-[24px] cursor-pointer text-[11.5px] ${
+                    active
+                      ? "bg-[var(--orion-surface-selected)] text-[var(--orion-text)]"
+                      : "text-[var(--orion-text-secondary)] hover:bg-[var(--orion-surface-hover)] hover:text-[var(--orion-text)]"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        t.status === "connected"
+                          ? "bg-[#4CAF74]"
+                          : t.status === "exited"
+                            ? "bg-[#D4A557]"
+                            : t.status === "unavailable"
+                              ? "bg-[#D96B6B]"
+                              : "bg-[var(--orion-accent)] animate-pulse"
+                      }`}
+                    />
+                    <span className="truncate font-mono">
+                      {t.shell} #{idx + 1}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close terminal tab"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCloseTab(t.id);
+                    }}
+                    className="opacity-0 group-hover:opacity-100 hover:text-[#D96B6B] shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

@@ -20,6 +20,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { openExternalUrl } from "../../lib/desktop-bridge";
 import { ProviderCatalogSection } from "../../components/providers/ProviderCatalogSection";
 import { useAuth } from "../../components/auth/AuthProvider";
 import {
@@ -144,13 +145,7 @@ export default function IntegrationsPage() {
       setIsStartingInstall(true);
       const setup = await api.startInstallationSetup(selectedWorkspaceId);
       if (isDesktop) {
-        try {
-          // @ts-expect-error Tauri shell dynamic import
-          const { open } = await import("@tauri-apps/plugin-shell");
-          await open(setup.install_url);
-        } catch {
-          window.open(setup.install_url, "_blank");
-        }
+        await openExternalUrl(setup.install_url);
         setConfigMessage("Opened GitHub App installation in your browser. Complete installation there to link your repositories.");
         const pollInterval = setInterval(async () => {
           try {
@@ -189,13 +184,7 @@ export default function IntegrationsPage() {
       const res = await api.startGitHubOAuth();
       if (res?.authorization_url) {
         if (isDesktop) {
-          try {
-            // @ts-expect-error Tauri shell dynamic import
-            const { open } = await import("@tauri-apps/plugin-shell");
-            await open(res.authorization_url);
-          } catch {
-            window.open(res.authorization_url, "_blank");
-          }
+          await openExternalUrl(res.authorization_url);
           setConfigMessage("Opened GitHub connection in your browser. Complete authorization in your browser window to connect...");
           const pollInterval = setInterval(async () => {
             try {

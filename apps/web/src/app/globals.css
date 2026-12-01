@@ -26,9 +26,13 @@ body {
   --orion-surface-selected: #303033;
   --orion-input: #262629;
   --orion-border: #2A2A2D;
+  --orion-border-strong: #3A3A3F;
   --orion-text: #EDEDED;
   --orion-text-secondary: #99999F;
+  --orion-text-muted: #99999F;
+  --orion-text-subtle: #66666D;
   --orion-accent: #10A37F;
+  --orion-accent-dim: rgba(16, 163, 127, 0.16);
   --orion-accent-foreground: #FFFFFF;
 
   /* Typography & Density Tokens */

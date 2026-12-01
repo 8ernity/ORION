@@ -18,7 +18,9 @@ import {
   RepositorySummary,
   SessionSummary,
 } from "../types/contracts";
-import { WorkspaceView } from "../components/workspace/workspace-view";
+const WorkspaceView = React.lazy(() =>
+  import("../components/workspace/workspace-view").then((m) => ({ default: m.WorkspaceView }))
+);
 import { useSettingsTheme } from "../components/theme/ThemeProvider";
 import { ChatComposer, AttachedContextFile } from "../components/chat/ChatComposer";
 import { ChatWorkSwitcher } from "../components/chat/ChatWorkSwitcher";
@@ -355,11 +357,13 @@ function OrionHomeContent() {
 
   if (activeTab === "work") {
     return (
-      <WorkspaceView
-        initialSessionId={currentSessionId ?? undefined}
-        viewMode="work"
-        onTabChange={(tab) => setActiveTab(tab)}
-      />
+      <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--orion-text-muted)]">Loading ORION IDE...</div>}>
+        <WorkspaceView
+          initialSessionId={currentSessionId ?? undefined}
+          viewMode="work"
+          onTabChange={(tab) => setActiveTab(tab)}
+        />
+      </Suspense>
     );
   }
 

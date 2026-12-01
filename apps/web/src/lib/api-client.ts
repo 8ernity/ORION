@@ -379,6 +379,74 @@ export class OrionApiClient {
     return res.json();
   }
 
+  async getSessionSourceTree(sessionId: string): Promise<{ commit_sha: string; files: WorkspaceFileNode[] }> {
+    const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}/source/tree`));
+    if (!res.ok) throw new Error(`Failed to load source tree: ${res.statusText}`);
+    const payload = (await res.json()) as {
+      commit_sha: string;
+      files: { path: string; size?: number }[];
+    };
+
+    const rootChildren: WorkspaceFileNode[] = [];
+    const dirMap = new Map<string, WorkspaceFileNode>();
+
+    const getOrCreateDir = (parts: string[]): WorkspaceFileNode[] => {
+      let current = rootChildren;
+      let acc = "";
+      for (const seg of parts) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        let dir = dirMap.get(acc);
+        if (!dir) {
+          dir = { name: seg, path: acc, type: "directory", children: [] };
+          dirMap.set(acc, dir);
+          current.push(dir);
+        }
+        current = dir.children || (dir.children = []);
+      }
+      return current;
+    };
+
+    for (const entry of payload.files || []) {
+      const parts = entry.path.split("/").filter(Boolean);
+      const name = parts.pop();
+      if (!name) continue;
+      const parentList = getOrCreateDir(parts);
+      parentList.push({ name, path: entry.path, type: "file" });
+    }
+
+    const sortNodes = (nodes: WorkspaceFileNode[]) => {
+      nodes.sort((a, b) => {
+        if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      for (const n of nodes) {
+        if (n.children?.length) sortNodes(n.children);
+      }
+    };
+    sortNodes(rootChildren);
+    return { commit_sha: payload.commit_sha, files: rootChildren };
+  }
+
+  async getSessionSourceContent(sessionId: string, path: string): Promise<WorkspaceFileContent> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/sessions/${sessionId}/source/content`, { path })
+    );
+    if (!res.ok) throw new Error(`Failed to read source file: ${res.statusText}`);
+    const data = (await res.json()) as {
+      path: string;
+      blob_sha?: string;
+      bytes?: number;
+      content: string;
+    };
+    return {
+      path: data.path,
+      content: data.content,
+      size: data.bytes ?? data.content.length,
+      sha256: data.blob_sha || "",
+      is_binary: false,
+    };
+  }
+
   async getWorkspaceRuntimeStatus(workspaceId: string): Promise<WorkspaceRuntimeStatus> {
     const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/runtime`));
     if (!res.ok) throw new Error(`Failed to load runtime status: ${res.statusText}`);

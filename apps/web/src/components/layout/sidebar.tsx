@@ -62,6 +62,7 @@ export function Sidebar() {
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showAllRepos, setShowAllRepos] = useState(false);
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
+  const [workModeActive, setWorkModeActive] = useState(false);
   const [sandboxStatus, setSandboxStatus] = useState<{
     label: string;
     dotColor: string;
@@ -154,6 +155,15 @@ export function Sidebar() {
       const frame = requestAnimationFrame(() => setCollapsed(saved === "true"));
       return () => cancelAnimationFrame(frame);
     }
+  }, []);
+
+  useEffect(() => {
+    const onWorkMode = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean }>).detail;
+      setWorkModeActive(Boolean(detail?.active));
+    };
+    window.addEventListener("orion:work-mode", onWorkMode);
+    return () => window.removeEventListener("orion:work-mode", onWorkMode);
   }, []);
 
   useEffect(() => {
@@ -272,6 +282,9 @@ export function Sidebar() {
   if (pathname === "/landing") return null;
 
   const isSettingsActive = pathname.startsWith("/settings");
+  const isWorkspaceRoute = pathname === "/workspace" || pathname.startsWith("/workspace/");
+  const isWorkActive = isWorkspaceRoute || (workModeActive && (pathname === "/" || !pathname));
+  const hideSecondarySidebar = isSettingsActive || isWorkActive;
 
   const handleSelectSession = (sessionId: string, targetMode?: "chat" | "work") => {
     setActiveSessionId(sessionId);
@@ -374,8 +387,10 @@ export function Sidebar() {
             const Icon = item.icon;
             const isActive =
               item.href === "/"
-                ? pathname === "/"
-                : pathname === item.href || pathname.startsWith(item.href + "/");
+                ? pathname === "/" && !isWorkActive
+                : item.href === "/workspace"
+                  ? isWorkActive
+                  : pathname === item.href || pathname.startsWith(item.href + "/");
 
             return (
               <Link
@@ -463,8 +478,8 @@ export function Sidebar() {
         </div>
       </aside>
 
-      {/* 2. Secondary Sidebar (Responsive Resizable 308px, Hidden on /settings) */}
-      {!isSettingsActive && (
+      {/* 2. Secondary Sidebar (Responsive Resizable 308px, Hidden on /settings and Work IDE mode) */}
+      {!hideSecondarySidebar && (
         <aside
           aria-label="Workspace navigation"
           style={{

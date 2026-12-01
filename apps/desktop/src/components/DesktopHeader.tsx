@@ -46,6 +46,7 @@ export function DesktopHeader({
 }: DesktopHeaderProps) {
   const [isMaximized, setIsMaximized] = useState(false);
   const [isTauri, setIsTauri] = useState(false);
+  const [workModeActive, setWorkModeActive] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
@@ -123,6 +124,18 @@ export function DesktopHeader({
     return () => {
       window.history.pushState = origPush;
       window.removeEventListener("popstate", onPop);
+    };
+  }, []);
+
+  // Listen for About / Docs triggers from other components
+  useEffect(() => {
+    const onOpenAbout = () => setAboutOpen(true);
+    const onOpenDocs = () => setDocsOpen(true);
+    window.addEventListener("orion:open-about", onOpenAbout);
+    window.addEventListener("orion:open-docs", onOpenDocs);
+    return () => {
+      window.removeEventListener("orion:open-about", onOpenAbout);
+      window.removeEventListener("orion:open-docs", onOpenDocs);
     };
   }, []);
 

@@ -12,8 +12,10 @@ import { SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch } from "..
 export function MonitoringSettings({ highlightId }: { highlightId?: string | null }) {
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const requestedRepoId = useSearchParams().get("repo");
-  const selectedRepo = requestedRepoId
-    ? repos.find(repo => repo.id === requestedRepoId)
+  const [pickedSelection, setPickedSelection] = useState<{ base: string | null; id: string } | null>(null);
+  const activeRepoId = pickedSelection && pickedSelection.base === requestedRepoId ? pickedSelection.id : requestedRepoId;
+  const selectedRepo = activeRepoId
+    ? repos.find(repo => repo.id === activeRepoId)
     : repos.length === 1 ? repos[0] : undefined;
   const selectedRepoId = selectedRepo?.id ?? "";
   const [monitorStatus, setMonitorStatus] = useState<MonitoringHealth | null>(null);
@@ -219,6 +221,7 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
             value={selectedRepoId}
             onChange={(id) => {
               if (!repos.some(repo => repo.id === id)) return;
+              setPickedSelection({ base: requestedRepoId, id });
               const url = new URL(window.location.href);
               url.searchParams.set("repo", id);
               window.history.replaceState(null, "", url);
@@ -227,7 +230,7 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
             options={
               repos.length
                 ? [
-                    ...(!selectedRepo ? [{ value: "", label: requestedRepoId ? "Repository unavailable. Select another repository" : "Select a repository" }] : []),
+                    ...(!selectedRepo ? [{ value: "", label: activeRepoId ? "Repository unavailable. Select another repository" : "Select a repository" }] : []),
                     ...repos.map((r) => ({ value: r.id, label: r.full_name })),
                   ]
                 : [{ value: "", label: "No repositories connected" }]

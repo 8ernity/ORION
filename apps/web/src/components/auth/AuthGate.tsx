@@ -15,6 +15,7 @@ import {
 import { useAuth } from "./AuthProvider";
 import { getSupabaseClient, setSupabaseAccessToken } from "../../lib/supabase";
 import { api } from "../../lib/api-client";
+import { listenDesktopDeepLink, openExternalUrl } from "../../lib/desktop-bridge";
 import { Sidebar } from "../layout/sidebar";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
@@ -47,23 +48,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // Detect desktop Tauri shell vs full browser viewport
   const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const containerClass = isDesktop ? "h-full w-full" : "h-screen w-screen";
-  const [workModeActive, setWorkModeActive] = useState(false);
-
-  React.useEffect(() => {
-    const handleWorkMode = (event: Event) => {
-      const detail = (event as CustomEvent<{ active?: boolean }>).detail;
-      setWorkModeActive(Boolean(detail?.active));
-    };
-    window.addEventListener("orion:work-mode", handleWorkMode);
-    return () => window.removeEventListener("orion:work-mode", handleWorkMode);
-  }, []);
-
-  const isWorkspaceRoute =
-    pathname === "/workspace" ||
-    Boolean(pathname?.startsWith("/workspace/")) ||
-    (typeof window !== "undefined" &&
-      (window.location.pathname === "/workspace" || window.location.pathname.startsWith("/workspace/")));
-  const hideGlobalSidebar = isWorkspaceRoute || (workModeActive && (pathname === "/" || !pathname));
 
   // Helper to hash string to hex SHA-256
   const computeSha256Hex = async (str: string): Promise<string> => {
@@ -134,12 +118,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
     void (async () => {
       try {
-        // @ts-expect-error Tauri event dynamic import
-        const { listen } = await import("@tauri-apps/api/event");
-        if (!active) return;
-        unlisten = await listen("deep-link-received", (event: { payload: string }) => {
-          handleDeepLinkPayload(event.payload);
+        const stop = await listenDesktopDeepLink((payload) => {
+          handleDeepLinkPayload(payload);
         });
+        if (!active) {
+          stop();
+          return;
+        }
+        unlisten = stop;
       } catch {
         // Not running in Tauri desktop environment
       }
@@ -188,14 +174,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // 3. Authenticated: Render protected app layout
+  // 3. Authenticated: Render protected app layout (unified persistent ORION Sidebar across all pages)
   if (user) {
     return (
       <div
         className={`flex ${containerClass} overflow-hidden`}
         style={{ backgroundColor: "var(--orion-bg)", color: "var(--orion-text)" }}
       >
-        {!hideGlobalSidebar && <Sidebar />}
+        <Sidebar />
         <main
           className="flex-1 flex flex-col h-full min-w-0 overflow-hidden"
           style={{ backgroundColor: "var(--orion-bg)" }}
@@ -286,13 +272,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       const apiBase = api.baseUrl.replace(/\/+$/, "");
       const fullAuthUrl = `${apiBase}${init.authorize_url}`;
 
-      try {
-        // @ts-expect-error Tauri shell dynamic import
-        const { open } = await import("@tauri-apps/plugin-shell");
-        await open(fullAuthUrl);
-      } catch {
-        window.open(fullAuthUrl, "_blank");
-      }
+      await openExternalUrl(fullAuthUrl);
 
       setPairingState({
         pairingId: init.pairing_id,
@@ -345,13 +325,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             clientSecret: init.client_secret,
           });
           setManualPairingCode("");
-          try {
-            // @ts-expect-error Tauri shell dynamic import
-            const { open } = await import("@tauri-apps/plugin-shell");
-            await open(data.url);
-          } catch {
-            window.open(data.url, "_blank");
-          }
+          await openExternalUrl(data.url);
           setSuccess(
             `Opened ${provider === "google" ? "Google" : "GitHub"} in your browser. Complete sign-in there—ORION Desktop will unlock automatically.`
           );
