@@ -201,11 +201,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Auto-create tables in local/test mode
         with suppress(Exception):
             await init_db()
-        if settings.app_env == "development":
+        # The background app has no dashboard of its own; the OAuth redirect forwarder
+        # would only occupy a web port and make launchers think the dashboard is running.
+        if settings.app_env == "development" and not settings.embedded_worker:
             forwarders = await _start_port_forwarder(settings.web_base_url)
+    embedded_worker = None
+    if settings.embedded_worker:
+        from orion_worker.embedded import EmbeddedWorker
+
+        embedded_worker = EmbeddedWorker()
+        await embedded_worker.start()
     try:
         yield
     finally:
+        if embedded_worker is not None:
+            await embedded_worker.stop()
         for forwarder in forwarders:
             forwarder.close()
             with suppress(Exception):

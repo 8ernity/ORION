@@ -684,6 +684,21 @@ export default function SecurityPolicyPage() {
 
             <div className="rounded-xl border border-[#303030] bg-[#202020] p-5 space-y-4">
               <h2 className="text-sm font-semibold text-[#F5F5F5]">Autonomous Workflow Approvals</h2>
+              <label className="flex items-start gap-2 text-xs text-[#D4D4D4] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={policy.enabled}
+                  onChange={(e) => setPolicy({ ...policy, enabled: e.target.checked })}
+                  className="mt-0.5 rounded border-[#404040] bg-[#262626] text-[#4CAF74]"
+                />
+                <span>
+                  Allow ORION to run the workflows below on this repository
+                  <span className="block text-[11px] text-[#949494]">
+                    Required before any repair. While this is off, ORION refuses to start repairs even if
+                    the repository&apos;s automation toggles are on. Save the policy after changing it.
+                  </span>
+                </span>
+              </label>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
                 {["CI_REPAIR", "ISSUE_TO_PR", "PR_REVIEW", "DEPENDENCY_UPDATE", "SECURITY_REMEDIATION"].map((wf) => (
                   <label key={wf} className="flex items-center gap-2 text-[#D4D4D4] cursor-pointer">

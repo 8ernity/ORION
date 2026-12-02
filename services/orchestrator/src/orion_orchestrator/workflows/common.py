@@ -12,6 +12,9 @@ import sys
 
 from orion_worker.sandbox import SandboxAdapter
 
+# Check that GitHub Actions runs on the draft PR when ORION_REPAIR_VERIFICATION=github_actions.
+CI_PENDING_CHECK = "ci_regression"
+
 PROHIBITED_PATCH_PREFIXES = (
     ".github/workflows/",
     ".github/CODEOWNERS",

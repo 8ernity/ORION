@@ -91,8 +91,16 @@ apps/web/src/app/landing/
 apps/web/src/components/landing/
 apps/web/public/landing/
 
+# Scratch, test logs and scan evidence (kept local only)
+.tmp/
+docs/*.json
+
 # Internal Audit, Verification, Fix Logs & Historical Plans (kept local only)
 GITHUB_RECOVERY_STATUS.md
+docs/ORION_COMPLETE_REMEDIATION_REPORT.md
+docs/ORION_IDE_VERIFICATION_REPORT.md
+docs/ORION_IDE_WORKSPACE_IMPLEMENTATION.md
+docs/ORION_PROVIDER_EXPANSION.md
 docs/V2_*.md
 docs/V5_*.md
 docs/superpowers/

@@ -35,6 +35,8 @@ os.environ["GITHUB_WEBHOOK_SECRET"] = "test-secret-123456"
 os.environ["ENABLE_SANDBOX_EXECUTION"] = "true"
 os.environ["SANDBOX_ADAPTER"] = "local_isolated"
 os.environ["ENABLE_GITHUB_WRITE_ACTIONS"] = "false"
+# A developer's .env may select github_actions; tests assume the default unless they opt in.
+os.environ["ORION_REPAIR_VERIFICATION"] = "sandbox"
 
 # Clear live provider credentials so tests do not make ambient network calls to LLMs
 for _k in [

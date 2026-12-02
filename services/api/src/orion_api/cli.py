@@ -195,6 +195,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 1 if any(f["severity"] == "critical" for f in findings) else 0
 
 
+def cmd_background(args: argparse.Namespace) -> int:
+    """Delegates to the background app (tray icon, login autostart)."""
+    from orion_api import background
+
+    return background.main(list(args.background_args))
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="Output results in JSON format")
@@ -255,6 +262,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("path", default=".", nargs="?", help="Path to directory to scan")
     p_scan.set_defaults(func=cmd_scan)
 
+    # Background app (tray icon, runs scans while the PC is on)
+    p_background = subparsers.add_parser(
+        "background", help="Run ORION in the background with a tray icon (run|install|uninstall|status)"
+    )
+    p_background.add_argument("background_args", nargs=argparse.REMAINDER)
+    p_background.set_defaults(func=cmd_background)
     # Backups
     p_backups = subparsers.add_parser("backups", parents=[common], help="Manage integrity-signed backups")
     b_sub = p_backups.add_subparsers(dest="subcommand")

@@ -12,7 +12,7 @@ from orion_api.db.models import Base, SandboxRuntime
 from orion_api.db.session import get_db
 from orion_api.main import create_app
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -193,7 +193,7 @@ def test_pty_session_ticket_replay_blocked_and_cross_tenant_denied(
     get_settings.cache_clear()
 
     db_url = f"sqlite+aiosqlite:///{(tmp_path / 'pty_test.db').as_posix()}"
-    portal_engine: list = []
+    portal_engine: list[tuple[AsyncEngine, async_sessionmaker[AsyncSession]]] = []
 
     app = create_app()
 

@@ -3,11 +3,35 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ExternalLink, Loader2, Play, Save } from "lucide-react";
-import { api } from "../../../lib/api-client";
+import { AlertTriangle, ExternalLink, Loader2, Play, RefreshCw, Save } from "lucide-react";
+import { api, ApiError } from "../../../lib/api-client";
 import type { MonitoringHealth } from "../../../types/api-generated";
 import { RepositorySummary, ScanResponse } from "../../../types/contracts";
 import { SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch } from "../SettingsPrimitives";
+import { useAuth } from "../../auth/AuthProvider";
+
+type LoadFailure = { message: string; unauthorized: boolean; unreachable: boolean };
+
+function toFailure(err: unknown, fallback: string): LoadFailure {
+  const message = err instanceof Error ? err.message : fallback;
+  return {
+    message,
+    unauthorized: err instanceof ApiError && err.status === 401,
+    unreachable: message.startsWith("Cannot connect to ORION API server"),
+  };
+}
+
+function statusSummary(status: MonitoringHealth | null, failure: LoadFailure | null): string {
+  if (failure) return `Worker status unavailable: ${failure.message}`;
+  if (!status) return "Unable to verify background worker status.";
+  if (status.operational) return status.message;
+  const missing = [
+    !status.broker_ready && "Redis broker unreachable",
+    !status.worker_ready && "no recent worker heartbeat",
+    !status.scheduler_ready && "no recent scheduler heartbeat",
+  ].filter(Boolean);
+  return missing.length ? `${status.message} Detected: ${missing.join("; ")}.` : status.message;
+}
 
 export function MonitoringSettings({ highlightId }: { highlightId?: string | null }) {
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
@@ -31,6 +55,10 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
   const [saving, setSaving] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [reposFailure, setReposFailure] = useState<LoadFailure | null>(null);
+  const [statusFailure, setStatusFailure] = useState<LoadFailure | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const { signOut } = useAuth();
 
   const loadRepoState = useCallback(async (repo: RepositorySummary) => {
     const request = Symbol();
@@ -56,24 +84,60 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
     }
   }, []);
 
+  const applyOverview = useCallback(
+    (
+      repoResult: PromiseSettledResult<RepositorySummary[]>,
+      statusResult: PromiseSettledResult<MonitoringHealth>,
+    ) => {
+      if (repoResult.status === "fulfilled") {
+        setRepos(repoResult.value);
+        setReposFailure(null);
+      } else {
+        setRepos([]);
+        setReposFailure(toFailure(repoResult.reason, "Unable to load repositories."));
+      }
+      if (statusResult.status === "fulfilled") {
+        setMonitorStatus(statusResult.value);
+        setStatusFailure(null);
+      } else {
+        setMonitorStatus(null);
+        setStatusFailure(toFailure(statusResult.reason, "Unable to check background monitoring services."));
+      }
+    },
+    []
+  );
+
+  const loadOverview = useCallback(
+    () => Promise.allSettled([api.listRepos(), api.getMonitoringStatus()] as const),
+    []
+  );
+
   useEffect(() => {
     let mounted = true;
-    Promise.all([
-      api.listRepos().catch(() => []),
-      api.getMonitoringStatus().catch(() => null),
-    ])
-      .then(([repoList, status]) => {
-        if (!mounted) return;
-        setRepos(repoList);
-        setMonitorStatus(status);
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
+    void loadOverview().then(([repoResult, statusResult]) => {
+      if (!mounted) return;
+      applyOverview(repoResult, statusResult);
+      setLoading(false);
+    });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [applyOverview, loadOverview]);
+
+  const retryOverview = async () => {
+    setReloading(true);
+    try {
+      const [repoResult, statusResult] = await loadOverview();
+      applyOverview(repoResult, statusResult);
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  const useDefaultBackend = () => {
+    api.resetBaseUrl();
+    window.location.reload();
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -98,13 +162,21 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
       try {
         const request = activeLoad.current;
         const includeScans = Boolean(selectedRepoId && loadedRepoId === selectedRepoId);
-        const [status, history] = await Promise.all([
-          api.getMonitoringStatus().catch(() => null),
-          includeScans ? api.listRepoScans(selectedRepoId).catch(() => null) : null,
+        const [statusResult, historyResult] = await Promise.allSettled([
+          api.getMonitoringStatus(),
+          includeScans ? api.listRepoScans(selectedRepoId) : Promise.resolve(null),
         ]);
         if (!mounted) return;
-        setMonitorStatus(status);
-        if (includeScans && request === activeLoad.current) setScans(history);
+        if (statusResult.status === "fulfilled") {
+          setMonitorStatus(statusResult.value);
+          setStatusFailure(null);
+        } else {
+          setMonitorStatus(null);
+          setStatusFailure(toFailure(statusResult.reason, "Unable to check background monitoring services."));
+        }
+        if (includeScans && request === activeLoad.current && historyResult.status === "fulfilled") {
+          setScans(historyResult.value);
+        }
       } finally {
         refreshing = false;
       }
@@ -181,18 +253,30 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
       <SettingsSection title="Background Service Status" description="Reads live Redis / Celery worker / Beat readiness without duplicating the Security Dashboard.">
         <SettingsRow
           label="Monitoring Worker Health"
-          description={monitorStatus?.message || "Unable to verify background worker status."}
+          description={statusSummary(monitorStatus, statusFailure)}
         >
           <div className="flex items-center gap-2">
             <span
               className="rounded-md px-2.5 py-1 text-xs font-medium"
               style={{
-                backgroundColor: monitorStatus?.operational ? "rgba(76,175,116,0.14)" : "rgba(212,165,87,0.14)",
-                color: monitorStatus?.operational ? "#4CAF74" : "#D4A557",
+                backgroundColor: statusFailure
+                  ? "rgba(217,107,107,0.14)"
+                  : monitorStatus?.operational ? "rgba(76,175,116,0.14)" : "rgba(212,165,87,0.14)",
+                color: statusFailure ? "#D96B6B" : monitorStatus?.operational ? "#4CAF74" : "#D4A557",
               }}
             >
-              {monitorStatus?.operational ? "Operational" : "Degraded / Worker Offline"}
+              {statusFailure ? "Status Unavailable" : monitorStatus?.operational ? "Operational" : "Degraded / Worker Offline"}
             </span>
+            <button
+              type="button"
+              onClick={() => void retryOverview()}
+              disabled={reloading}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: "var(--orion-surface)", border: "1px solid var(--orion-border)" }}
+            >
+              <RefreshCw className={`h-3 w-3 ${reloading ? "animate-spin" : ""}`} />
+              <span>{reloading ? "Checking..." : "Recheck"}</span>
+            </button>
             <Link
               href="/security"
               className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
@@ -208,16 +292,65 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
       {monitorStatus?.repair_runner_message && <p className="mb-3 text-sm">
         {monitorStatus.repair_runner_message} {monitorStatus.github_writes_enabled === false && "Draft PR publication is disabled on this worker."}
       </p>}
+
+      {reposFailure && (
+        <div
+          className="mb-3 rounded-lg px-3.5 py-2.5 text-[13px]"
+          style={{ backgroundColor: "rgba(217, 107, 107, 0.14)", color: "#D96B6B" }}
+          role="alert"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <div className="font-medium">Repositories could not be loaded, so none can be selected.</div>
+              <div className="mt-0.5 break-words">{reposFailure.message}</div>
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void retryOverview()}
+              disabled={reloading}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: "var(--orion-surface)", color: "var(--orion-text)", border: "1px solid var(--orion-border)" }}
+            >
+              <RefreshCw className={`h-3 w-3 ${reloading ? "animate-spin" : ""}`} />
+              <span>{reloading ? "Retrying..." : "Retry"}</span>
+            </button>
+            {reposFailure.unauthorized && (
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                className="rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+                style={{ backgroundColor: "var(--orion-surface)", color: "var(--orion-text)", border: "1px solid var(--orion-border)" }}
+              >
+                Sign in again
+              </button>
+            )}
+            {reposFailure.unreachable && (
+              <button
+                type="button"
+                onClick={useDefaultBackend}
+                className="rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+                style={{ backgroundColor: "var(--orion-surface)", color: "var(--orion-text)", border: "1px solid var(--orion-border)" }}
+              >
+                Use default backend
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <SettingsSection title="Repository Monitoring Rules" description="Shares exact backend state with the Security Dashboard.">
         <SettingsRow
           id="monitoring-config"
           highlighted={highlightId === "monitoring-config"}
           label="Target Repository"
-          description="Select repository to configure continuous scanning."
+          description={reposFailure ? "Repositories unavailable until the API request succeeds." : "Select repository to configure continuous scanning."}
         >
           <SettingsSelect
             ariaLabel="Repository for monitoring"
-            disabled={saving || scanning}
+            disabled={saving || scanning || Boolean(reposFailure)}
             value={selectedRepoId}
             onChange={(id) => {
               if (!repos.some(repo => repo.id === id)) return;
@@ -228,7 +361,9 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
               setMsg(null);
             }}
             options={
-              repos.length
+              reposFailure
+                ? [{ value: "", label: "Repositories unavailable" }]
+                : repos.length
                 ? [
                     ...(!selectedRepo ? [{ value: "", label: activeRepoId ? "Repository unavailable. Select another repository" : "Select a repository" }] : []),
                     ...repos.map((r) => ({ value: r.id, label: r.full_name })),

@@ -33,6 +33,19 @@ def test_repair_runner_reports_daemon_and_image_failures(monkeypatch):
     assert "found the pinned" in sandbox.repair_runner_diagnostic()
 
 
+def test_scheduler_startup_records_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    from orion_worker import tasks
+
+    recorded: list[tuple[str, object]] = []
+
+    def fake_record(kind: str, repair_worker: object = None) -> None:
+        recorded.append((kind, repair_worker))
+
+    monkeypatch.setattr("orion_api.services.monitoring.record_monitor_heartbeat", fake_record)
+    tasks.monitoring_scheduler_startup()
+    assert recorded == [("scheduler", None)]
+
+
 def test_monitor_health_reads_worker_report_and_legacy_timestamp(monkeypatch):
     from contextlib import nullcontext
 

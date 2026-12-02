@@ -60,7 +60,7 @@ export function resolveApiBaseUrl(): string {
 export const DEFAULT_API_BASE_URL = resolveApiBaseUrl();
 import { AUTH_ME_PATH, AUTH_LOGOUT_PATH, GITHUB_HEALTH_PATH, GITHUB_SETUP_START_PATH, GITHUB_SETUP_IMPORT_PATH, GitHubSetupRequest, GitHubSetupResponse, GitHubImportRequest, GitHubImportResponse } from "../types/api-generated";
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
 
@@ -86,6 +86,19 @@ export class OrionApiClient {
         // Ignore localStorage quota or access errors
       }
     }
+  }
+
+  /** Drops a cached backend override and falls back to the configured default URL. */
+  resetBaseUrl(): string {
+    this._baseUrl = undefined;
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("orion_active_api_url");
+      } catch {
+        // Ignore localStorage quota or access errors
+      }
+    }
+    return this.baseUrl;
   }
 
   async startGitHubAppSetup(body: GitHubSetupRequest): Promise<GitHubSetupResponse> {

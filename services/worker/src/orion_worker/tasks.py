@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from celery import Celery
-from celery.signals import heartbeat_sent
+from celery.signals import beat_init, heartbeat_sent
 from orion_api.config import get_settings
 from orion_api.db.models import Installation, RepoPolicy, Repository, Run, SecurityScan, Task
 from orion_api.db.session import get_db_context
@@ -79,6 +79,10 @@ celery_app.conf.beat_schedule = {
         "task": "orion.reconcile_monitoring_schedules",
         "schedule": 300.0,
     },
+    "report-ci-every-2m": {
+        "task": "orion.report_ci",
+        "schedule": 120.0,
+    },
 }
 
 
@@ -86,6 +90,13 @@ celery_app.conf.beat_schedule = {
 def monitoring_worker_heartbeat(**kwargs: Any) -> None:
     from orion_api.services.monitoring import record_monitor_heartbeat
     record_monitor_heartbeat("worker")
+
+
+@beat_init.connect
+def monitoring_scheduler_startup(**kwargs: Any) -> None:
+    """Records scheduler liveness at startup instead of waiting for the first reconcile."""
+    from orion_api.services.monitoring import record_monitor_heartbeat
+    record_monitor_heartbeat("scheduler")
 
 
 async def _build_untrusted_input(
@@ -689,6 +700,20 @@ async def _reconcile_monitoring_schedules_async() -> int:
         "runner": runner, "writes": get_settings().enable_github_write_actions,
     })
     return int(count)
+
+
+async def _report_ci_async() -> int:
+    """Comments GitHub Actions results on draft PRs whose tests were deferred to CI."""
+    from orion_api.services.ci_followup import report_pending_ci
+
+    async with get_db_context() as db:
+        return await report_pending_ci(db)
+
+
+@celery_app.task(name="orion.report_ci")
+def report_ci() -> int:
+    """Periodic reporter for ORION_REPAIR_VERIFICATION=github_actions pull requests."""
+    return asyncio.run(_report_ci_async())
 
 
 @celery_app.task(name="orion.reconcile_monitoring_schedules")

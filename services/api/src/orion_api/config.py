@@ -69,6 +69,9 @@ class Settings(BaseSettings):
         alias="DATABASE_URL",
     )
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
+    # Local background mode: the API process also runs the scheduler and job workers,
+    # so no Redis, Celery worker or beat process is needed. Off for hosted deployments.
+    embedded_worker: bool = Field(default=False, alias="ORION_EMBEDDED_WORKER")
 
     # GitHub App & Integration Credentials
     github_app_id: str | None = Field(default=None, alias="GITHUB_APP_ID")
@@ -125,6 +128,11 @@ class Settings(BaseSettings):
     sandbox_adapter: str = Field(default="local_isolated", alias="SANDBOX_ADAPTER")
     sandbox_image_digest: str = Field(default="", alias="SANDBOX_IMAGE_DIGEST")
     sandbox_egress_mode: str = Field(default="deny_by_default", alias="SANDBOX_EGRESS_MODE")
+    # How a security fix is checked before its draft PR opens:
+    #   "sandbox"        - ORION runs the repository tests in the isolated container runner.
+    #   "github_actions" - ORION re-scans the fixed file itself and the repository's own GitHub
+    #                      Actions run the tests on the draft PR. No code is executed locally.
+    repair_verification: str = Field(default="sandbox", alias="ORION_REPAIR_VERIFICATION")
     # Host subprocess execution is only for explicitly trusted test fixtures.
     # Development and production must use the hardened container runner.
     sandbox_allow_local: bool = Field(default=False, alias="SANDBOX_ALLOW_LOCAL")
@@ -151,6 +159,14 @@ class Settings(BaseSettings):
     enable_outbound_notifications: bool = Field(default=False, alias="ENABLE_OUTBOUND_NOTIFICATIONS")
     enable_backups: bool = Field(default=False, alias="ENABLE_BACKUPS")
     enable_auto_merge: bool = Field(default=False, alias="ENABLE_AUTO_MERGE")
+
+    @field_validator("repair_verification")
+    @classmethod
+    def _check_repair_verification(cls, value: str) -> str:
+        mode = value.strip().lower()
+        if mode not in ("sandbox", "github_actions"):
+            raise ValueError("ORION_REPAIR_VERIFICATION must be 'sandbox' or 'github_actions'.")
+        return mode
 
     @field_validator("database_url", mode="before")
     @classmethod

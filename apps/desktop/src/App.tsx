@@ -1,5 +1,6 @@
 import { useState, useEffect, Suspense } from "react";
 import { parseDesktopRoute, DesktopRoute } from "./router";
+import { api } from "@web/lib/api-client";
 import { DesktopHeader } from "./components/DesktopHeader";
 import { BackendConnectionModal } from "./components/BackendConnectionModal";
 import { AuthProvider, useAuth } from "@web/components/auth/AuthProvider";
@@ -14,6 +15,13 @@ import PullRequestsPage from "@web/app/pull-requests/page";
 import IntegrationsPage from "@web/app/integrations/page";
 import MissionControlPage from "@web/app/mission-control/page";
 import SettingsRoutePage from "@web/app/settings/page";
+
+async function probeBackend(url: string): Promise<boolean> {
+  const probe = await fetch(`${url.replace(/\/+$/, "")}/health/live`, {
+    signal: AbortSignal.timeout(4000),
+  }).catch(() => null);
+  return Boolean(probe && probe.ok);
+}
 
 function renderRouteContent(route: DesktopRoute) {
   switch (route.name) {
@@ -44,20 +52,13 @@ function DesktopShellContent() {
   const [currentRoute, setCurrentRoute] = useState<DesktopRoute>(() =>
     parseDesktopRoute(window.location.pathname + window.location.search)
   );
-  const [backendUrl, setBackendUrl] = useState(() => {
-    if (typeof window !== "undefined") {
-      const cached = localStorage.getItem("orion_active_api_url");
-      if (cached && !cached.includes("8001")) return cached;
-    }
-    return "http://127.0.0.1:8000";
-  });
+  const [backendUrl, setBackendUrl] = useState(() => api.baseUrl);
   const [dockerAvailable, setDockerAvailable] = useState(false);
   const [backendReachable, setBackendReachable] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const refreshStatus = async (includeLocalRuntime = true) => {
     try {
-      let target = backendUrl;
       if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
         const { invoke } = await import("@tauri-apps/api/core");
         if (includeLocalRuntime) {
@@ -65,20 +66,20 @@ function DesktopShellContent() {
           setDockerAvailable(status.docker_available);
         }
         const profile = await invoke<{ url: string }>("get_backend_target");
-        if (profile?.url) {
-          target = profile.url;
-          setBackendUrl(profile.url);
-          localStorage.setItem("orion_active_api_url", profile.url);
+        // The Rust profile is the desktop's configured target. Re-align the API client
+        // when it is healthy so a stale cached URL cannot silently break every data call.
+        if (profile?.url && profile.url !== api.baseUrl && (await probeBackend(profile.url))) {
+          api.baseUrl = profile.url;
         }
       }
-      const probe = await fetch(`${target.replace(/\/+$/, "")}/health/live`, {
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => null);
-      setBackendReachable(Boolean(probe && probe.ok));
     } catch {
       if (includeLocalRuntime) {
         setDockerAvailable(false);
       }
+    } finally {
+      // Report on the URL the API client actually uses, not a separate profile URL.
+      setBackendUrl(api.baseUrl);
+      setBackendReachable(await probeBackend(api.baseUrl));
     }
   };
 
@@ -174,7 +175,7 @@ function DesktopShellContent() {
       throw new Error(`Unable to verify ORION API health at ${cleanUrl}. Check the URL and confirm the server is running.`);
     }
     const payload = await probe.json().catch(() => null);
-    if (!payload || payload.service !== "orion-api") {
+    if (!payload || (payload.service !== "orion" && payload.service !== "orion-api")) {
       throw new Error(`Target at ${cleanUrl} did not identify itself as an ORION API server.`);
     }
 
@@ -188,7 +189,7 @@ function DesktopShellContent() {
       await invoke("set_backend_target", { url: cleanUrl });
     }
     setBackendUrl(cleanUrl);
-    localStorage.setItem("orion_active_api_url", cleanUrl);
+    api.baseUrl = cleanUrl;
     await refreshStatus(true);
   };
 

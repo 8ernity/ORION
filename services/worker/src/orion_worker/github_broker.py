@@ -130,6 +130,8 @@ class GitHubBroker(Protocol):
 
     async def get_check_runs(self, repo_full_name: str, ref: str) -> list[dict[str, Any]]: ...
 
+    async def get_ci_state(self, repo_full_name: str, ref: str) -> dict[str, Any]: ...
+
     async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]: ...
 
     async def get_workflow_run(self, repo_full_name: str, run_id: int) -> dict[str, Any] | None: ...
@@ -547,6 +549,32 @@ class RealGitHubBroker:
                 return cast(list[dict[str, Any]], data.get("check_runs", []))
         return []
 
+    async def get_ci_state(self, repo_full_name: str, ref: str) -> dict[str, Any]:
+        """Reads check runs and legacy commit statuses for a commit.
+
+        Unlike ``get_check_runs`` this raises on HTTP errors, so a failed read is never
+        mistaken for "no CI configured".
+        """
+        await self._ensure_token()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            runs = await client.get(
+                f"{self.base_url}/repos/{repo_full_name}/commits/{ref}/check-runs",
+                params={"per_page": 100},
+                headers=self._headers(),
+            )
+            runs.raise_for_status()
+            combined = await client.get(
+                f"{self.base_url}/repos/{repo_full_name}/commits/{ref}/status",
+                headers=self._headers(),
+            )
+            combined.raise_for_status()
+        status = combined.json()
+        return {
+            "check_runs": runs.json().get("check_runs", []),
+            "status_state": status.get("state"),
+            "status_total": int(status.get("total_count") or 0),
+        }
+
     async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
         """Retrieves GitHub Actions workflow runs."""
         await self._ensure_token()
@@ -603,6 +631,7 @@ class MockGitHubBroker:
         self.comments: dict[str, list[dict[str, Any]]] = {}  # repo -> list of issue/PR comments
         self.posted_fingerprints: set[str] = set()
         self.simulate_network_failure_once: bool = False
+        self.ci_states: dict[tuple[str, str], dict[str, Any]] = {}  # (repo, ref) -> CI state
 
     async def list_repositories(self) -> list[dict[str, Any]]:
         return [{"full_name": repo, "default_branch": "main"} for repo in self.branches]
@@ -627,6 +656,11 @@ class MockGitHubBroker:
 
     async def get_check_runs(self, repo_full_name: str, ref: str) -> list[dict[str, Any]]:
         return []
+
+    async def get_ci_state(self, repo_full_name: str, ref: str) -> dict[str, Any]:
+        return self.ci_states.get(
+            (repo_full_name, ref), {"check_runs": [], "status_state": "pending", "status_total": 0}
+        )
 
     async def get_workflow_runs(self, repo_full_name: str) -> list[dict[str, Any]]:
         return []

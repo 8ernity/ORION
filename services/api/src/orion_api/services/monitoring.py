@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -18,14 +19,37 @@ SCANNERS = {"sast", "sca", "secrets", "workflows"}
 INTERVALS = {"hourly": 3600, "daily": 86400, "weekly": 604800}
 
 
+# Heartbeats for the embedded (single-process) worker: kind -> (monotonic expiry, value).
+# The Redis path below is used whenever a separate Celery worker and beat are deployed.
+_local_heartbeats: dict[str, tuple[float, str]] = {}
+_local_heartbeats_lock = threading.Lock()
+
+
+def _heartbeat_ttl_seconds(kind: str) -> int:
+    return 30 if kind == "worker" else 660
+
+
+def _read_local_heartbeat(kind: str) -> str | None:
+    with _local_heartbeats_lock:
+        entry = _local_heartbeats.get(kind)
+    if entry is None or entry[0] <= time.monotonic():
+        return None
+    return entry[1]
+
+
 def record_monitor_heartbeat(kind: str, repair_worker: dict[str, object] | None = None) -> None:
     from orion_api.config import get_settings
     from redis import Redis
 
     try:
-        with Redis.from_url(get_settings().redis_url, socket_connect_timeout=1, socket_timeout=1) as redis:
-            value = json.dumps(repair_worker) if repair_worker is not None else str(time.time())
-            redis.setex(f"orion:monitor:{kind}", 30 if kind == "worker" else 660, value)
+        settings = get_settings()
+        value = json.dumps(repair_worker) if repair_worker is not None else str(time.time())
+        if settings.embedded_worker:
+            with _local_heartbeats_lock:
+                _local_heartbeats[kind] = (time.monotonic() + _heartbeat_ttl_seconds(kind), value)
+            return
+        with Redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1) as redis:
+            redis.setex(f"orion:monitor:{kind}", _heartbeat_ttl_seconds(kind), value)
     except Exception:
         # Health telemetry must never turn successful work into a retry.
         return
@@ -34,6 +58,29 @@ def record_monitor_heartbeat(kind: str, repair_worker: dict[str, object] | None 
 def monitoring_health() -> dict[str, object]:
     from orion_api.config import get_settings
     from redis import Redis
+
+    if get_settings().embedded_worker:
+        # Jobs run inside this process, so there is no external broker to probe.
+        worker = _read_local_heartbeat("worker") is not None
+        local_report = _read_local_heartbeat("scheduler")
+        scheduler = local_report is not None
+        try:
+            diagnostic = json.loads(local_report) if local_report and worker else None
+        except (ValueError, TypeError):
+            diagnostic = None
+        diagnostic = diagnostic if isinstance(diagnostic, dict) else {}
+        ready = worker and scheduler
+        return {
+            "broker_ready": True,
+            "worker_ready": worker,
+            "scheduler_ready": scheduler,
+            "operational": ready,
+            "repair_runner_message": diagnostic.get("runner"),
+            "github_writes_enabled": diagnostic.get("writes"),
+            "message": "Background services recently reported healthy."
+            if ready
+            else "Monitoring is not operational: the built-in worker or scheduler has no recent heartbeat.",
+        }
 
     try:
         with Redis.from_url(get_settings().redis_url, socket_connect_timeout=1, socket_timeout=1) as redis:

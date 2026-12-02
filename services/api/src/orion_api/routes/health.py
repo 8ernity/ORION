@@ -142,23 +142,29 @@ async def readiness_probe(response: Response) -> ReadinessResponse:
 
     # 2. Check Redis connectivity (optional / non-fatal in dev mode if redis not running locally)
     # We report dependency status accurately
-    try:
-        import redis.asyncio as aioredis
-
-        t0 = time.perf_counter()
-        r = aioredis.from_url(settings.redis_url, socket_connect_timeout=1.0)
-        await r.ping()
-        redis_latency = (time.perf_counter() - t0) * 1000.0
-        await r.close()
-        deps.append(DependencyStatus(name="redis", status="ok", latency_ms=round(redis_latency, 2)))
-    except Exception:
-        # In development, Redis might be local/optional; in prod it would be down
-        status_label = "down" if settings.app_env == "production" else "degraded"
-        if settings.app_env == "production":
-            all_ready = False
+    if settings.embedded_worker:
+        # Local background mode runs jobs inside this process; there is no broker to probe.
         deps.append(
-            DependencyStatus(name="redis", status=status_label, details={"error": "Redis unreachable"})
+            DependencyStatus(name="job_queue", status="ok", details={"mode": "embedded", "broker": "none"})
         )
+    else:
+        try:
+            import redis.asyncio as aioredis
+
+            t0 = time.perf_counter()
+            r = aioredis.from_url(settings.redis_url, socket_connect_timeout=1.0)
+            await r.ping()
+            redis_latency = (time.perf_counter() - t0) * 1000.0
+            await r.close()
+            deps.append(DependencyStatus(name="redis", status="ok", latency_ms=round(redis_latency, 2)))
+        except Exception:
+            # In development, Redis might be local/optional; in prod it would be down
+            status_label = "down" if settings.app_env == "production" else "degraded"
+            if settings.app_env == "production":
+                all_ready = False
+            deps.append(
+                DependencyStatus(name="redis", status=status_label, details={"error": "Redis unreachable"})
+            )
 
     overall_status = "ready" if all_ready else "not_ready"
     if not all_ready:

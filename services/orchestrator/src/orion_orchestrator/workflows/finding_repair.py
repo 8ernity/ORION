@@ -22,7 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from orion_orchestrator.gateway import ModelGateway
 from orion_orchestrator.source_inspection import sensitive_path
 from orion_orchestrator.state import GraphState
-from orion_orchestrator.workflows.common import discover_test_command, is_prohibited_patch_path
+from orion_orchestrator.workflows.common import (
+    CI_PENDING_CHECK,
+    discover_test_command,
+    is_prohibited_patch_path,
+)
 
 
 async def repair_finding(
@@ -41,7 +45,10 @@ async def repair_finding(
         or any(fnmatch.fnmatch(path, pattern) for pattern in policy.prohibited_paths)
         or not any(fnmatch.fnmatch(path, pattern) for pattern in policy.allowed_paths)):
         return block("The finding is in a protected path.")
-    if not isinstance(sandbox, DockerIsolatedSandboxAdapter) and get_settings().app_env != "test":
+    # In github_actions mode no repository code is executed here (only files are read, edited and
+    # re-scanned), so the container runner is not needed. The tests run later in GitHub Actions.
+    tests_in_ci = get_settings().repair_verification == "github_actions"
+    if not tests_in_ci and not isinstance(sandbox, DockerIsolatedSandboxAdapter) and get_settings().app_env != "test":
         return block("Automatic security repairs require the isolated container runner.")
 
     root = sandbox.active_sandboxes[sandbox_id]
@@ -64,13 +71,16 @@ async def repair_finding(
     original = await sandbox.collect_artifact(sandbox_id, path)
     if any(h.category == "secret" for h in before) or redact_string(sanitize_secret_text(original)) != original:
         return block("The affected file contains credential-like text and needs manual review.")
-    command = await discover_test_command(sandbox, sandbox_id, None)
-    if not command:
-        return block("No repository regression check could be discovered.")
-    if command[0] == sys.executable and isinstance(sandbox, DockerIsolatedSandboxAdapter):
-        command[0] = "python"
-    if command[0] == "npm":
-        command = ["npm", "test"]
+    command: list[str] = []
+    if not tests_in_ci:
+        discovered = await discover_test_command(sandbox, sandbox_id, None)
+        if not discovered:
+            return block("No repository regression check could be discovered.")
+        command = list(discovered)
+        if command[0] == sys.executable and isinstance(sandbox, DockerIsolatedSandboxAdapter):
+            command[0] = "python"
+        if command[0] == "npm":
+            command = ["npm", "test"]
     proposal, usage = await gateway.complete_structured(
         purpose="Prepare a minimal defensive source fix", schema_cls=PatchProposal,
         trusted_instructions="Return only a minimal correction in the supplied file, preserving intended behavior. "
@@ -98,12 +108,18 @@ async def repair_finding(
     after_rules = Counter(h.rule_id for h in after)
     if after_rules[hit.rule_id] or after_rules - before_rules:
         return block("The target rule still matches or the edit introduced another scanner finding.")
-    check = await verifier.run_check("security_repair_regression", command)
-    state.executed_checks = [check]
-    if check.status != CheckStatus.PASSED:
-        return block("The repository regression check failed after the proposed repair.")
-    if await sandbox.collect_artifact(sandbox_id, path) != proposal.content:
-        return block("The regression check changed the verified source.")
+    if tests_in_ci:
+        state.executed_checks = [CheckEvidence(
+            name=CI_PENDING_CHECK, status=CheckStatus.NOT_RUN,
+            reason="Not run by ORION. The repository's GitHub Actions run the tests on the draft PR.",
+        )]
+    else:
+        check = await verifier.run_check("security_repair_regression", command)
+        state.executed_checks = [check]
+        if check.status != CheckStatus.PASSED:
+            return block("The repository regression check failed after the proposed repair.")
+        if await sandbox.collect_artifact(sandbox_id, path) != proposal.content:
+            return block("The regression check changed the verified source.")
     state.executed_checks.append(CheckEvidence(
         name="security_rule_rescan", status=CheckStatus.PASSED,
         reason=f"{path} at {state.base_commit_sha}: {hit.rule_id} matched {before_rules[hit.rule_id]} time(s) before and 0 after.",

@@ -15,7 +15,7 @@ from orion_api.config import get_settings
 from orion_api.db.models import AuditEvent, Installation, RepoPolicy, Repository, Run, Task, TaskEvent
 from orion_contracts.models import CheckStatus, RunStatus, ToolActionStatus, WorkflowType
 from orion_contracts.policy import ActionProposal, RepoPolicySpec
-from orion_contracts.tasks import ExecutionPlan
+from orion_contracts.tasks import CheckEvidence, ExecutionPlan
 from orion_policy.broker import ToolBroker
 from orion_worker.github_broker import GitHubBroker
 from orion_worker.sandbox import SandboxAdapter
@@ -27,6 +27,7 @@ from orion_orchestrator.gateway import ModelGateway
 from orion_orchestrator.locking import BranchLockManager
 from orion_orchestrator.state import GraphState
 from orion_orchestrator.workflows.ci_repair import CIRepairSpecialist
+from orion_orchestrator.workflows.common import CI_PENDING_CHECK
 from orion_orchestrator.workflows.dependency_update import DependencyUpdateSpecialist
 from orion_orchestrator.workflows.finding_repair import repair_finding
 from orion_orchestrator.workflows.issue_to_pr import IssueToPRSpecialist
@@ -36,6 +37,18 @@ logger = logging.getLogger(__name__)
 
 _DIFF_HEADER_RE = re.compile(r"^diff --git a/(.*?) b/(.*?)$", re.MULTILINE)
 _REQUIRED_GITHUB_PERMISSIONS = ("contents", "pull_requests")
+
+def evidence_permits_delivery(checks: list[CheckEvidence]) -> bool:
+    """True when every check passed, apart from tests that GitHub Actions will run on the PR.
+
+    The deferred-tests exception only applies in ``github_actions`` mode, and at least one
+    other genuine check (the scanner re-scan) must still have passed.
+    """
+    deferred = get_settings().repair_verification == "github_actions"
+    required = [
+        c for c in checks if not (deferred and c.name == CI_PENDING_CHECK and c.status == CheckStatus.NOT_RUN)
+    ]
+    return bool(required) and all(c.status == CheckStatus.PASSED for c in required)
 
 
 def _path_is_prohibited(path: str, policy: RepoPolicySpec) -> bool:
@@ -234,9 +247,7 @@ class OrchestrationEngine:
                 return state
 
             # 4b. Evidence gate: delivery is only permitted when genuine checks passed.
-            if not state.executed_checks or any(
-                check.status != CheckStatus.PASSED for check in state.executed_checks
-            ):
+            if not evidence_permits_delivery(state.executed_checks):
                 state.status = RunStatus.BLOCKED
                 state.error = (
                     "UNVERIFIED_DELIVERY: Refusing to create a pull request without at "
@@ -461,13 +472,23 @@ class OrchestrationEngine:
                 raise RuntimeError(f"Commit and push failed: {exc}") from exc
 
             await authorize_delivery()
+            tests_deferred = any(
+                c.name == CI_PENDING_CHECK and c.status == CheckStatus.NOT_RUN for c in state.executed_checks
+            )
             pr_res = await self.github.create_draft_pr(
                 repo_full_name=repo_full_name,
                 title=pr_title,
                 body=(
                     "Autonomous fix generated with verified checks:\n\n"
                     f"Checks: {', '.join(f'{c.name}={c.status.value}' for c in state.executed_checks)}\n\n"
-                    f"```diff\n{diff_output}\n```"
+                    + (
+                        "**Repository tests have not been run by ORION.** GitHub Actions will run them "
+                        "on this branch. ORION will comment here with the result. Do not merge until "
+                        "they pass and you have reviewed the change.\n\n"
+                        if tests_deferred
+                        else ""
+                    )
+                    + f"```diff\n{diff_output}\n```"
                 ),
                 head_branch=target_branch,
                 base_branch=finding["branch"] if finding else repo_entity.default_branch,
@@ -479,7 +500,11 @@ class OrchestrationEngine:
                 raise RuntimeError(
                     "NON_DRAFT_PR_REJECTED: GitHub broker did not confirm a draft pull request."
                 )
-            return dict(pr_res)
+            delivered = dict(pr_res)
+            if tests_deferred:
+                # Picked up by the CI follow-up job, which reports the Actions result on the PR.
+                delivered["ci_verification"] = {"status": "pending", "mode": "github_actions"}
+            return delivered
 
         run_row = await db.get(Run, str(state.run_id))
         if run_row:
@@ -544,7 +569,7 @@ class OrchestrationEngine:
         state = GraphState.model_validate(checkpoint["state"])
         if str(state.run_id) != run.id or str(state.task_id) != run.task_id:
             raise PermissionError("Checkpoint does not belong to this run")
-        if not state.executed_checks or any(c.status != CheckStatus.PASSED for c in state.executed_checks):
+        if not evidence_permits_delivery(state.executed_checks):
             raise PermissionError("Checkpoint has no passing verification evidence")
         return await self._deliver(
             state,

@@ -12,8 +12,7 @@
     <a href="https://fastapi.tiangolo.com"><img src="https://img.shields.io/badge/FastAPI%200.115-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" /></a>
     <a href="https://www.python.org"><img src="https://img.shields.io/badge/Python%203.11+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" /></a>
     <a href="https://www.docker.com"><img src="https://img.shields.io/badge/Docker-Sandboxed-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Sandboxed" /></a>
-    <a href="#"><img src="https://img.shields.io/badge/Tests-226%20Passed-44CC11?style=for-the-badge&logo=pytest&logoColor=white" alt="Tests 226 Passed" /></a>
-    <a href="#"><img src="https://img.shields.io/badge/Coverage-61%25-blue?style=for-the-badge" alt="Coverage 61%" /></a>
+    <a href="#"><img src="https://img.shields.io/badge/Tests-350%20Passed-44CC11?style=for-the-badge&logo=pytest&logoColor=white" alt="Tests 350 Passed" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="License MIT" /></a>
   </p>
 
@@ -41,7 +40,7 @@
 > - **Untrusted Repository Content:** Issues, commit messages, PR reviews, and third-party files are treated as untrusted inputs and cannot override ORION system policies.
 
 > [!NOTE]
-> **Status:** Hardened Development Preview (Version `0.2.0`). All 226 backend unit and integration tests passing (61% coverage), strict Mypy (138 source files clean), Ruff lint clean, ESLint clean, and Next.js 16.4.5 Turbopack production build verified across all 14 routes.
+> **Status:** Hardened Development Preview (Version `0.2.0`). All 350 backend unit and integration tests passing, strict Mypy (102 source files clean), Ruff lint clean, ESLint clean, and Next.js 16.4.5 Turbopack production build verified across all 14 routes.
 
 ---
 
@@ -98,13 +97,11 @@ The ORION web application provides specialized interfaces for engineering teams 
 
 ```
 apps/web/src/app/
-├── (auth)/login/            # Enterprise login (Google & GitHub OAuth, email password, dev fallback)
 ├── page.tsx                 # Interactive Workspace: AI chat, pairing, file explorer, live terminal
 ├── repositories/            # Repository governance: automation toggles, allowed branches/workflows
 ├── ci-monitor/              # CI health matrix: live workflow runs, failure diagnosis, one-click repair
 ├── mission-control/         # Real-time execution monitor: SSE streaming, step logs, tool telemetry
 ├── integrations/            # GitHub App installations: OAuth connections, repo synchronization
-├── approvals/               # Human-in-the-loop queue: inspect proposed actions, diffs, approve/reject
 └── security/                # Policy inspector: active guardrails, risk class auditing, secret status
 ```
 
@@ -115,14 +112,14 @@ apps/web/src/app/
 | `/ci-monitor` | **Autonomous CI/CD Monitor** | Real-time GitHub Actions workflow observability, error pattern clustering, automated diagnosis summaries, and targeted repair dispatches. |
 | `/mission-control` | **Task Mission Control** | Live Server-Sent Events (SSE) stream of active worker graphs, tool call telemetry, checkpoint replay, and step-by-step audit logs. |
 | `/integrations` | **GitHub App & Provider Management** | App installation wizard, fine-grained repository permissions, AI provider API key configuration, and token health checks. |
-| `/approvals` | **Human-in-the-Loop Approval Queue** | Review privileged operations (Risk Class R2/R3), inspect exact planned commands/diffs, record cryptographic approval signatures. |
+| `/pull-requests` | **Draft PR Approval Queue** | Review proposed draft PRs and sensitive tool calls, inspect the exact diff, then approve or reject. |
 | `/security` | **Policy & Guardrail Auditor** | Review workspace security profiles, audit path-containment rules, verify sandbox isolation boundaries, and inspect security scan reports. |
 
 ---
 
 ## Autonomous Workflows
 
-ORION operates four primary autonomous Directed Acyclic Graph (DAG) pipelines powered by LangGraph:
+ORION operates four primary autonomous pipelines driven by ORION's own orchestration engine:
 
 ```mermaid
 flowchart TD
@@ -234,7 +231,7 @@ flowchart TD
     end
 
     subgraph EXECUTION ["🔒 HARDENED EXECUTION WORKERS"]
-        ORCH["<b>LangGraph Runtime</b><br/>Autonomous Multi-Turn Agent State Graph"]:::worker
+        ORCH["<b>Orchestration Engine</b><br/>Autonomous Multi-Turn Agent State Graph"]:::worker
         SANDBOX["<b>Hardened Sandbox</b><br/>Local Isolated Subprocess / Docker Container · Sterile Env"]:::sandbox
         GIT["<b>Git Broker</b><br/>Cryptographic Commits · Branch Isolation · Verified Draft PRs"]:::worker
     end
@@ -298,7 +295,7 @@ ORION features an enterprise multi-model inference gateway with automatic latenc
 ### Prerequisites
 - **Python 3.11+**
 - **[uv](https://github.com/astral-sh/uv)** (High-performance Python package manager)
-- **Node.js 18+** & **npm**
+- **Node.js 20.9+** & **npm**
 - **Git**
 - *(Optional)* **Docker Desktop** (For containerized sandbox isolation)
 
@@ -307,6 +304,12 @@ ORION features an enterprise multi-model inference gateway with automatic latenc
 start.bat
 ```
 `start.bat` verifies dependencies, syncs Python packages, installs npm dependencies, migrates the database, and launches both the FastAPI API server (`http://127.0.0.1:8000`) and the Next.js frontend (`http://localhost:3000`).
+
+### Background scanning (Windows, no Docker or Redis)
+```bash
+uv run orion background install   # starts at login, shows a tray icon
+```
+ORION then scans your enrolled repositories in the background whenever the PC is on. See [docs/BACKGROUND_MODE.md](docs/BACKGROUND_MODE.md), including GitHub Actions verified draft PRs (`ORION_REPAIR_VERIFICATION=github_actions`).
 
 ---
 
@@ -373,10 +376,10 @@ Open **[http://localhost:3000](http://localhost:3000)** in your browser.
 ORION maintains strict verification standards with complete reproducibility:
 
 ```bash
-# 1. Full Backend Test Suite (226 passed, 0 failures, 61% coverage)
+# 1. Full Backend Test Suite (350 passed)
 uv run pytest -q --cov=orion_api --cov=orion_orchestrator --cov=orion_worker --cov=orion_policy
 
-# 2. Python Static Type Analysis (Clean across 138 source files)
+# 2. Python Static Type Analysis (clean across 102 source files)
 uv run mypy services packages
 
 # 3. Python Code Linter & Formatter (Clean)
@@ -388,7 +391,7 @@ cd apps/web && npm run typecheck
 # 5. Web Frontend Linting (0 warnings, 0 errors)
 cd apps/web && npm run lint
 
-# 6. Web Frontend Production Build (Turbopack, 14/14 static pages generated)
+# 6. Web Frontend Production Build
 cd apps/web && npm run build
 
 # 7. OpenAPI Contract Synchronization Check
@@ -398,28 +401,6 @@ uv run python scripts/export_openapi.py --check
 uv run alembic current
 ```
 
-### Verified Test Suite Breakdown
-```
-============================= test session starts =============================
-platform win32 -- Python 3.11.15, pytest-8.3.4
-collected 226 items
-
-tests/unit/test_policy.py .........................                      [ 11%]
-tests/unit/test_providers.py ..............................              [ 24%]
-tests/unit/test_sandbox.py .................                             [ 32%]
-tests/integration/test_auth_routes.py ........                           [ 36%]
-tests/integration/test_auth_session_security.py ......                   [ 38%]
-tests/integration/test_github_setup.py ........                          [ 42%]
-tests/integration/test_github_write_safety.py ........                   [ 46%]
-tests/integration/test_interactive_workspace_api.py ..                   [ 46%]
-tests/integration/test_outbox_reliability.py ......                      [ 49%]
-tests/integration/test_outbox_webhook_pipeline.py ...                    [ 50%]
-tests/integration/test_security_boundaries.py .....                     [ 53%]
-tests/integration/test_workflow_ci_repair.py ..                          [ 54%]
-tests/integration/test_adversarial_injection.py ..                       [ 55%]
-... [additional unit & integration tests] ...
-======================= 226 passed in 555.17s (00:09:15) ======================
-```
 
 ---
 
@@ -436,9 +417,8 @@ For comprehensive engineering specifications, architectural blueprints, and secu
 | [**docs/API_SPEC.md**](docs/API_SPEC.md) | API Specification: Complete REST endpoints, request schemas, and Server-Sent Event formats. |
 | [**docs/DATA_MODEL.md**](docs/DATA_MODEL.md) | Data Architecture: Entity relational diagrams, table schemas, and Alembic migration logs. |
 | [**docs/TESTING.md**](docs/TESTING.md) | Testing Strategy: Unit testing, integration suites, adversarial fixtures, and verification matrices. |
-| [**docs/ORION_VERIFICATION_REPORT.md**](docs/ORION_VERIFICATION_REPORT.md) | Comprehensive Audit Report: Evidence logs, security remediations, and quality gate receipts. |
-| [**docs/ORION_FIX_LOG.md**](docs/ORION_FIX_LOG.md) | Chronological Fix Log: Complete tracking of issues identified, root causes, and patches applied. |
-| [**docs/ORION_RELEASE_READINESS.md**](docs/ORION_RELEASE_READINESS.md) | Release Readiness Ledger: Subsystem verification status, beta readiness score, and deployment runbook. |
+| [**docs/BACKGROUND_MODE.md**](docs/BACKGROUND_MODE.md) | Background Mode: tray app that scans while the PC is on, and GitHub Actions verified draft PRs.
+| [**docs/ORION_RENDER_STAGING_DEPLOYMENT.md**](docs/ORION_RENDER_STAGING_DEPLOYMENT.md) | Render staging deployment guide: services, environment and rollback. |
 
 ---
 
@@ -452,15 +432,15 @@ ORION/
 │       ├── src/
 │       │   ├── app/             # App Router pages (Workspace, CI Monitor, Repositories, etc.)
 │       │   ├── components/      # UI components (Pill composer, Diff viewer, Globe, Modals)
-│       │   ├── hooks/           # Client hooks (useAuth, useSession, useSSE)
 │       │   ├── lib/             # API clients, Supabase wrappers, utilities
 │       │   └── types/           # Generated TypeScript API contracts and schemas
+├── apps/desktop/                 # Tauri 2 desktop client (reuses the web pages)
 ├── packages/
 │   ├── contracts/               # Shared Pydantic models & OpenAPI contracts
 │   └── policy/                  # Deterministic Policy Broker (Risk classes, path filters)
 ├── services/
 │   ├── api/                     # FastAPI control plane (Auth, Webhooks, Repos, Sessions)
-│   ├── orchestrator/            # LangGraph autonomous workflow engine & AI model gateway
+│   ├── orchestrator/            # Autonomous workflow engine & AI model gateway
 │   └── worker/                  # Background task consumers & sandbox execution adapters
 ├── infra/                       # Database migrations (Alembic), Dockerfiles, deployment manifests
 ├── tests/                       # Complete test suite (Unit, integration, adversarial fixtures)
