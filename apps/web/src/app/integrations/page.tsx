@@ -51,6 +51,7 @@ export default function IntegrationsPage() {
   >([]);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
   const [isStartingInstall, setIsStartingInstall] = useState(false);
+  const [isSyncingOwned, setIsSyncingOwned] = useState(false);
   const loadData = async () => {
     try {
       setLoading(true);
@@ -143,7 +144,7 @@ export default function IntegrationsPage() {
     }
     try {
       setIsStartingInstall(true);
-      const setup = await api.startInstallationSetup(selectedWorkspaceId);
+      const setup = await api.startInstallationSetup(selectedWorkspaceId, undefined, isDesktop);
       if (isDesktop) {
         await openExternalUrl(setup.install_url);
         setConfigMessage("Opened GitHub App installation in your browser. Complete installation there to link your repositories.");
@@ -173,6 +174,28 @@ export default function IntegrationsPage() {
     }
   };
 
+  const handleSyncOwnedInstall = async () => {
+    if (!selectedWorkspaceId) {
+      setConfigMessage("Select a workspace before syncing an installation.");
+      return;
+    }
+    try {
+      setIsSyncingOwned(true);
+      setConfigMessage(null);
+      const res = await api.syncOwnedInstallations(selectedWorkspaceId);
+      setConfigMessage(
+        `Synced ${res.bound_installations} installation(s) and ${res.repositories_synced} repositories!`
+      );
+      await loadData();
+    } catch (err: unknown) {
+      setConfigMessage(
+        `Sync failed: ${err instanceof Error ? err.message : "Unable to verify GitHub installation"}`
+      );
+    } finally {
+      setIsSyncingOwned(false);
+    }
+  };
+
   const handleConnectGitHub = async () => {
     if (needsGitHubSetup) {
       router.push("/setup/github");
@@ -181,7 +204,7 @@ export default function IntegrationsPage() {
     try {
       setIsConnectingGitHub(true);
       setConfigMessage(null);
-      const res = await api.startGitHubOAuth();
+      const res = await api.startGitHubOAuth(undefined, isDesktop);
       if (res?.authorization_url) {
         if (isDesktop) {
           await openExternalUrl(res.authorization_url);
@@ -517,27 +540,48 @@ export default function IntegrationsPage() {
                 </select>
               </div>
               <div className="flex flex-col items-start gap-1 md:items-end">
-                <button
-                  onClick={handleInstallApp}
-                  disabled={
-                    isStartingInstall ||
-                    !githubHealth?.app_verified ||
-                    !githubHealth?.account_connected ||
-                    connections.length === 0 ||
-                    !selectedWorkspaceId ||
-                    !["admin", "owner"].includes(
-                      (workspaces.find((w) => w.workspace_id === selectedWorkspaceId)?.role || "").toLowerCase()
-                    )
-                  }
-                  className="px-3 py-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm disabled:opacity-40"
-                >
-                  {isStartingInstall ? (
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <FolderGit2 className="h-3.5 w-3.5" />
-                  )}
-                  Install GitHub App
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={handleSyncOwnedInstall}
+                    disabled={
+                      isSyncingOwned ||
+                      isStartingInstall ||
+                      !githubHealth?.app_verified ||
+                      !githubHealth?.account_connected ||
+                      connections.length === 0 ||
+                      !selectedWorkspaceId ||
+                      !["admin", "owner"].includes(
+                        (workspaces.find((w) => w.workspace_id === selectedWorkspaceId)?.role || "").toLowerCase()
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-[#383838] bg-[#262626] hover:bg-[#323232] text-[#F5F5F5] text-xs font-medium flex items-center gap-1.5 transition disabled:opacity-40 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isSyncingOwned ? "animate-spin" : ""}`} />
+                    Sync Existing Install
+                  </button>
+                  <button
+                    onClick={handleInstallApp}
+                    disabled={
+                      isStartingInstall ||
+                      isSyncingOwned ||
+                      !githubHealth?.app_verified ||
+                      !githubHealth?.account_connected ||
+                      connections.length === 0 ||
+                      !selectedWorkspaceId ||
+                      !["admin", "owner"].includes(
+                        (workspaces.find((w) => w.workspace_id === selectedWorkspaceId)?.role || "").toLowerCase()
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-[#238636] hover:bg-[#2EA043] text-white text-xs font-medium flex items-center gap-1.5 transition shadow-sm disabled:opacity-40 cursor-pointer"
+                  >
+                    {isStartingInstall ? (
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FolderGit2 className="h-3.5 w-3.5" />
+                    )}
+                    Install GitHub App
+                  </button>
+                </div>
                 <span className="text-[10px] text-[#737373] max-w-xs md:text-right">
                   Requires admin/owner role. GitHub ownership is verified server-side before the
                   installation is bound.

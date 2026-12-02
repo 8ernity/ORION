@@ -10,9 +10,13 @@ echo =====================================================================
 echo.
 
 :: 1. Start monitoring services or fall back to embedded worker mode
+set "UV_RUN=uv run"
+if exist ".venv\Scripts\python.exe" (
+    set "UV_RUN=uv run --no-sync"
+)
 set "USE_EMBEDDED_WORKER=false"
 echo [*] Starting ORION monitoring services...
-call uv run python scripts/start_monitoring.py
+call %UV_RUN% python scripts/start_monitoring.py
 if errorlevel 1 (
     echo   [INFO] Redis/Celery unavailable; falling back to embedded worker mode.
     set "USE_EMBEDDED_WORKER=true"
@@ -20,7 +24,7 @@ if errorlevel 1 (
 
 :: 2. Check if backend API server is running
 echo [*] Resolving ORION API Server port...
-for /f "tokens=1,2 delims=:" %%a in ('uv run python scripts/detect_ports.py --api-only') do (
+for /f "tokens=1,2 delims=:" %%a in ('%UV_RUN% python scripts/detect_ports.py --api-only') do (
     set "ORION_API_PORT=%%a"
     set "API_STATUS=%%b"
 )
@@ -31,9 +35,9 @@ if "%API_STATUS%"=="active" (
 ) else (
     echo   [*] Launching ORION API Server on http://127.0.0.1:%ORION_API_PORT%...
     if "%USE_EMBEDDED_WORKER%"=="true" (
-        start "ORION API Server" cmd /k "title ORION API Server && set ORION_EMBEDDED_WORKER=true&& uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT%"
+        start "ORION API Server" cmd /k "title ORION API Server && set ORION_EMBEDDED_WORKER=true&& %UV_RUN% uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT%"
     ) else (
-        start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT%"
+        start "ORION API Server" cmd /k "title ORION API Server && %UV_RUN% uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT%"
     )
     echo   [*] Waiting for API Server to become ready...
     powershell -NoProfile -Command "for ($i=0; $i -lt 20; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:%ORION_API_PORT%/health/live' -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200) { break } } catch { Start-Sleep -Seconds 1 } }"

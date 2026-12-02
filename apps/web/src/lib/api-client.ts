@@ -499,8 +499,14 @@ export class OrionApiClient {
     }
   }
 
-  async startGitHubOAuth(redirectUri?: string): Promise<{ authorization_url: string; state: string }> {
-    const url = this.resolveUrl("/api/v1/auth/github/start", { redirect_uri: redirectUri });
+  async startGitHubOAuth(
+    redirectUri?: string,
+    desktop = false
+  ): Promise<{ authorization_url: string; state: string }> {
+    const url = this.resolveUrl("/api/v1/auth/github/start", {
+      redirect_uri: redirectUri,
+      desktop: desktop ? "true" : undefined,
+    });
     const res = await this.fetchAuth(url);
     if (!res.ok) throw new Error(`Failed to initiate GitHub OAuth: ${res.statusText}`);
     return res.json();
@@ -631,16 +637,32 @@ export class OrionApiClient {
 
   async startInstallationSetup(
     workspaceId: string,
-    expectedAccountLogin?: string
+    expectedAccountLogin?: string,
+    desktop = false
   ): Promise<InstallationSetup> {
     const res = await this.fetchAuth(this.resolveUrl("/api/v1/github/installations/start"), {
       method: "POST",
       body: JSON.stringify({
         workspace_id: workspaceId,
         expected_account_login: expectedAccountLogin || null,
+        desktop,
       }),
     });
     if (!res.ok) throw new Error(`Failed to start GitHub App installation: ${res.statusText}`);
+    return res.json();
+  }
+
+  async syncOwnedInstallations(
+    workspaceId: string
+  ): Promise<{ status: string; bound_installations: number; repositories_synced: number }> {
+    const res = await this.fetchAuth(this.resolveUrl("/api/v1/github/installations/sync-owned"), {
+      method: "POST",
+      body: JSON.stringify({ workspace_id: workspaceId }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      throw new Error(errBody?.detail || `Failed to sync existing installation: ${res.statusText}`);
+    }
     return res.json();
   }
 

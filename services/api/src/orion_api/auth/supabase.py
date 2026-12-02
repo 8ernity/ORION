@@ -481,9 +481,18 @@ async def get_or_create_supabase_user(db: AsyncSession, supabase_data: dict[str,
     has_workspace = ws_res.scalar_one_or_none() is not None
 
     if not has_workspace:
+        base_name = f"{display_name}'s Workspace"
+        existing_ws = (
+            await db.execute(select(Workspace.id).where(Workspace.name == base_name).limit(1))
+        ).scalar_one_or_none()
+        if existing_ws is not None:
+            suffix = email or user.id[:6]
+            ws_name = f"{base_name} ({suffix})"
+        else:
+            ws_name = base_name
         personal_ws = Workspace(
             id=str(uuid4()),
-            name=f"{display_name}'s Workspace",
+            name=ws_name,
         )
         db.add(personal_ws)
         await db.flush()

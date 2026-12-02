@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import logging
 import os
 import secrets
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from orion_api.auth.crypto import decrypt_token, encrypt_token
 from orion_api.auth.dependencies import (
     ROLE_HIERARCHY,
@@ -154,7 +155,17 @@ def _validate_redirect_uri(redirect_uri: str | None, request: Request | None = N
     if request and request.headers.get("host"):
         candidate = f"http://{request.headers['host']}/api/v1/auth/github/callback"
         if candidate in _allowed_redirect_uris():
-            default = candidate
+            # Preserve API_BASE_URL (e.g. localhost:8000) when Desktop hits 127.0.0.1:8000 on the same
+            # port, since GitHub App OAuth callback URLs require an exact hostname match.
+            default_parsed = urlparse(default)
+            candidate_parsed = urlparse(candidate)
+            same_loopback_port = (
+                default_parsed.hostname in ("localhost", "127.0.0.1")
+                and candidate_parsed.hostname in ("localhost", "127.0.0.1")
+                and default_parsed.port == candidate_parsed.port
+            )
+            if not same_loopback_port:
+                default = candidate
     if not redirect_uri:
         return default
     if redirect_uri not in _allowed_redirect_uris():
@@ -261,13 +272,14 @@ async def github_oauth_start(
     response: Response,
     request: Request,
     redirect_uri: str | None = None,
+    desktop: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User | None = Depends(get_current_user_optional),
 ) -> GitHubOAuthStartResponse:
     """Initiates GitHub OAuth flow with server-side state and PKCE code challenge."""
     settings = get_settings()
     if current_user is None and (
-        request.headers.get("authorization") or request.cookies.get("orion_session")
+        desktop or request.headers.get("authorization") or request.cookies.get("orion_session")
     ):
         raise HTTPException(status_code=401, detail="Sign in again before connecting GitHub.")
     client_id = settings.github_client_id or settings.github_oauth_client_id
@@ -289,7 +301,7 @@ async def github_oauth_start(
             detail="GITHUB_TOKEN_STORAGE_NOT_CONFIGURED: The ORION administrator needs to enable secure credential storage before GitHub can be connected.",
         )
 
-    state = secrets.token_hex(24)
+    state = f"desktop_{secrets.token_hex(24)}" if desktop else secrets.token_hex(24)
     code_verifier = secrets.token_urlsafe(64)
     code_challenge = _generate_code_challenge(code_verifier)
 
@@ -375,14 +387,24 @@ async def github_oauth_callback(
             ) from exc
         raise
     code_verifier = oauth_record.code_verifier
+    is_desktop_oauth = oauth_record.state.startswith("desktop_")
+    initiating_user: User | None = None
 
-    if oauth_record.initiating_user_id and (
-        current_user is None or current_user.id != oauth_record.initiating_user_id
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="OAUTH_ACCOUNT_CHANGED: Sign in to the account that started this connection and try again.",
-        )
+    if oauth_record.initiating_user_id:
+        if is_desktop_oauth:
+            initiating_user = await db.get(User, oauth_record.initiating_user_id)
+            if initiating_user is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="OAUTH_ACCOUNT_CHANGED: Initiating account no longer exists.",
+                )
+        else:
+            if current_user is None or current_user.id != oauth_record.initiating_user_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="OAUTH_ACCOUNT_CHANGED: Sign in to the account that started this connection and try again.",
+                )
+            initiating_user = current_user
 
     # Clear OAuth state cookie
     response.delete_cookie(key="orion_oauth_state")
@@ -457,7 +479,7 @@ async def github_oauth_callback(
         db,
         github_user_id=github_user_id,
         display_name=display_name,
-        initiating_user=current_user if oauth_record.initiating_user_id else None,
+        initiating_user=initiating_user,
     )
 
     membership = await db.scalar(select(WorkspaceMember).where(WorkspaceMember.user_id == user.id))
@@ -518,6 +540,32 @@ async def github_oauth_callback(
     is_browser = "text/html" in accept
 
     if is_browser:
+        if is_desktop_oauth:
+            safe_login = html.escape(github_username)
+            return HTMLResponse(
+                content=f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>GitHub Connected — ORION</title>
+  <style>
+    body {{ background:#121212; color:#ECECEC; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; padding:16px; }}
+    .card {{ background:#1E1E1E; border:1px solid #303030; border-radius:14px; padding:28px; max-width:420px; text-align:center; box-shadow:0 16px 40px rgba(0,0,0,.45); }}
+    h1 {{ font-size:18px; margin:0 0 8px; color:#4ADE80; }}
+    p {{ font-size:13px; color:#B0B0B0; margin:0 0 18px; line-height:1.5; }}
+    button {{ background:#238636; color:#fff; border:none; border-radius:8px; padding:9px 18px; font-size:13px; cursor:pointer; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>GitHub Account Connected</h1>
+    <p><strong>@{safe_login}</strong> is now linked to your ORION Desktop account. You may close this tab and return to ORION Desktop.</p>
+    <button onclick="window.close()">Close Tab</button>
+  </div>
+</body>
+</html>""",
+                headers={"Cache-Control": "no-store"},
+            )
         redirect_url = f"{settings.web_base_url.rstrip('/')}/integrations?github_connected=true"
         redirect_res = RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
         redirect_res.delete_cookie(key="orion_oauth_state")
@@ -857,6 +905,11 @@ async def update_repository_automation(
 class StartInstallationSetupRequest(BaseModel):
     workspace_id: UUID
     expected_account_login: str | None = Field(default=None, max_length=255)
+    desktop: bool = False
+
+
+class SyncOwnedInstallationsRequest(BaseModel):
+    workspace_id: UUID
 
 
 class StartInstallationSetupResponse(BaseModel):
@@ -869,6 +922,35 @@ class BindInstallationRequest(BaseModel):
     # The state is generated server-side and single-use; the installation ID alone
     # is never sufficient to bind.
     setup_state: str = Field(..., min_length=16, max_length=128)
+
+
+async def _list_accessible_app_installations(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+) -> list[dict[str, Any]]:
+    settings = get_settings()
+    found: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        inst_resp = await client.get(
+            "https://api.github.com/user/installations",
+            params={"per_page": 100, "page": page},
+            headers=headers,
+        )
+        if inst_resp.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail="GITHUB_INSTALLATION_LOOKUP_FAILED: GitHub could not verify installation access.",
+            )
+        candidates = inst_resp.json().get("installations", [])
+        for item in candidates:
+            if settings.github_app_id and str(item.get("app_id")) != str(settings.github_app_id):
+                continue
+            found.append(item)
+        if len(candidates) < 100:
+            break
+        page += 1
+    return found
 
 
 async def _fetch_installation_with_user_token(
@@ -976,11 +1058,13 @@ async def _create_setup_state(
     user_id: str,
     workspace_id: str,
     expected_account_login: str | None,
+    desktop: bool = False,
 ) -> InstallationSetupState:
     now = datetime.utcnow()
+    raw_state = secrets.token_urlsafe(32)
     setup = InstallationSetupState(
         id=str(uuid4()),
-        state=secrets.token_urlsafe(32),
+        state=f"desktop_{raw_state}" if desktop else raw_state,
         user_id=user_id,
         workspace_id=workspace_id,
         expected_account_login=expected_account_login,
@@ -992,12 +1076,11 @@ async def _create_setup_state(
     return setup
 
 
-async def _verify_and_consume_setup_state(
+async def _verify_setup_state_record(
     db: AsyncSession,
     *,
-    user: User,
-    installation_id: int,
     setup_state: str,
+    expected_user_id: str | None = None,
 ) -> InstallationSetupState:
     stmt = select(InstallationSetupState).where(InstallationSetupState.state == setup_state)
     result = await db.execute(stmt)
@@ -1007,7 +1090,7 @@ async def _verify_and_consume_setup_state(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="INSTALLATION_SETUP_STATE_INVALID: Unknown or already-used setup state.",
         )
-    if setup.user_id != user.id:
+    if expected_user_id is not None and setup.user_id != expected_user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="INSTALLATION_SETUP_STATE_FOREIGN: Setup state belongs to another user.",
@@ -1023,6 +1106,20 @@ async def _verify_and_consume_setup_state(
             detail="INSTALLATION_SETUP_STATE_EXPIRED: Setup state has expired.",
         )
     return setup
+
+
+async def _verify_and_consume_setup_state(
+    db: AsyncSession,
+    *,
+    user: User,
+    installation_id: int,
+    setup_state: str,
+) -> InstallationSetupState:
+    return await _verify_setup_state_record(
+        db,
+        setup_state=setup_state,
+        expected_user_id=user.id,
+    )
 
 
 async def _bind_verified_installation(
@@ -1183,6 +1280,7 @@ async def start_installation_setup(
         user_id=current_user.id,
         workspace_id=str(body.workspace_id),
         expected_account_login=body.expected_account_login,
+        desktop=body.desktop,
     )
     install_url = f"https://github.com/apps/{settings.github_app_slug}/installations/new?state={setup.state}"
     return StartInstallationSetupResponse(
@@ -1199,7 +1297,7 @@ async def installation_setup_callback(
     state: str = Query(...),
     setup_action: str | None = Query(default=None),
     redirect: bool = Query(default=False),
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """GitHub App setup callback: prove ownership, then bind the installation."""
@@ -1208,13 +1306,56 @@ async def installation_setup_callback(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="UNSUPPORTED_SETUP_ACTION: Only install/update callbacks are accepted.",
         )
-    setup = await _verify_and_consume_setup_state(
-        db, user=current_user, installation_id=installation_id, setup_state=state
-    )
+    is_desktop_setup = state.startswith("desktop_")
+    if is_desktop_setup:
+        setup = await _verify_setup_state_record(db, setup_state=state)
+        acting_user = await db.get(User, setup.user_id)
+        if acting_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="INSTALLATION_SETUP_STATE_FOREIGN: Initiating account no longer exists.",
+            )
+    else:
+        if current_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication credentials were not provided",
+            )
+        acting_user = current_user
+        setup = await _verify_and_consume_setup_state(
+            db, user=acting_user, installation_id=installation_id, setup_state=state
+        )
+
     bound = await _bind_verified_installation(
-        db, user=current_user, setup=setup, installation_id=installation_id
+        db, user=acting_user, setup=setup, installation_id=installation_id
     )
-    await sync_installation_repositories(UUID(bound.id), current_user, db)
+    repos = await sync_installation_repositories(UUID(bound.id), acting_user, db)
+    if is_desktop_setup:
+        safe_owner = html.escape(bound.installation_owner or "GitHub")
+        return HTMLResponse(
+            content=f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>GitHub App Installed — ORION</title>
+  <style>
+    body {{ background:#121212; color:#ECECEC; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; padding:16px; }}
+    .card {{ background:#1E1E1E; border:1px solid #303030; border-radius:14px; padding:28px; max-width:440px; text-align:center; box-shadow:0 16px 40px rgba(0,0,0,.45); }}
+    h1 {{ font-size:18px; margin:0 0 8px; color:#4ADE80; }}
+    p {{ font-size:13px; color:#B0B0B0; margin:0 0 18px; line-height:1.5; }}
+    button {{ background:#238636; color:#fff; border:none; border-radius:8px; padding:9px 18px; font-size:13px; cursor:pointer; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>GitHub App Installed</h1>
+    <p>Installation for <strong>@{safe_owner}</strong> is now verified and synced ({len(repos)} repositories). You may close this tab and return to ORION Desktop.</p>
+    <button onclick="window.close()">Close Tab</button>
+  </div>
+</body>
+</html>""",
+            headers={"Cache-Control": "no-store"},
+        )
     if redirect or "text/html" in request.headers.get("accept", ""):
         # GitHub sends the user's browser here, so send them back to the UI after
         # the server has proven ownership and bound the installation.
@@ -1252,6 +1393,93 @@ async def bind_installation(
         installation_id=github_installation_id,
     )
     return {"status": "bound", "installation_id": bound.id}
+
+
+@router.post("/api/v1/github/installations/sync-owned")
+async def sync_owned_installations(
+    body: SyncOwnedInstallationsRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Discovers and binds active GitHub App installations owned by the linked GitHub account."""
+    ws_id = str(body.workspace_id)
+    await verify_workspace_access(ws_id, current_user, db, min_role=UserRole.ADMIN)
+
+    connection = await db.scalar(
+        select(GitHubAccountConnection).where(
+            GitHubAccountConnection.user_id == current_user.id,
+            GitHubAccountConnection.revoked_at.is_(None),
+        )
+    )
+    if not connection or not connection.access_token_encrypted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="GITHUB_ACCOUNT_NOT_LINKED: Connect GitHub before syncing installations.",
+        )
+
+    user_token = decrypt_token(connection.access_token_encrypted)
+    headers = {
+        "Authorization": f"Bearer {user_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "ORION-Autonomous-Platform",
+    }
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        user_resp = await client.get("https://api.github.com/user", headers=headers)
+        if user_resp.status_code != 200:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="GITHUB_USER_TOKEN_INVALID: Reconnect your GitHub account before syncing installations.",
+            )
+        gh_user_id = int(user_resp.json()["id"])
+        if gh_user_id != current_user.github_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="GITHUB_ACCOUNT_MISMATCH: Reconnect your GitHub account.",
+            )
+        candidates = await _list_accessible_app_installations(client, headers)
+
+    bound_count = 0
+    repos_count = 0
+    for item in candidates:
+        if item.get("suspended_at"):
+            continue
+        inst_id = item.get("id")
+        if not inst_id:
+            continue
+        existing = await db.scalar(
+            select(Installation).where(Installation.github_installation_id == int(inst_id))
+        )
+        if existing and existing.workspace_id != ws_id:
+            continue
+        setup = await _create_setup_state(
+            db,
+            user_id=current_user.id,
+            workspace_id=ws_id,
+            expected_account_login=None,
+            desktop=True,
+        )
+        bound = await _bind_verified_installation(
+            db,
+            user=current_user,
+            setup=setup,
+            installation_id=int(inst_id),
+        )
+        bound_count += 1
+        repos = await sync_installation_repositories(UUID(bound.id), current_user, db)
+        repos_count += len(repos)
+
+    if bound_count == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="NO_OWNED_INSTALLATION_FOUND: No unbound ORION GitHub App installation was found for your GitHub account. Click 'Install GitHub App' to install it first.",
+        )
+
+    return {
+        "status": "synced",
+        "bound_installations": bound_count,
+        "repositories_synced": repos_count,
+    }
 
 
 @router.post(

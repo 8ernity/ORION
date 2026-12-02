@@ -15,6 +15,13 @@ import { useAuth } from "./AuthProvider";
 import { getSupabaseClient, setSupabaseAccessToken } from "../../lib/supabase";
 import { api } from "../../lib/api-client";
 import { listenDesktopDeepLink, openExternalUrl } from "../../lib/desktop-bridge";
+import {
+  createPairingChallenge,
+  DesktopPairingState,
+  isDesktopEnvironment,
+  parsePairingDeepLink,
+  startDesktopOAuthPairing,
+} from "../../lib/desktop-pairing";
 import { Sidebar } from "../layout/sidebar";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
@@ -44,15 +51,8 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [manualPairingCode, setManualPairingCode] = useState("");
 
   // Detect desktop Tauri shell vs full browser viewport
-  const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const isDesktop = isDesktopEnvironment();
   const containerClass = isDesktop ? "h-full w-full" : "h-screen w-screen";
-
-  // Helper to hash string to hex SHA-256
-  const computeSha256Hex = async (str: string): Promise<string> => {
-    const buffer = new TextEncoder().encode(str);
-    const digest = await crypto.subtle.digest("SHA-256", buffer);
-    return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
-  };
 
   const completeDesktopPairingExchange = React.useCallback(
     async (code: string) => {
@@ -98,19 +98,10 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     let unlisten: (() => void) | null = null;
 
     const handleDeepLinkPayload = (rawUrl: string) => {
-      if (!active || typeof rawUrl !== "string") return;
-      try {
-        const parsed = new URL(rawUrl);
-        if (parsed.protocol !== "orion:" || parsed.hostname !== "auth" || parsed.pathname !== "/callback") {
-          return;
-        }
-        const state = parsed.searchParams.get("state");
-        const code = parsed.searchParams.get("code");
-        if (state === pairingState.pairingId && code) {
-          void completeDesktopPairingExchange(code);
-        }
-      } catch {
-        // Ignore malformed payloads
+      if (!active) return;
+      const parsed = parsePairingDeepLink(rawUrl);
+      if (parsed && parsed.state === pairingState.pairingId) {
+        void completeDesktopPairingExchange(parsed.code);
       }
     };
 
@@ -244,15 +235,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Helper to generate PKCE-style pairing nonce + SHA-256 challenge
-  const createPairingChallenge = async (): Promise<{ nonce: string; challenge: string }> => {
-    const nonceBytes = new Uint8Array(32);
-    crypto.getRandomValues(nonceBytes);
-    const nonce = Array.from(nonceBytes).map(b => b.toString(16).padStart(2, "0")).join("");
-    const challenge = await computeSha256Hex(nonce);
-    return { nonce, challenge };
-  };
-
   // 5. Desktop Secure Browser Session Pairing (PKCE / Proof-of-Possession)
   const handleDesktopBrowserPairing = async () => {
     setError(null);
@@ -295,30 +277,10 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       }
 
       if (isDesktop) {
-        // Pair this OAuth browser login back to the specific Desktop challenge via PKCE + one-time code.
-        const { nonce, challenge } = await createPairingChallenge();
-        const init = await api.initiateDesktopPairing(challenge);
-        const apiBase = api.baseUrl.replace(/\/+$/, "");
-        const redirectTo = `${apiBase}/auth/callback?pairing_id=${encodeURIComponent(init.pairing_id)}`;
-        const { data, error: oauthError } = await sb.auth.signInWithOAuth({
-          provider,
-          options: {
-            redirectTo,
-            skipBrowserRedirect: true,
-            ...(provider === "github" ? { scopes: "read:user user:email" } : {}),
-          },
-        });
-
-        if (oauthError) throw oauthError;
-
-        if (data?.url) {
-          setPairingState({
-            pairingId: init.pairing_id,
-            clientNonce: nonce,
-            clientSecret: init.client_secret,
-          });
+        const started: DesktopPairingState | null = await startDesktopOAuthPairing(sb, provider);
+        if (started) {
+          setPairingState(started);
           setManualPairingCode("");
-          await openExternalUrl(data.url);
           setSuccess(
             `Opened ${provider === "google" ? "Google" : "GitHub"} in your browser. Complete sign-in there—ORION Desktop will unlock automatically.`
           );

@@ -206,6 +206,176 @@ async def test_installation_bind_rejects_installation_the_user_cannot_access(
     ).scalar_one_or_none() is None
 
 
+@pytest.mark.asyncio
+async def test_desktop_installation_callback_binds_without_browser_auth_and_non_desktop_requires_auth(
+    auth_client: AsyncClient,
+    client: AsyncClient,
+    test_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = await _current_user(test_session)
+    workspace = Workspace(id=str(uuid4()), name="Desktop Install Workspace")
+    test_session.add(workspace)
+    test_session.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=UserRole.ADMIN.value))
+    test_session.add(
+        GitHubAccountConnection(
+            id=str(uuid4()),
+            user_id=user.id,
+            github_user_id=user.github_user_id,
+            github_username="test-engineer",
+            access_token_encrypted=encrypt_token("ghu_test_user_token"),
+            scope="repo",
+        )
+    )
+    await test_session.commit()
+
+    started = await auth_client.post(
+        "/api/v1/github/installations/start",
+        json={"workspace_id": workspace.id, "desktop": True},
+    )
+    assert started.status_code == 200, started.text
+    desktop_state = started.json()["state"]
+    assert desktop_state.startswith("desktop_")
+
+    # Simulate external browser callbacks without desktop cookies/auth headers.
+    client.cookies.clear()
+    client.headers.pop("X-CSRF-Token", None)
+    client.headers.pop("Authorization", None)
+
+    # Non-desktop states must still reject unauthenticated callbacks with 401.
+    unauth_web = await client.get(
+        "/api/v1/github/installations/callback",
+        params={"installation_id": 515151, "state": "regular-web-state", "setup_action": "install"},
+    )
+    assert unauth_web.status_code == 401
+
+    async def fake_fetch(user_token: str, installation_id: int) -> dict[str, Any]:
+        assert user_token == "ghu_test_user_token"
+        return {
+            "user_login": "test-engineer",
+            "github_user_id": user.github_user_id,
+            "installation": {
+                "id": installation_id,
+                "account": {"login": "test-engineer", "type": "User"},
+                "permissions": {"contents": "write"},
+            },
+            "repositories": [],
+        }
+
+    async def fake_auth_install(self: Any, inst_id: int) -> str:
+        return "ghs_test"
+
+    async def fake_list_repos(self: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr("orion_api.routes.github_auth._fetch_installation_with_user_token", fake_fetch)
+    monkeypatch.setattr("orion_worker.github_broker.RealGitHubBroker.authenticate_as_installation", fake_auth_install)
+    monkeypatch.setattr("orion_worker.github_broker.RealGitHubBroker.list_repositories", fake_list_repos)
+
+    # Desktop callback runs in external browser without ORION cookies/Bearer token.
+    res = await client.get(
+        "/api/v1/github/installations/callback",
+        params={"installation_id": 515151, "state": desktop_state, "setup_action": "install", "redirect": "true"},
+        headers={"Accept": "text/html"},
+    )
+    assert res.status_code == 200, res.text
+    assert "GitHub App Installed" in res.text
+    inst = (
+        await test_session.execute(select(Installation).where(Installation.github_installation_id == 515151))
+    ).scalar_one_or_none()
+    assert inst is not None
+    assert inst.workspace_id == workspace.id
+
+
+@pytest.mark.asyncio
+async def test_sync_owned_installations_binds_existing_and_skips_foreign_workspace(
+    auth_client: AsyncClient,
+    test_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = await _current_user(test_session)
+    my_ws = Workspace(id=str(uuid4()), name="My Sync Workspace")
+    other_ws = Workspace(id=str(uuid4()), name="Foreign Workspace")
+    test_session.add_all([my_ws, other_ws])
+    test_session.add(WorkspaceMember(workspace_id=my_ws.id, user_id=user.id, role=UserRole.ADMIN.value))
+    test_session.add(
+        GitHubAccountConnection(
+            id=str(uuid4()),
+            user_id=user.id,
+            github_user_id=user.github_user_id,
+            github_username="test-engineer",
+            access_token_encrypted=encrypt_token("ghu_test_user_token"),
+            scope="repo",
+        )
+    )
+    foreign_inst = Installation(
+        id=str(uuid4()),
+        workspace_id=other_ws.id,
+        github_installation_id=777001,
+        active=True,
+        verified_at=datetime.utcnow(),
+    )
+    test_session.add(foreign_inst)
+    await test_session.commit()
+
+    async def fake_user_and_list(client: Any, headers: dict[str, str]) -> list[dict[str, Any]]:
+        return [
+            {"id": 777001, "account": {"login": "other", "type": "User"}},
+            {"id": 777002, "account": {"login": "test-engineer", "type": "User"}},
+        ]
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    async def fake_httpx_get(self: Any, url: str, **kwargs: Any) -> FakeResp:
+        return FakeResp(200, {"id": user.github_user_id, "login": "test-engineer"})
+
+    async def fake_fetch(user_token: str, installation_id: int) -> dict[str, Any]:
+        assert installation_id == 777002
+        return {
+            "user_login": "test-engineer",
+            "github_user_id": user.github_user_id,
+            "installation": {
+                "id": installation_id,
+                "account": {"login": "test-engineer", "type": "User"},
+                "permissions": {"contents": "write"},
+            },
+            "repositories": [],
+        }
+
+    async def fake_auth_install(self: Any, inst_id: int) -> str:
+        return "ghs_test"
+
+    async def fake_list_repos(self: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr("orion_api.routes.github_auth._list_accessible_app_installations", fake_user_and_list)
+    monkeypatch.setattr("httpx.AsyncClient.get", fake_httpx_get)
+    monkeypatch.setattr("orion_api.routes.github_auth._fetch_installation_with_user_token", fake_fetch)
+    monkeypatch.setattr("orion_worker.github_broker.RealGitHubBroker.authenticate_as_installation", fake_auth_install)
+    monkeypatch.setattr("orion_worker.github_broker.RealGitHubBroker.list_repositories", fake_list_repos)
+
+    res = await auth_client.post(
+        "/api/v1/github/installations/sync-owned",
+        json={"workspace_id": my_ws.id},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["bound_installations"] == 1
+    bound = (
+        await test_session.execute(select(Installation).where(Installation.github_installation_id == 777002))
+    ).scalar_one_or_none()
+    assert bound is not None
+    assert bound.workspace_id == my_ws.id
+    # Foreign installation remains isolated in its original workspace.
+    await test_session.refresh(foreign_inst)
+    assert foreign_inst.workspace_id == other_ws.id
+
+
 # ---------------------------------------------------------------------------
 # OR3-03/04: webhook consent, allowlists, verified installations, exact SHA
 # ---------------------------------------------------------------------------

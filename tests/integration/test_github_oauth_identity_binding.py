@@ -4,6 +4,7 @@ The provider identity below is a test fixture, not a live OAuth verification.
 """
 
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import pytest
@@ -179,3 +180,76 @@ async def test_expired_login_does_not_silently_start_anonymous_oauth(client: Asy
     client.cookies.set("orion_session", "expired-session")
     response = await client.get("/api/v1/auth/github/start")
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_desktop_oauth_preserves_localhost_callback_and_links_without_browser_cookies(
+    client: AsyncClient, test_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user, _ = await cloud_user(test_session)
+    session = await create_auth_session(test_session, user_id=user.id, method="supabase")
+    await test_session.commit()
+    bearer = sign_token({"user_id": user.id, "sid": session.id}, get_settings().session_secret)
+    monkeypatch.setattr(get_settings(), "api_base_url", "http://localhost:8000")
+
+    started = await client.get(
+        "/api/v1/auth/github/start",
+        params={"desktop": "true"},
+        headers={"Authorization": f"Bearer {bearer}", "Host": "127.0.0.1:8000"},
+    )
+    assert started.status_code == 200
+    data = started.json()
+    assert data["state"].startswith("desktop_")
+    auth_qs = parse_qs(urlparse(data["authorization_url"]).query)
+    assert auth_qs["redirect_uri"] == ["http://localhost:8000/api/v1/auth/github/callback"]
+
+    # External browser callback has neither desktop cookies nor bearer token.
+    client.cookies.clear()
+    callback = await client.get(
+        "/api/v1/auth/github/callback",
+        params={"code": "test-code", "state": data["state"]},
+        headers={"Accept": "text/html"},
+    )
+    assert callback.status_code == 200
+    assert "GitHub Account Connected" in callback.text
+    connection = await test_session.scalar(select(GitHubAccountConnection))
+    assert connection is not None
+    assert connection.user_id == user.id
+
+
+@pytest.mark.asyncio
+async def test_duplicate_display_name_creates_distinct_workspace_name(
+    test_session: AsyncSession,
+) -> None:
+    from orion_api.auth.supabase import get_or_create_supabase_user
+
+    first = await get_or_create_supabase_user(
+        test_session,
+        {
+            "sub": str(uuid4()),
+            "email": "one@example.com",
+            "email_confirmed_at": "2026-01-01T00:00:00Z",
+            "user_metadata": {"full_name": "Same Name"},
+            "app_metadata": {"provider": "google"},
+        },
+    )
+    second = await get_or_create_supabase_user(
+        test_session,
+        {
+            "sub": str(uuid4()),
+            "email": "two@example.com",
+            "email_confirmed_at": "2026-01-01T00:00:00Z",
+            "user_metadata": {"full_name": "Same Name"},
+            "app_metadata": {"provider": "google"},
+        },
+    )
+    first_ws = await test_session.scalar(
+        select(Workspace).join(WorkspaceMember).where(WorkspaceMember.user_id == first.id)
+    )
+    second_ws = await test_session.scalar(
+        select(Workspace).join(WorkspaceMember).where(WorkspaceMember.user_id == second.id)
+    )
+    assert first_ws is not None and second_ws is not None
+    assert first_ws.id != second_ws.id
+    assert first_ws.name == "Same Name's Workspace"
+    assert second_ws.name == "Same Name's Workspace (two@example.com)"
