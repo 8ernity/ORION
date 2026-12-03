@@ -43,11 +43,13 @@ echo [*] Initializing local database schema...
 call uv run alembic upgrade head
 if errorlevel 1 goto :failed
 
+set "USE_EMBEDDED_WORKER=false"
 echo.
 echo [*] Starting ORION monitoring services...
 call uv run python scripts/start_monitoring.py
 if errorlevel 1 (
-    echo   [INFO] Queued scans will wait. Retry with: uv run python scripts/start_monitoring.py
+    echo   [INFO] Redis/Celery unavailable; falling back to embedded worker mode.
+    set "USE_EMBEDDED_WORKER=true"
 )
 
 echo.
@@ -70,7 +72,11 @@ if "%API_STATUS%"=="active" (
     ) else (
         echo   [*] Launching ORION API Server on http://127.0.0.1:%ORION_API_PORT%...
     )
-    start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT% --reload"
+    if "%USE_EMBEDDED_WORKER%"=="true" (
+        start "ORION API Server" cmd /k "title ORION API Server && set ORION_EMBEDDED_WORKER=true&& uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT% --reload"
+    ) else (
+        start "ORION API Server" cmd /k "title ORION API Server && uv run uvicorn orion_api.main:app --host 127.0.0.1 --port %ORION_API_PORT% --reload"
+    )
 )
 
 echo.

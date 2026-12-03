@@ -55,7 +55,8 @@ async function mount(browser, repos) {
     require(name) {
       if (name === 'react') return react;
       if (name === 'next/navigation') return { useSearchParams: () => new URL(browser.location.href).searchParams };
-      if (name.endsWith('/api-client')) return { api };
+      if (name.endsWith('/api-client')) return { api, ApiError: class ApiError extends Error {} };
+      if (name.endsWith('/AuthProvider')) return { useAuth: () => ({ signOut: async () => {} }) };
       if (name === 'next/link' || name === 'lucide-react' || name.endsWith('/SettingsPrimitives')) return {};
       throw Error(name);
     },

@@ -14,7 +14,7 @@ export const metadata = {
   },
 };
 
-const THEME_INIT_SCRIPT = `(function(){try{var r=localStorage.getItem('orion_theme_snapshot');if(!r)return;var d=JSON.parse(r);var e=document.documentElement;if(d&&d.mode){e.classList.toggle('dark',d.mode==='dark');e.classList.toggle('light',d.mode==='light');e.style.colorScheme=d.mode;}if(d&&d.vars){for(var k in d.vars){e.style.setProperty(k,d.vars[k]);}if(d.vars['--orion-bg'])e.style.backgroundColor=d.vars['--orion-bg'];}}catch(_){}})();`;
+const THEME_INIT_SCRIPT = `(function(){try{var r=localStorage.getItem('orion_theme_snapshot');if(!r)return;var d=JSON.parse(r);var e=document.documentElement;if(d&&d.mode){e.classList.toggle('dark',d.mode==='dark');e.classList.toggle('light',d.mode==='light');e.style.colorScheme=d.mode;}if(d&&d.vars){for(var k in d.vars){if(k.startsWith('--orion-')){e.style.setProperty(k,d.vars[k]);}}if(d.vars['--orion-bg'])e.style.backgroundColor=d.vars['--orion-bg'];}}catch(_){}})();`;
 
 export default function RootLayout({
   children,
@@ -35,7 +35,7 @@ export default function RootLayout({
       }}
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script>{THEME_INIT_SCRIPT}</script>
       </head>
       <body
         className="antialiased h-full w-full overflow-hidden"

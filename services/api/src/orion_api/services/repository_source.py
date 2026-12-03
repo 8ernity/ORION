@@ -173,7 +173,7 @@ class RepositorySource:
             content = data.decode("utf-8")
         except (ValueError, UnicodeError) as exc:
             raise RepositorySourceError("SOURCE_FILE_NOT_TEXT", "File is not valid UTF-8 text.", 422, path=path) from exc
-        digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+        digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
         if len(data) > MAX_FILE_BYTES or digest != entry["sha"]:
             raise RepositorySourceError("SOURCE_BLOB_MISMATCH", "File content does not match the pinned tree.", 502, path=path)
         evidence = {"path": path, "blob_sha": digest, "commit_sha": self.sha, "bytes": len(data)}

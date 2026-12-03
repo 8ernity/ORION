@@ -183,6 +183,12 @@ _SYNTHETIC_MARKERS = (
     "0000",
     "1234",
     "secret_body",
+    "<user>",
+    "<password>",
+    "<host>",
+    "://u:p@",
+    ".internal:",
+    "dpg-example",
 )
 
 
@@ -205,6 +211,13 @@ def _is_synthetic_secret_match(file_path: str, line: str, matched_text: str) -> 
     combined = f"{line} {matched_text}".lower()
     if any(marker in combined for marker in _SYNTHETIC_MARKERS):
         return True
+    if "-----begin " in combined and "private key-----" in combined:
+        # Assignment templates (header = "-----BEGIN...") or tiny fake inline test PEMs
+        if "-----end " not in combined:
+            return True
+        inner = line.split("PRIVATE KEY-----", 1)[-1].split("-----END", 1)[0].replace(r"\n", "").strip()
+        if len(inner) < 64:
+            return True
     # Repeated single-character dummy tokens (e.g. 'ghp_aaaaaa...')
     token_body = matched_text.split("_", 1)[-1] if "_" in matched_text else matched_text
     return len(set(token_body)) <= 3
@@ -443,24 +456,32 @@ class PythonASTSecurityVisitor(ast.NodeVisitor):
         elif func_name in ("md5", "sha1"):
             mod = getattr(node.func, "value", None)
             if getattr(mod, "id", "") == "hashlib":
-                evidence = self._get_line_evidence(node.lineno)
-                self.findings.append(
-                    FindingRecord(
-                        category="sast",
-                        scanner="native-ast",
-                        rule_id="py-weak-cryptographic-hash",
-                        title=f"Weak Cryptographic Hash Function: {func_name}",
-                        description=f"{func_name.upper()} is cryptographically broken and vulnerable to collision attacks.",
-                        severity="medium",
-                        confidence="high",
-                        file_path=self.file_path,
-                        line_start=node.lineno,
-                        line_end=node.lineno,
-                        sanitized_evidence=evidence,
-                        remediation_guidance="Upgrade to SHA-256 or SHA-512 via hashlib.sha256().",
-                        cwe="CWE-328",
-                    )
+                non_security = any(
+                    kw.arg == "usedforsecurity" and isinstance(kw.value, ast.Constant) and kw.value.value is False
+                    for kw in node.keywords
                 )
+                evidence = self._get_line_evidence(node.lineno)
+                git_object_digest = func_name == "sha1" and any(
+                    marker in evidence for marker in ('"blob ', "'blob ", '"tree ', "'tree ", '"commit ', "'commit ")
+                )
+                if not non_security and not git_object_digest:
+                    self.findings.append(
+                        FindingRecord(
+                            category="sast",
+                            scanner="native-ast",
+                            rule_id="py-weak-cryptographic-hash",
+                            title=f"Weak Cryptographic Hash Function: {func_name}",
+                            description=f"{func_name.upper()} is cryptographically broken and vulnerable to collision attacks.",
+                            severity="medium",
+                            confidence="high",
+                            file_path=self.file_path,
+                            line_start=node.lineno,
+                            line_end=node.lineno,
+                            sanitized_evidence=evidence,
+                            remediation_guidance="Upgrade to SHA-256 or SHA-512 via hashlib.sha256().",
+                            cwe="CWE-328",
+                        )
+                    )
 
         self.generic_visit(node)
 
@@ -1149,7 +1170,7 @@ class SecurityScanningEngine:
                     continue
                 data = p.read_bytes()
                 if expected_blobs is not None:
-                    digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+                    digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
                     if expected_blobs.get(rel_path) != digest:
                         cov["files_skipped"].append(rel_path)
                         continue

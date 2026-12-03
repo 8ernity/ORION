@@ -14,6 +14,7 @@ export function AuditLogSettings({ highlightId }: { highlightId?: string | null 
   const [actionFilter, setActionFilter] = useState("");
   const [decisionFilter, setDecisionFilter] = useState("");
   const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -29,6 +30,8 @@ export function AuditLogSettings({ highlightId }: { highlightId?: string | null 
       ]);
       setEvents(evts);
       setRepos(repoList);
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to load audit events." });
     } finally {
       setLoading(false);
     }
@@ -42,18 +45,35 @@ export function AuditLogSettings({ highlightId }: { highlightId?: string | null 
   }, [loadLogs]);
 
   const handleExport = async () => {
-    const data = await api.exportAuditEvents(repoFilter || undefined, actionFilter || undefined);
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `orion-audit-logs-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setMsg(null);
+    try {
+      const data = await api.exportAuditEvents(repoFilter || undefined, actionFilter || undefined);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `orion-audit-logs-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setMsg({ ok: true, text: "Exported audit trail JSON." });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to export audit logs." });
+    }
   };
 
   return (
     <div>
+      {msg && (
+        <div
+          className="mb-4 rounded-lg px-3.5 py-2 text-[13px]"
+          style={{
+            backgroundColor: msg.ok ? "rgba(76, 175, 116, 0.12)" : "rgba(217, 107, 107, 0.14)",
+            color: msg.ok ? "#4CAF74" : "#D96B6B",
+          }}
+        >
+          {msg.text}
+        </div>
+      )}
       <SettingsSection
         title="Audit Trail (Append-Only)"
         description="Sanitized security, approval, credential, policy, and agent action records scoped to your workspaces."

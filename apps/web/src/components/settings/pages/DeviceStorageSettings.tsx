@@ -92,8 +92,20 @@ export function DeviceStorageSettings({ highlightId }: { highlightId?: string | 
           text: `Removed ${res.removed_snapshots} cached snapshot(s) (${formatBytes(res.freed_bytes)} freed). User repositories untouched.`,
         });
       } else {
-        localStorage.removeItem("orion_theme_snapshot");
-        setMsg({ ok: true, text: "Cleared cached browser UI state." });
+        let clearedCaches = 0;
+        if (typeof caches !== "undefined") {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((key) => caches.delete(key)));
+          clearedCaches = keys.length;
+        }
+        sessionStorage.removeItem("orion_last_non_settings_url");
+        setMsg({
+          ok: true,
+          text:
+            clearedCaches > 0
+              ? `Cleared ${clearedCaches} browser cache store(s) and transient UI state.`
+              : "Cleared cached browser navigation state (theme & credentials preserved).",
+        });
       }
       await loadAll();
     } catch (err) {

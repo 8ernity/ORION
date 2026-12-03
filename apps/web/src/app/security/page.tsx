@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { PageHeader } from "../../components/layout/PageHeader";
 import {
   ShieldCheck,
@@ -48,6 +49,7 @@ export default function SecurityPolicyPage() {
   const [scans, setScans] = useState<ScanResponse[]>([]);
   const [selectedFinding, setSelectedFinding] = useState<FindingResponse | null>(null);
   const [remediationProposal, setRemediationProposal] = useState<RemediationProposalResponse | null>(null);
+  const [remediationError, setRemediationError] = useState<string | null>(null);
   const [remediating, setRemediating] = useState(false);
   const [showMonitoringModal, setShowMonitoringModal] = useState(false);
 
@@ -150,6 +152,7 @@ export default function SecurityPolicyPage() {
     setSelectedRepo(repoId);
     setSelectedFinding(null);
     setRemediationProposal(null);
+    setRemediationError(null);
     if (repoId !== "default") {
       setLoading(true);
       try {
@@ -247,19 +250,61 @@ export default function SecurityPolicyPage() {
     }
   };
 
-  const handleRemediate = async (finding: FindingResponse, retryRunId?: string) => {
+  const handleSelectFinding = (finding: FindingResponse) => {
     setSelectedFinding(finding);
-    setRemediationProposal(null);
+    if (selectedFinding?.id !== finding.id) {
+      setRemediationProposal(null);
+      setRemediationError(null);
+    }
+  };
+
+  const handleRemediate = async (finding: FindingResponse, retryRunId?: string) => {
+    if (selectedFinding?.id !== finding.id) {
+      setRemediationProposal(null);
+    }
+    setSelectedFinding(finding);
+    setRemediationError(null);
     try {
       setRemediating(true);
       const proposal = await api.remediateFinding(finding.repo_id, finding.id, retryRunId);
       setRemediationProposal(proposal);
     } catch (err: unknown) {
-      setMessage(`Remediation generation failed: ${(err as Error).message}`);
+      const text = (err as Error).message;
+      setRemediationError(text);
+      setMessage(`Remediation generation failed: ${text}`);
     } finally {
       setRemediating(false);
     }
   };
+
+  useEffect(() => {
+    if (!selectedFinding || !remediationProposal) return;
+    if (remediationProposal.finding_id !== selectedFinding.id) return;
+    const inFlight = [
+      "QUEUED",
+      "PLANNING",
+      "EXECUTING",
+      "RUNNING",
+      "VERIFYING",
+      "REVIEWING",
+      "DELIVERING",
+    ].includes(remediationProposal.status);
+    if (!inFlight) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      if (document.hidden || cancelled) return;
+      api
+        .remediateFinding(selectedFinding.repo_id, selectedFinding.id)
+        .then((next) => {
+          if (!cancelled) setRemediationProposal(next);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [selectedFinding, remediationProposal]);
 
   const handleStatusChange = async (findingId: string, newStatus: string) => {
     if (selectedRepo === "default") return;
@@ -554,7 +599,7 @@ export default function SecurityPolicyPage() {
                   {findings.map((f) => (
                     <div
                       key={f.id}
-                      onClick={() => setSelectedFinding(f)}
+                      onClick={() => handleSelectFinding(f)}
                       className={`p-3.5 flex items-center justify-between hover:bg-[#252525] cursor-pointer transition ${
                         selectedFinding?.id === f.id ? "bg-[#252525] border-l-2 border-[#4CAF74]" : ""
                       }`}
@@ -831,21 +876,48 @@ export default function SecurityPolicyPage() {
             </div>
 
             {/* Candidate Patch Preview */}
-            {remediationProposal ? (
+            {remediationError && (
+              <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[#FCA5A5]">
+                {remediationError}
+              </div>
+            )}
+            {remediationProposal && remediationProposal.finding_id === selectedFinding.id ? (
               <div className="space-y-3 bg-[#202020] border border-[#383838] p-3.5 rounded-xl">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#4CAF74]">Security repair</span>
                   <span className="text-[10px] font-mono">{remediationProposal.status}</span>
                 </div>
-                {remediationProposal.error && <p>{remediationProposal.error}</p>}
+                {remediationProposal.error && <p className="text-xs text-[#FCA5A5]">{remediationProposal.error}</p>}
                 {remediationProposal.candidate_patch && <pre className="whitespace-pre-wrap overflow-auto">{remediationProposal.candidate_patch}</pre>}
-                {remediationProposal.approval_id && <p>The verified patch is ready in Approvals for draft PR publication.</p>}
-                <button disabled={remediating} onClick={() => handleRemediate(selectedFinding)}>Refresh repair status</button>
-                {!remediationProposal.verification_passed && ["FAILED", "BLOCKED"].includes(remediationProposal.status) && (
-                  <button disabled={remediating} onClick={() => handleRemediate(selectedFinding, remediationProposal.run_id)}>
-                    Retry repair
-                  </button>
+                {remediationProposal.approval_id && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-[#4CAF74]">The verified patch is ready in Approvals for draft PR publication.</p>
+                    <Link
+                      href="/mission-control?tab=approvals"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#4CAF74] px-3 py-1.5 text-xs font-semibold text-[#171717] hover:bg-[#439C66] transition"
+                    >
+                      Review & Approve Draft PR
+                    </Link>
+                  </div>
                 )}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    disabled={remediating}
+                    onClick={() => handleRemediate(selectedFinding)}
+                    className="rounded-lg border border-[#383838] bg-[#262626] px-2.5 py-1 text-[11px] text-[#D4D4D4] hover:bg-[#333333] transition disabled:opacity-40"
+                  >
+                    {remediating ? "Refreshing..." : "Refresh repair status"}
+                  </button>
+                  {!remediationProposal.verification_passed && ["FAILED", "BLOCKED"].includes(remediationProposal.status) && (
+                    <button
+                      disabled={remediating}
+                      onClick={() => handleRemediate(selectedFinding, remediationProposal.run_id)}
+                      className="rounded-lg bg-[#4CAF74] px-2.5 py-1 text-[11px] font-semibold text-[#171717] hover:bg-[#439C66] transition disabled:opacity-40"
+                    >
+                      Retry repair
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <button

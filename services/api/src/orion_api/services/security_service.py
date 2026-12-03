@@ -170,6 +170,12 @@ class SecurityService:
             low_cnt = 0
 
             for f in raw_findings:
+                if (
+                    f.category == "secret"
+                    and f.severity == "info"
+                    and "[SYNTHETIC_TEST_FIXTURE]" in (f.description or "")
+                ):
+                    continue
                 fp = f.compute_fingerprint(repo.id)
                 active_fingerprints.add(fp)
 

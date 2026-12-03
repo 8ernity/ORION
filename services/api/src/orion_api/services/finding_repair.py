@@ -22,6 +22,9 @@ def repair_ineligibility(repo: Repository, finding: VulnerabilityFinding) -> str
     if not re.fullmatch(r"[a-f0-9]{40}", finding.commit_sha):
         return "This finding has no pinned source commit."
     path = PurePosixPath(finding.file_path)
+    if (finding.scanner == "npm-audit"
+        or path.name.lower() in {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock"}):
+        return "Lockfile dependency advisories require package-manager resolution (for example, npm audit fix) rather than a single-file automated patch."
     if (finding.category not in {"sast", "sca"} or finding.scanner.startswith("github_")
         or path.is_absolute() or "\\" in finding.file_path or ":" in finding.file_path
         or any(p.startswith(".") or p.lower() in {"tests", "__tests__", "fixtures", "secrets"} for p in path.parts)):

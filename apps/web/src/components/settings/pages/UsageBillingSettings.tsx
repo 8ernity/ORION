@@ -8,20 +8,32 @@ import { SettingsRow, SettingsSection } from "../SettingsPrimitives";
 
 export function UsageBillingSettings({ highlightId }: { highlightId?: string | null }) {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     api
       .getUsageSummary()
       .then(setUsage)
-      .catch(() => {})
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load usage summary."))
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading || !usage) {
+  if (loading) {
     return (
       <div className="py-8 flex items-center gap-2 text-sm" style={{ color: "var(--orion-text-secondary)" }}>
         <Loader2 className="h-4 w-4 animate-spin" /> Loading measured usage...
+      </div>
+    );
+  }
+
+  if (error || !usage) {
+    return (
+      <div
+        className="my-4 rounded-lg px-3.5 py-2.5 text-[13px]"
+        style={{ backgroundColor: "rgba(217, 107, 107, 0.14)", color: "#D96B6B" }}
+      >
+        {error || "Usage metrics are unavailable right now."}
       </div>
     );
   }

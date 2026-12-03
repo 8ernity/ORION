@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 SHA = "b" * 40
 FILES = {"src/main.py": b"def greet(name):\n    return 'Hello ' + name\n", "README.md": b"# Private fixture\n"}
-BLOBS = {path: hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() for path, data in FILES.items()}
+BLOBS = {path: hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest() for path, data in FILES.items()}
 
 
 @pytest.fixture

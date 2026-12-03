@@ -182,13 +182,19 @@ function OrionHomeContent() {
       }
     };
 
+    const handleToggleModeEvent = () => {
+      setActiveTab((prev) => (prev === "work" ? "chat" : "work"));
+    };
+
     window.addEventListener("orion:new-task", handleNewTaskEvent);
     window.addEventListener("orion:session-selected", handleSessionSelectedEvent);
     window.addEventListener("orion:set-mode", handleSetModeEvent);
+    window.addEventListener("orion:toggle-mode", handleToggleModeEvent);
     return () => {
       window.removeEventListener("orion:new-task", handleNewTaskEvent);
       window.removeEventListener("orion:session-selected", handleSessionSelectedEvent);
       window.removeEventListener("orion:set-mode", handleSetModeEvent);
+      window.removeEventListener("orion:toggle-mode", handleToggleModeEvent);
     };
   }, []);
 

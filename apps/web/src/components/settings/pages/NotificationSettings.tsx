@@ -120,8 +120,13 @@ export function NotificationSettings({ highlightId }: { highlightId?: string | n
                 type="button"
                 disabled={unreadCount === 0}
                 onClick={async () => {
-                  await api.markAllNotificationsRead();
-                  await loadAll();
+                  setMsg(null);
+                  try {
+                    await api.markAllNotificationsRead();
+                    await loadAll();
+                  } catch (err) {
+                    setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to mark notifications read." });
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium cursor-pointer disabled:opacity-40"
                 style={{
@@ -145,8 +150,13 @@ export function NotificationSettings({ highlightId }: { highlightId?: string | n
                     type="button"
                     onClick={async () => {
                       if (!n.is_read) {
-                        await api.markNotificationRead(n.id);
-                        await loadAll();
+                        setMsg(null);
+                        try {
+                          await api.markNotificationRead(n.id);
+                          await loadAll();
+                        } catch (err) {
+                          setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to mark notification read." });
+                        }
                       }
                     }}
                     className="w-full text-left px-3 py-2.5 flex items-start justify-between gap-3 transition cursor-pointer"
