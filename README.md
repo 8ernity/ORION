@@ -1,7 +1,7 @@
 <div align="center">
   <br />
   <p>
-    <img src="apps/web/public/logo.png" alt="ORION Logo" height="58" />
+    <img src="apps/web/public/logo.png" alt="ORION Logo" height="77" />
     &nbsp;&nbsp;
     <img src="docs/assets/orion-text-logo.png" alt="ORION" height="68" />
   </p>

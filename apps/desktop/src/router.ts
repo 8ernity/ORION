@@ -1,7 +1,6 @@
 export interface DesktopRoute {
   name:
     | "dashboard"
-    | "workspace"
     | "security"
     | "ci-monitor"
     | "integrations"
@@ -38,9 +37,7 @@ export function parseDesktopRoute(rawUrlOrPath: string): DesktopRoute {
   const cleanPath = path.trim().replace(/^https?:\/\/[^/]+/, "").replace(/\/+$/, "") || "/";
 
   let name: DesktopRoute["name"] = "dashboard";
-  if (cleanPath.startsWith("/workspace")) {
-    name = "workspace";
-  } else if (cleanPath.startsWith("/security")) {
+  if (cleanPath.startsWith("/security")) {
     name = "security";
   } else if (cleanPath.startsWith("/ci-monitor")) {
     name = "ci-monitor";
@@ -56,11 +53,7 @@ export function parseDesktopRoute(rawUrlOrPath: string): DesktopRoute {
     name = "settings";
   }
 
-  const pathSessionMatch = cleanPath.match(/^\/workspace\/([^/?#]+)$/);
-  const sessionId =
-    queryParams.session ||
-    queryParams.sessionId ||
-    (pathSessionMatch ? decodeURIComponent(pathSessionMatch[1]) : undefined);
+  const sessionId = queryParams.session || queryParams.sessionId || undefined;
 
   return {
     name,

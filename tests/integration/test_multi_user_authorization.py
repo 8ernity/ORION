@@ -119,33 +119,16 @@ async def test_cross_tenant_workspace_sandbox_isolation(
         assert create_sess.status_code in (200, 201)
         sess_a_id = create_sess.json()["id"]
 
-        # User B attempts to write a file targeting User A's session -> MUST BE 403 or 404
-        write_res = await client_b.post(
-            "/api/v1/workspaces/fs/write",
-            json={
-                "session_id": sess_a_id,
-                "path": "secret.txt",
-                "content": "hacked",
-            },
-        )
-        assert write_res.status_code in (403, 404)
+        # User B attempts to read or post to User A's session -> MUST BE 403 or 404
+        read_res = await client_b.get(f"/api/v1/sessions/{sess_a_id}")
+        assert read_res.status_code in (403, 404)
 
-        # User B attempts to execute a terminal command targeting User A's session -> MUST BE 403 or 404
-        exec_res = await client_b.post(
-            "/api/v1/workspaces/terminal/exec",
-            json={
-                "session_id": sess_a_id,
-                "command": "whoami",
-            },
+        msg_res = await client_b.post(
+            f"/api/v1/sessions/{sess_a_id}/messages",
+            json={"role": "user", "content": "whoami"},
         )
-        assert exec_res.status_code in (403, 404)
+        assert msg_res.status_code in (403, 404)
 
-        # User B attempts to access arbitrary non-existent sandbox string -> MUST BE 403/404 Forbidden
-        arbitrary_res = await client_b.post(
-            "/api/v1/workspaces/terminal/exec",
-            json={
-                "sandbox_id": "unverified-arbitrary-sandbox-1234",
-                "command": "ls -la",
-            },
-        )
+        # User B attempts to access arbitrary non-existent session -> MUST BE 403/404 Forbidden
+        arbitrary_res = await client_b.get("/api/v1/sessions/unverified-arbitrary-session-1234/messages")
         assert arbitrary_res.status_code in (403, 404)

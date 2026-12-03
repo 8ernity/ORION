@@ -1,27 +1,21 @@
-"""Sandbox management, Explorer CRUD, Git status, and persistent runtime tracking."""
+"""Sandbox lifecycle, Git diff collection, and command execution service."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import logging
-import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from orion_api.config import get_settings
-from orion_api.db.models import SandboxRuntime
 from orion_worker.sandbox import SandboxAdapter, _git_environment, get_default_sandbox_adapter
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
     from orion_api.services.repository_source import RepositorySource
@@ -44,16 +38,6 @@ _WIN_SUBPROCESS_KWARGS: dict[str, Any] = (
 )
 
 
-class FileConflictError(Exception):
-    """Raised when optimistic concurrency version check detects an external modification."""
-
-    def __init__(self, path: str, expected_sha256: str, current_sha256: str) -> None:
-        super().__init__(f"File '{path}' changed on disk since last read.")
-        self.path = path
-        self.expected_sha256 = expected_sha256
-        self.current_sha256 = current_sha256
-
-
 def get_sandbox_adapter() -> SandboxAdapter:
     """Returns the deployment-appropriate sandbox adapter (production fails closed)."""
     global _adapter
@@ -74,41 +58,13 @@ def _has_non_git_files(root: Path) -> bool:
 
 
 class SandboxService:
-    """High-level service connecting interactive workspace UI with sandboxes."""
+    """High-level service managing session sandboxes and Git change collection."""
 
     def __init__(self, adapter: SandboxAdapter | None = None) -> None:
         self.adapter = adapter or get_sandbox_adapter()
         self._sessions: dict[str, str] = {}
         self._source_bindings: dict[str, tuple[str, str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-
-    def rehydrate_runtime(
-        self,
-        session_id: str,
-        sandbox_id: str,
-        workspace_path: str,
-        *,
-        repo_id: str | None = None,
-        pinned_commit_sha: str | None = None,
-    ) -> bool:
-        """Re-attaches a persisted on-disk sandbox directory after server restart."""
-        if not sandbox_id or not workspace_path or not re.fullmatch(r"sbx-[A-Za-z0-9_-]+", sandbox_id):
-            return False
-        base = Path(self.adapter.base_dir).resolve()
-        candidate = Path(workspace_path).resolve()
-        try:
-            candidate.relative_to(base)
-        except ValueError:
-            logger.warning("Refusing sandbox rehydration outside base_dir: %s", candidate)
-            return False
-        if candidate == base or candidate.name != sandbox_id or not _has_non_git_files(candidate):
-            return False
-
-        self.adapter.active_sandboxes[sandbox_id] = candidate
-        self._sessions[session_id] = sandbox_id
-        if repo_id and pinned_commit_sha:
-            self._source_bindings[session_id] = (repo_id, str(pinned_commit_sha))
-        return True
 
     async def ensure_repository_sandbox(self, session_id: str, source: "RepositorySource") -> str:
         """Restore a repository session from its authorized immutable snapshot."""
@@ -171,61 +127,6 @@ class SandboxService:
         self._sessions[session_id] = sandbox_id
         return str(sandbox_id)
 
-    async def record_runtime_state(
-        self,
-        db: AsyncSession,
-        *,
-        session_id: str,
-        workspace_id: str,
-        repo_id: str | None,
-        sandbox_id: str,
-        status: str = "ready",
-        branch: str | None = None,
-        pinned_commit_sha: str | None = None,
-        last_error: str | None = None,
-    ) -> SandboxRuntime:
-        """Persists or updates SandboxRuntime metadata in PostgreSQL/SQLite."""
-        settings = get_settings()
-        runtime_type = (
-            "docker"
-            if settings.sandbox_adapter == "docker"
-            else ("local_isolated" if settings.enable_sandbox_execution else "unavailable")
-        )
-        root_path = self.adapter.active_sandboxes.get(sandbox_id)
-        existing = await db.scalar(
-            select(SandboxRuntime).where(SandboxRuntime.session_id == session_id)
-        )
-        now = datetime.utcnow()
-        if existing:
-            existing.sandbox_id = sandbox_id
-            existing.workspace_id = workspace_id
-            existing.repo_id = repo_id
-            existing.runtime_type = runtime_type
-            existing.status = status
-            existing.workspace_path = str(root_path) if root_path else existing.workspace_path
-            existing.branch = branch or existing.branch
-            existing.pinned_commit_sha = pinned_commit_sha or existing.pinned_commit_sha
-            existing.last_error = last_error
-            existing.last_heartbeat_at = now
-            existing.updated_at = now
-            return existing
-
-        rec = SandboxRuntime(
-            session_id=session_id,
-            workspace_id=workspace_id,
-            repo_id=repo_id,
-            sandbox_id=sandbox_id,
-            runtime_type=runtime_type,
-            status=status,
-            workspace_path=str(root_path) if root_path else None,
-            branch=branch,
-            pinned_commit_sha=pinned_commit_sha,
-            last_error=last_error,
-            last_heartbeat_at=now,
-        )
-        db.add(rec)
-        return rec
-
     def get_sandbox_root(self, sandbox_id: str) -> Path:
         """Returns safe Path to active sandbox."""
         if sandbox_id in self.adapter.active_sandboxes:
@@ -286,49 +187,6 @@ class SandboxService:
             logger.debug("git status check failed in %s: %s", sandbox_id, exc)
             return {}
 
-    def get_file_tree(self, sandbox_id: str) -> list[dict[str, Any]]:
-        """Constructs recursive file tree of the sandbox directory with Git status badges."""
-        root = self.get_sandbox_root(sandbox_id)
-        git_statuses = self.get_git_status_map(sandbox_id)
-
-        def build_node(current_path: Path) -> dict[str, Any]:
-            rel = current_path.relative_to(root).as_posix()
-            if current_path.is_dir():
-                children = []
-                try:
-                    for child in sorted(
-                        current_path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
-                    ):
-                        if child.name in _IGNORED_TREE_NAMES or child.is_symlink():
-                            continue
-                        children.append(build_node(child))
-                except PermissionError:
-                    pass
-                dir_modified = any(
-                    rel_item == rel or rel_item.startswith(f"{rel}/") for rel_item in git_statuses
-                )
-                return {
-                    "name": current_path.name or "root",
-                    "path": rel if rel != "." else "",
-                    "type": "directory",
-                    "modified": dir_modified,
-                    "git_status": "M" if dir_modified and rel != "." else None,
-                    "children": children,
-                }
-            stat = current_path.stat()
-            badge = git_statuses.get(rel)
-            return {
-                "name": current_path.name,
-                "path": rel,
-                "type": "file",
-                "size": stat.st_size,
-                "modified": badge is not None,
-                "git_status": badge,
-            }
-
-        root_node = build_node(root)
-        return cast(list[dict[str, Any]], root_node.get("children", []))
-
     async def read_file(self, sandbox_id: str, rel_path: str) -> dict[str, Any]:
         """Safely reads file content and SHA-256 hash from sandbox."""
         self.get_sandbox_root(sandbox_id)
@@ -365,107 +223,12 @@ class SandboxService:
         sandbox_id: str,
         rel_path: str,
         content: str,
-        expected_sha256: str | None = None,
     ) -> dict[str, Any]:
-        """Safely writes file content into sandbox with optional conflict check."""
+        """Safely writes file content into sandbox."""
         safe_path = self._assert_safe_mutable_path(sandbox_id, rel_path)
-        if expected_sha256 is not None and safe_path.exists() and safe_path.is_file():
-            current_hash = _sha256_bytes(safe_path.read_bytes())
-            if current_hash != expected_sha256:
-                raise FileConflictError(rel_path, expected_sha256, current_hash)
-
         await self.adapter.edit(sandbox_id, rel_path, content)
         new_hash = _sha256_bytes(safe_path.read_bytes())
         return {"path": rel_path, "success": True, "sha256": new_hash}
-
-    async def create_entry(
-        self, sandbox_id: str, rel_path: str, entry_type: str = "file", content: str = ""
-    ) -> dict[str, Any]:
-        """Creates a new file or directory inside sandbox."""
-        safe_path = self._assert_safe_mutable_path(sandbox_id, rel_path)
-        if safe_path.exists():
-            raise FileExistsError(f"Path already exists: {rel_path}")
-        if entry_type == "directory":
-            safe_path.mkdir(parents=True, exist_ok=False)
-            return {"path": rel_path, "type": "directory", "created": True}
-        safe_path.parent.mkdir(parents=True, exist_ok=True)
-        await self.adapter.edit(sandbox_id, rel_path, content)
-        return {
-            "path": rel_path,
-            "type": "file",
-            "created": True,
-            "sha256": _sha256_bytes(safe_path.read_bytes()),
-        }
-
-    async def rename_entry(self, sandbox_id: str, old_path: str, new_path: str) -> dict[str, Any]:
-        """Renames or moves a file or directory within sandbox boundaries."""
-        src = self._assert_safe_mutable_path(sandbox_id, old_path)
-        dst = self._assert_safe_mutable_path(sandbox_id, new_path)
-        if not src.exists():
-            raise FileNotFoundError(f"Path not found: {old_path}")
-        if dst.exists():
-            raise FileExistsError(f"Target path already exists: {new_path}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        src.rename(dst)
-        return {"old_path": old_path, "new_path": new_path, "renamed": True}
-
-    async def delete_entry(self, sandbox_id: str, rel_path: str) -> dict[str, Any]:
-        """Deletes a file or directory recursively inside sandbox."""
-        target = self._assert_safe_mutable_path(sandbox_id, rel_path)
-        if not target.exists():
-            raise FileNotFoundError(f"Path not found: {rel_path}")
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
-        return {"path": rel_path, "deleted": True}
-
-    async def duplicate_entry(
-        self, sandbox_id: str, source_path: str, target_path: str
-    ) -> dict[str, Any]:
-        """Duplicates a file or directory safely within sandbox."""
-        src = self._assert_safe_mutable_path(sandbox_id, source_path)
-        dst = self._assert_safe_mutable_path(sandbox_id, target_path)
-        if not src.exists():
-            raise FileNotFoundError(f"Source path not found: {source_path}")
-        if dst.exists():
-            raise FileExistsError(f"Target path already exists: {target_path}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.is_dir():
-            shutil.copytree(src, dst)
-        else:
-            shutil.copy2(src, dst)
-        return {"source_path": source_path, "target_path": target_path, "duplicated": True}
-
-    def search_files(self, sandbox_id: str, query: str, max_results: int = 50) -> list[dict[str, Any]]:
-        """Case-insensitive substring search across text files in the sandbox."""
-        root = self.get_sandbox_root(sandbox_id)
-        needle = query.strip().lower()
-        if not needle:
-            return []
-        matches: list[dict[str, Any]] = []
-        for path in sorted(root.rglob("*")):
-            if len(matches) >= max_results:
-                break
-            if path.is_dir() or path.is_symlink():
-                continue
-            rel_parts = path.relative_to(root).parts
-            if any(part in _IGNORED_TREE_NAMES for part in rel_parts):
-                continue
-            try:
-                raw = path.read_bytes()
-                if b"\x00" in raw[:4096]:
-                    continue
-                text = raw.decode("utf-8", errors="replace")
-            except OSError:
-                continue
-            rel = path.relative_to(root).as_posix()
-            for idx, line in enumerate(text.splitlines(), start=1):
-                if needle in line.lower():
-                    matches.append({"path": rel, "line": idx, "text": line[:240]})
-                    if len(matches) >= max_results:
-                        break
-        return matches
 
     async def get_diff(self, sandbox_id: str) -> str:
         """Computes git diff of sandbox changes."""

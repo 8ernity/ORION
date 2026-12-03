@@ -160,7 +160,6 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { id: "active-sessions", section: "account", title: "Active ORION Sessions", description: "Inspect active devices, user agents, and revoke sessions.", category: "Security & Sessions", keywords: ["sessions", "devices", "browser", "revoke", "sign out"] },
   { id: "revoke-all-sessions", section: "account", title: "Sign Out Everywhere", description: "Revoke all active ORION server sessions immediately.", category: "Security & Sessions", keywords: ["sign out all", "revoke all", "emergency", "logout"] },
   // General
-  { id: "default-mode", section: "general", title: "Default Chat / Work Mode", description: "Choose whether new conversations start in Chat or Work mode.", category: "General", keywords: ["chat", "work", "startup", "default mode"] },
   { id: "default-workspace-repo", section: "general", title: "Default Workspace & Repository", description: "Preselect your preferred workspace and repository.", category: "General", keywords: ["workspace", "repository", "default repo"] },
   { id: "timestamp-format", section: "general", title: "Language & Timestamp Format", description: "Configure UI language and relative/24h/12h timestamps.", category: "General", keywords: ["language", "time", "date", "format"] },
   { id: "desktop-startup", section: "general", title: "Launch on System Startup", description: "Start ORION automatically when signing in to Windows.", category: "General", keywords: ["startup", "windows", "autostart", "boot", "minimized", "tray"], platform: "desktop" },

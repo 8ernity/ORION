@@ -59,11 +59,6 @@ export function useSearchParams(): URLSearchParams {
 }
 
 export function useParams(): Record<string, string> {
-  const pathname = usePathname();
-  const match = pathname.match(/\/workspace\/([^/]+)/);
-  if (match) {
-    return { sessionId: match[1] };
-  }
   return {};
 }
 

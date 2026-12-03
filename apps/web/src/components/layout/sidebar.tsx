@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
-  FolderCode,
   FolderGit2,
   GitPullRequest,
   House,
@@ -25,7 +24,6 @@ import {
   Settings,
   ShieldCheck,
   SquarePen,
-  Terminal,
   Trash2,
   Workflow,
   X,
@@ -61,7 +59,6 @@ export function Sidebar() {
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showAllRepos, setShowAllRepos] = useState(false);
   const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
-  const [workModeActive, setWorkModeActive] = useState(false);
   const [sandboxStatus, setSandboxStatus] = useState<{
     label: string;
     dotColor: string;
@@ -111,8 +108,6 @@ export function Sidebar() {
   // Track active session
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => {
     if (typeof window !== "undefined") {
-      const parts = window.location.pathname.split("/workspace/");
-      if (parts[1]) return parts[1];
       return new URLSearchParams(window.location.search).get("session");
     }
     return null;
@@ -121,13 +116,6 @@ export function Sidebar() {
   useEffect(() => {
     const syncActiveSession = () => {
       if (typeof window === "undefined") return;
-      if (pathname.startsWith("/workspace/")) {
-        const parts = pathname.split("/workspace/");
-        if (parts[1]) {
-          setActiveSessionId(parts[1]);
-          return;
-        }
-      }
       setActiveSessionId(new URLSearchParams(window.location.search).get("session"));
     };
     syncActiveSession();
@@ -154,15 +142,6 @@ export function Sidebar() {
       const frame = requestAnimationFrame(() => setCollapsed(saved === "true"));
       return () => cancelAnimationFrame(frame);
     }
-  }, []);
-
-  useEffect(() => {
-    const onWorkMode = (event: Event) => {
-      const detail = (event as CustomEvent<{ active?: boolean }>).detail;
-      setWorkModeActive(Boolean(detail?.active));
-    };
-    window.addEventListener("orion:work-mode", onWorkMode);
-    return () => window.removeEventListener("orion:work-mode", onWorkMode);
   }, []);
 
   useEffect(() => {
@@ -203,16 +182,12 @@ export function Sidebar() {
       const next = sessions[nextIdx];
       if (!next) return;
       setActiveSessionId(next.id);
-      if (pathname.startsWith("/workspace")) {
-        router.push(`/workspace/${next.id}`);
-      } else {
-        window.dispatchEvent(new CustomEvent("orion:session-selected", { detail: { sessionId: next.id } }));
-        router.push(`/?session=${encodeURIComponent(next.id)}`);
-      }
+      window.dispatchEvent(new CustomEvent("orion:session-selected", { detail: { sessionId: next.id } }));
+      router.push(`/?session=${encodeURIComponent(next.id)}`);
     };
     window.addEventListener("orion:navigate-session", handleNavigateSession);
     return () => window.removeEventListener("orion:navigate-session", handleNavigateSession);
-  }, [sessions, activeSessionId, pathname, router]);
+  }, [sessions, activeSessionId, router]);
 
   // Sidebar drag resize
   useEffect(() => {
@@ -316,17 +291,11 @@ export function Sidebar() {
   }, [filteredRepos, showAllRepos, user]);
 
   const isSettingsActive = pathname.startsWith("/settings");
-  const isWorkspaceRoute = pathname === "/workspace" || pathname.startsWith("/workspace/");
-  const isWorkActive = isWorkspaceRoute || (workModeActive && (pathname === "/" || !pathname));
-  const hideSecondarySidebar = isSettingsActive || isWorkActive;
+  const hideSecondarySidebar = isSettingsActive;
 
-  const handleSelectSession = (sessionId: string, targetMode?: "chat" | "work") => {
+  const handleSelectSession = (sessionId: string) => {
     setActiveSessionId(sessionId);
     window.dispatchEvent(new CustomEvent("orion:session-selected", { detail: { sessionId } }));
-    if (targetMode === "work") {
-      router.push(`/workspace/${sessionId}`);
-      return;
-    }
     router.push(`/?session=${sessionId}`);
   };
 
@@ -378,7 +347,6 @@ export function Sidebar() {
 
   const railItems = [
     { label: "Home", href: "/", icon: House },
-    { label: "Workspaces", href: "/workspace", icon: FolderCode },
     { label: "Repositories", href: "/repositories", icon: FolderGit2 },
     { label: "CI Monitor", href: "/ci-monitor", icon: Workflow },
     { label: "Mission Control", href: "/mission-control", icon: Activity },
@@ -420,10 +388,8 @@ export function Sidebar() {
             const Icon = item.icon;
             const isActive =
               item.href === "/"
-                ? pathname === "/" && !isWorkActive
-                : item.href === "/workspace"
-                  ? isWorkActive
-                  : pathname === item.href || pathname.startsWith(item.href + "/");
+                ? pathname === "/"
+                : pathname === item.href || pathname.startsWith(item.href + "/");
 
             return (
               <Link
@@ -720,8 +686,7 @@ export function Sidebar() {
                   </div>
                 ) : (
                   filteredSessions.map((s) => {
-                    const isCurrent = activeSessionId === s.id || pathname === `/workspace/${s.id}`;
-                    const isWork = s.mode !== "interactive";
+                    const isCurrent = activeSessionId === s.id;
                     const menuOpen = openSessionMenuId === s.id;
                     return (
                       <div
@@ -736,11 +701,7 @@ export function Sidebar() {
                         title={s.title}
                       >
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          {isWork ? (
-                            <Terminal className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                          ) : (
-                            <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                          )}
+                          <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-75" />
                           <span className="truncate">{s.title}</span>
                         </div>
 
@@ -773,23 +734,12 @@ export function Sidebar() {
                               type="button"
                               onClick={() => {
                                 setOpenSessionMenuId(null);
-                                handleSelectSession(s.id, "chat");
+                                handleSelectSession(s.id);
                               }}
                               className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--orion-surface-hover)] cursor-pointer"
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
-                              Open in Chat
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenSessionMenuId(null);
-                                handleSelectSession(s.id, "work");
-                              }}
-                              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--orion-surface-hover)] cursor-pointer"
-                            >
-                              <FolderCode className="h-3.5 w-3.5" />
-                              Open in Work
+                              Open Conversation
                             </button>
                             <div className="my-1 border-t" style={{ borderColor: "var(--orion-border)" }} />
                             <button

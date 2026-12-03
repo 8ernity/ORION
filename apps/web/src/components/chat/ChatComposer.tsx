@@ -24,7 +24,6 @@ interface ChatComposerProps {
   prompt: string;
   onPromptChange: (val: string) => void;
   onSend: (attachments: AttachedContextFile[]) => void;
-  activeTab: "chat" | "work";
   disabled?: boolean;
   sending?: boolean;
   isPinned?: boolean;
@@ -46,7 +45,6 @@ export function ChatComposer({
   prompt,
   onPromptChange,
   onSend,
-  activeTab,
   disabled = false,
   sending = false,
   isPinned = false,
@@ -241,11 +239,7 @@ export function ChatComposer({
             value={prompt}
             onChange={(e) => onPromptChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={
-              activeTab === "chat"
-                ? "Ask ORION anything about your workspace or repositories..."
-                : "Describe what you want ORION to build, test, or repair..."
-            }
+            placeholder="Ask ORION anything about your workspace or repositories..."
             rows={1}
             aria-label="Prompt message"
             className="w-full resize-none bg-transparent text-[14.5px] leading-[1.55] focus:outline-none max-h-[210px] overflow-y-auto"

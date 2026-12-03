@@ -262,59 +262,6 @@ export interface MessageRecord {
   created_at: string;
 }
 
-export interface WorkspaceFileNode {
-  name: string;
-  path: string;
-  type: "file" | "directory";
-  size?: number;
-  modified?: boolean;
-  git_status?: "M" | "A" | "D" | "U" | null;
-  children?: WorkspaceFileNode[];
-}
-
-export interface WorkspaceFileContent {
-  path: string;
-  content: string;
-  size: number;
-  sha256?: string;
-  is_binary?: boolean;
-}
-
-export interface WorkspaceRuntimeStatus {
-  session_id: string;
-  workspace_id: string;
-  repo_id?: string | null;
-  repo_full_name?: string | null;
-  branch?: string | null;
-  pinned_commit_sha?: string | null;
-  sandbox_id?: string | null;
-  sandbox_status: string;
-  runtime_type: string;
-  terminal_available: boolean;
-  terminal_unavailable_reason: string;
-  read_only: boolean;
-}
-
-export interface TerminalSessionInfo {
-  terminal_id: string;
-  workspace_id: string;
-  session_id: string;
-  sandbox_id?: string;
-  status: string;
-  shell: string;
-  cwd: string;
-  cols: number;
-  rows: number;
-  exit_code?: number | null;
-}
-
-export interface ExecCommandResult {
-  exit_code: number;
-  stdout: string;
-  stderr: string;
-  duration_ms: number;
-}
-
 export interface PolicyRule {
   id: string;
   name: string;

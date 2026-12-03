@@ -28,7 +28,6 @@ from orion_api.routes.sessions import router as sessions_router
 from orion_api.routes.settings import router as settings_router
 from orion_api.routes.tasks import router as tasks_router
 from orion_api.routes.webhooks import router as webhooks_router
-from orion_api.routes.workspaces import router as workspaces_router
 
 
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
@@ -263,7 +262,6 @@ def create_app() -> FastAPI:
     app.include_router(security_router)
     app.include_router(sessions_router)
     app.include_router(settings_router)
-    app.include_router(workspaces_router)
     app.include_router(models_router)
 
     return app

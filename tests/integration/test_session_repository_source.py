@@ -256,31 +256,27 @@ async def test_key_file_configuration_uses_shared_installation_broker(
 
 @pytest.mark.asyncio
 async def test_restart_restores_real_files_at_pinned_commit(
-    auth_client: httpx.AsyncClient, repo: Repository, github: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    auth_client: httpx.AsyncClient, repo: Repository, github: dict[str, Any], test_session: AsyncSession, tmp_path: Path
 ) -> None:
+    from orion_api.services.repository_source import session_source
+
     session = (await create(auth_client, repo)).json()
-    files_url = f"/api/v1/workspaces/{session['id']}/files"
-    initial_files = await auth_client.get(files_url)
-    assert initial_files.status_code == 200, initial_files.text
-    first_sandbox = github["sandbox"]._sessions[session["id"]]
-    github["branch_sha"] = "c" * 40
-    # Warm restart with persisted disk runtime re-attaches existing sandbox at pinned SHA
-    restarted = SandboxService(LocalIsolatedSandboxAdapter(tmp_path / "sandboxes"))
-    monkeypatch.setattr(sandbox_service, "_service_instance", restarted)
-    response = await auth_client.get(files_url + "/content", params={"path": "src/main.py"})
-    assert response.status_code == 200, response.text
-    assert response.json()["content"] == FILES["src/main.py"].decode()
-    assert restarted._sessions[session["id"]] == first_sandbox
+    session_row = await test_session.get(Session, session["id"])
+    user = await test_session.scalar(select(User).where(User.github_user_id == 12345678))
+    assert session_row is not None and user is not None
+    src = await session_source(session_row, user, test_session)
+    assert src is not None
+    first_sandbox = await github["sandbox"].ensure_repository_sandbox(session["id"], src)
+    assert (await github["sandbox"].read_file(first_sandbox, "src/main.py"))["content"] == FILES["src/main.py"].decode()
     assert (tmp_path / "sandboxes" / first_sandbox / "src" / "main.py").exists()
 
     # Cold restart after ephemeral disk wipe re-checkouts at pinned SHA (never branch tip c*40)
+    github["branch_sha"] = "c" * 40
     await github["sandbox"].adapter.destroy(first_sandbox)
     cold_restarted = SandboxService(LocalIsolatedSandboxAdapter(tmp_path / "sandboxes"))
-    monkeypatch.setattr(sandbox_service, "_service_instance", cold_restarted)
-    cold_response = await auth_client.get(files_url + "/content", params={"path": "src/main.py"})
-    assert cold_response.status_code == 200, cold_response.text
-    assert cold_response.json()["content"] == FILES["src/main.py"].decode()
-    assert cold_restarted._sessions[session["id"]] != first_sandbox
+    cold_sandbox = await cold_restarted.ensure_repository_sandbox(session["id"], src)
+    assert cold_sandbox != first_sandbox
+    assert (await cold_restarted.read_file(cold_sandbox, "src/main.py"))["content"] == FILES["src/main.py"].decode()
     assert all(SHA in url for url in github["requests"] if "/tarball/" in url)
 
 

@@ -7,7 +7,6 @@ import { AuthProvider, useAuth } from "@web/components/auth/AuthProvider";
 import { AuthGate } from "@web/components/auth/AuthGate";
 import { ThemeProvider } from "@web/components/theme/ThemeProvider";
 import OrionHomePage from "@web/app/page";
-import { WorkspaceView } from "@web/components/workspace/workspace-view";
 import RepositoriesPage from "@web/app/repositories/page";
 import SecurityPage from "@web/app/security/page";
 import CIMonitorPage from "@web/app/ci-monitor/page";
@@ -27,8 +26,6 @@ function renderRouteContent(route: DesktopRoute) {
   switch (route.name) {
     case "settings":
       return <SettingsRoutePage />;
-    case "workspace":
-      return <WorkspaceView initialSessionId={route.sessionId} />;
     case "repositories":
       return <RepositoriesPage />;
     case "security":

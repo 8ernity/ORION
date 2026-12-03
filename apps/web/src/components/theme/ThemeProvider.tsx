@@ -232,12 +232,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       } else if (matchesShortcutCombo(e, shortcuts.toggle_sidebar || "Mod+B")) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("orion:toggle-sidebar"));
-      } else if (matchesShortcutCombo(e, shortcuts.switch_chat_work || "Alt+M")) {
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent("orion:toggle-mode"));
-      } else if (matchesShortcutCombo(e, shortcuts.open_repo_explorer || "Alt+E")) {
-        e.preventDefault();
-        router.push("/workspace");
       } else if (matchesShortcutCombo(e, shortcuts.navigate_sessions_prev || "Alt+ArrowUp")) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("orion:navigate-session", { detail: { delta: -1 } }));

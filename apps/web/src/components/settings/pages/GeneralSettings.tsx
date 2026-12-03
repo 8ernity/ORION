@@ -78,23 +78,6 @@ export function GeneralSettings({ highlightId }: { highlightId?: string | null }
 
       <SettingsSection title="Workspace Defaults" description="Configure startup defaults synchronized across your devices.">
         <SettingsRow
-          id="default-mode"
-          highlighted={highlightId === "default-mode"}
-          label="Default Operating Mode"
-          description="Select whether new sessions start in Chat (discussion) or Work (autonomous coding)."
-        >
-          <SettingsSelect
-            ariaLabel="Default operating mode"
-            value={general.default_mode}
-            onChange={(val) => updateGeneral({ default_mode: val as "chat" | "work" })}
-            options={[
-              { value: "chat", label: "Chat Mode" },
-              { value: "work", label: "Work Mode (Autonomous)" },
-            ]}
-          />
-        </SettingsRow>
-
-        <SettingsRow
           id="default-workspace-repo"
           highlighted={highlightId === "default-workspace-repo"}
           label="Default Workspace"
@@ -178,17 +161,6 @@ export function GeneralSettings({ highlightId }: { highlightId?: string | null }
               { value: "absolute_24h", label: "24-Hour (2026-11-24 23:00)" },
               { value: "absolute_12h", label: "12-Hour (Nov 24, 11:00 PM)" },
             ]}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label="Auto-Save Editor Changes"
-          description="Automatically persist modified sandbox files before verification runs."
-        >
-          <SettingsSwitch
-            label="Auto-save editor changes"
-            checked={general.auto_save_editor}
-            onChange={(checked) => updateGeneral({ auto_save_editor: checked })}
           />
         </SettingsRow>
 

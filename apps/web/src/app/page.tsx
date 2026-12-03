@@ -18,12 +18,8 @@ import {
   RepositorySummary,
   SessionSummary,
 } from "../types/contracts";
-const WorkspaceView = React.lazy(() =>
-  import("../components/workspace/workspace-view").then((m) => ({ default: m.WorkspaceView }))
-);
 import { useSettingsTheme } from "../components/theme/ThemeProvider";
 import { ChatComposer, AttachedContextFile } from "../components/chat/ChatComposer";
-import { ChatWorkSwitcher } from "../components/chat/ChatWorkSwitcher";
 import { ConversationMessage } from "../components/chat/ConversationMessage";
 
 function readStoredActiveRepoId(): string | null {
@@ -39,16 +35,6 @@ function OrionHomeContent() {
   const searchParams = useSearchParams();
   const sessionQueryId = searchParams.get("session");
   const { preferences } = useSettingsTheme();
-  const [chosenTab, setActiveTab] = useState<"chat" | "work" | null>(null);
-  const activeTab = chosenTab ?? preferences?.general.default_mode ?? "chat";
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    window.dispatchEvent(new CustomEvent("orion:work-mode", { detail: { active: activeTab === "work" } }));
-    return () => {
-      window.dispatchEvent(new CustomEvent("orion:work-mode", { detail: { active: false } }));
-    };
-  }, [activeTab]);
   const [prompt, setPrompt] = useState("");
   const [chosenModel, setModel] = useState<string | null>(null);
   const [chosenRepo, setSelectedRepo] = useState<string | null>(() => readStoredActiveRepoId());
@@ -200,17 +186,6 @@ function OrionHomeContent() {
       }
     };
 
-    const handleSetModeEvent = (e: Event) => {
-      const custom = e as CustomEvent<{ mode: "chat" | "work" }>;
-      if (custom.detail?.mode === "chat" || custom.detail?.mode === "work") {
-        setActiveTab(custom.detail.mode);
-      }
-    };
-
-    const handleToggleModeEvent = () => {
-      setActiveTab((prev) => (prev === "work" ? "chat" : "work"));
-    };
-
     const handleActiveRepoChanged = (e: Event) => {
       const custom = e as CustomEvent<{ repoId?: string }>;
       setSelectedRepo(custom.detail?.repoId || null);
@@ -224,15 +199,11 @@ function OrionHomeContent() {
 
     window.addEventListener("orion:new-task", handleNewTaskEvent);
     window.addEventListener("orion:session-selected", handleSessionSelectedEvent);
-    window.addEventListener("orion:set-mode", handleSetModeEvent);
-    window.addEventListener("orion:toggle-mode", handleToggleModeEvent);
     window.addEventListener("orion:active-repo-changed", handleActiveRepoChanged);
     window.addEventListener("storage", handleStorageChange);
     return () => {
       window.removeEventListener("orion:new-task", handleNewTaskEvent);
       window.removeEventListener("orion:session-selected", handleSessionSelectedEvent);
-      window.removeEventListener("orion:set-mode", handleSetModeEvent);
-      window.removeEventListener("orion:toggle-mode", handleToggleModeEvent);
       window.removeEventListener("orion:active-repo-changed", handleActiveRepoChanged);
       window.removeEventListener("storage", handleStorageChange);
     };
@@ -341,7 +312,7 @@ function OrionHomeContent() {
           repo_id: selectedRepo || null,
           workspace_id: activeRepository?.workspace_id,
           model,
-          mode: activeTab === "chat" ? "interactive" : "autonomous",
+          mode: "interactive",
           permission_profile: "standard",
           initial_prompt: textToSubmit,
         });
@@ -433,42 +404,23 @@ function OrionHomeContent() {
     }
   };
 
-  const suggestions =
-    activeTab === "chat"
-      ? [
-          {
-            icon: Wrench,
-            text: "Explain how ORION autonomous pipeline works",
-            prompt: "Explain how the ORION multi-agent architecture and verification loops work.",
-          },
-          {
-            icon: ShieldCheck,
-            text: "Audit workspace security and guardrail policies",
-            prompt: "Audit the current workspace security posture and list active R0-R4 policies.",
-          },
-          {
-            icon: GitPullRequest,
-            text: "Help me write a specification for a new autonomous task",
-            prompt: "Help me draft a specification and execution plan for a new autonomous coding task.",
-          },
-        ]
-      : [
-          {
-            icon: Wrench,
-            text: "Fix issues in a connected repository",
-            prompt: "Scan the repository, run verification tests, and fix any failing tests or syntax errors.",
-          },
-          {
-            icon: ShieldCheck,
-            text: "Review repository security",
-            prompt: "Perform a security and compliance audit on the codebase, identifying untrusted inputs or leaked secrets.",
-          },
-          {
-            icon: GitPullRequest,
-            text: "Create a verified pull request",
-            prompt: "Implement the requested feature, execute local verification checks, and prepare a verified draft pull request.",
-          },
-        ];
+  const suggestions = [
+    {
+      icon: Wrench,
+      text: "Explain how ORION autonomous pipeline works",
+      prompt: "Explain how the ORION multi-agent architecture and verification loops work.",
+    },
+    {
+      icon: ShieldCheck,
+      text: "Audit workspace security and guardrail policies",
+      prompt: "Audit the current workspace security posture and list active R0-R4 policies.",
+    },
+    {
+      icon: GitPullRequest,
+      text: "Help me write a specification for a new autonomous task",
+      prompt: "Help me draft a specification and execution plan for a new autonomous coding task.",
+    },
+  ];
 
   const getModelDisplayLabel = () => {
     const parts = model.split(":");
@@ -477,18 +429,6 @@ function OrionHomeContent() {
     const short = modelName.split("/").pop() || modelName;
     return short.length > 20 ? `${short.slice(0, 18)}…` : short;
   };
-
-  if (activeTab === "work") {
-    return (
-      <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--orion-text-muted)]">Loading ORION IDE...</div>}>
-        <WorkspaceView
-          initialSessionId={currentSessionId ?? undefined}
-          viewMode="work"
-          onTabChange={(tab) => setActiveTab(tab)}
-        />
-      </Suspense>
-    );
-  }
 
   const hasConversation = Boolean(messages.length > 0 && (currentSessionId || submitting));
   const thinkingStageLabel =
@@ -537,11 +477,6 @@ function OrionHomeContent() {
               </span>
             </>
           )}
-        </div>
-
-        {/* Center: Quiet Chat / Work Segmented Switcher */}
-        <div className="flex shrink-0 items-center justify-center">
-          <ChatWorkSwitcher mode={activeTab} onChange={setActiveTab} />
         </div>
 
         {/* Right: Concise Repository Context Popover & Refresh when in session */}
@@ -708,7 +643,6 @@ function OrionHomeContent() {
               prompt={prompt}
               onPromptChange={setPrompt}
               onSend={(atts) => void handleSendMessage(undefined, atts)}
-              activeTab={activeTab}
               disabled={submitting || loadingSession}
               sending={sendingMessage}
               isPinned
@@ -744,7 +678,6 @@ function OrionHomeContent() {
               prompt={prompt}
               onPromptChange={setPrompt}
               onSend={(atts) => void handleSendMessage(undefined, atts)}
-              activeTab={activeTab}
               disabled={submitting || loadingSession}
               sending={sendingMessage}
               repos={repos}

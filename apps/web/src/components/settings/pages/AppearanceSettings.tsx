@@ -101,7 +101,7 @@ export function AppearanceSettings({ highlightId }: { highlightId?: string | nul
         </div>
       )}
 
-      <SettingsSection title="Color Mode & Presets" description="Instant preview across chat, work mode, security, and desktop windows.">
+      <SettingsSection title="Color Mode & Presets" description="Instant preview across chat, security, CI monitor, and desktop windows.">
         <SettingsRow
           id="color-mode"
           highlighted={highlightId === "color-mode"}

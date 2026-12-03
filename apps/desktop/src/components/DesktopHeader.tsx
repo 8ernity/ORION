@@ -46,7 +46,6 @@ export function DesktopHeader({
 }: DesktopHeaderProps) {
   const [isMaximized, setIsMaximized] = useState(false);
   const [isTauri, setIsTauri] = useState(false);
-  const [workModeActive, setWorkModeActive] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
@@ -302,25 +301,6 @@ export function DesktopHeader({
         label: "Toggle Sidebar",
         shortcut: "Ctrl+B",
         action: () => window.dispatchEvent(new CustomEvent("orion:toggle-sidebar")),
-      },
-      {
-        id: "chat-mode",
-        label: "Chat Mode",
-        dividerBefore: true,
-        action: () => {
-          if (window.location.pathname !== "/") navigateRoute("/");
-          window.dispatchEvent(new CustomEvent("orion:set-mode", { detail: { mode: "chat" } }));
-        },
-      },
-      {
-        id: "work-mode",
-        label: "Work Mode",
-        action: () => {
-          if (window.location.pathname !== "/" && !window.location.pathname.startsWith("/workspace")) {
-            navigateRoute("/");
-          }
-          window.dispatchEvent(new CustomEvent("orion:set-mode", { detail: { mode: "work" } }));
-        },
       },
       {
         id: "zoom-in",
@@ -673,10 +653,7 @@ export function DesktopHeader({
             </div>
             <ul className="space-y-2.5 text-[13px] leading-relaxed" style={{ color: "var(--orion-text-secondary)" }}>
               <li>
-                <strong style={{ color: "var(--orion-text)" }}>Chat Mode:</strong> Interactive repository Q&amp;A, read-only source inspection via GitHub installation tokens, and architecture exploration.
-              </li>
-              <li>
-                <strong style={{ color: "var(--orion-text)" }}>Work Mode:</strong> Autonomous coding workspace with file explorer, inline editor, git diffs, and isolated sandbox execution.
+                <strong style={{ color: "var(--orion-text)" }}>Autonomous Chat:</strong> Repository Q&amp;A, read-only source inspection via GitHub installation tokens, sandboxed execution, and verified Draft PRs.
               </li>
               <li>
                 <strong style={{ color: "var(--orion-text)" }}>Security &amp; CI Monitor:</strong> Event-driven vulnerability scanning (SAST/SCA/Secrets), automated failure repair, and approval-gated Draft PRs.
