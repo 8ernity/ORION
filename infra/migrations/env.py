@@ -4,7 +4,7 @@ from logging.config import fileConfig
 from alembic import context
 from orion_api.config import get_settings, normalize_database_url
 from orion_api.db.models import Base
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -30,9 +30,40 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _ensure_postgres_alembic_version_width(connection: Connection) -> None:
+    """Widen alembic_version.version_num on PostgreSQL so revision IDs > 32 chars fit."""
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS alembic_version ("
+            "version_num VARCHAR(128) NOT NULL, "
+            "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)"
+            ")"
+        )
+    )
+    connection.execute(
+        text(
+            "DO $$ BEGIN "
+            "IF EXISTS ("
+            "  SELECT 1 FROM information_schema.columns "
+            "  WHERE table_schema = current_schema() "
+            "    AND table_name = 'alembic_version' "
+            "    AND column_name = 'version_num' "
+            "    AND character_maximum_length IS NOT NULL "
+            "    AND character_maximum_length < 128"
+            ") THEN "
+            "  ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128); "
+            "END IF; "
+            "END $$;"
+        )
+    )
+
+
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
+        _ensure_postgres_alembic_version_width(connection)
         context.run_migrations()
 
 
