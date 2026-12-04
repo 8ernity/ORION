@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 from alembic.config import Config
@@ -14,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = REPO_ROOT / "infra" / "migrations" / "env.py"
 
 
-def _load_env_module():
+def _load_env_module() -> Any:
     fake_context = MagicMock()
     fake_context.config = SimpleNamespace(config_file_name=None)
     fake_context.is_offline_mode.return_value = True
@@ -24,11 +25,11 @@ def _load_env_module():
     import alembic
 
     orig_context = alembic.context
-    alembic.context = fake_context  # type: ignore[misc]
+    alembic.context = fake_context
     try:
         spec.loader.exec_module(module)
     finally:
-        alembic.context = orig_context  # type: ignore[misc]
+        alembic.context = orig_context
     return module
 
 

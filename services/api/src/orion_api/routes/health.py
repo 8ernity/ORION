@@ -175,7 +175,7 @@ async def readiness_probe(response: Response) -> ReadinessResponse:
     docker_ok = False
     if docker_exe:
         try:
-            creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
             res = await asyncio.to_thread(
                 subprocess.run,
                 [docker_exe, "info"],

@@ -22,7 +22,9 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
-_WIN_SUBPROCESS_KWARGS: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+_WIN_SUBPROCESS_KWARGS: dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+)
 
 
 # ---------------------------------------------------------------------------

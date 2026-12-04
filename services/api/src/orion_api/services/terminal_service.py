@@ -36,7 +36,10 @@ MAX_SCROLLBACK_CHARS = 65536
 TICKET_TTL_SECONDS = 60.0
 DEFAULT_IDLE_TIMEOUT_SECONDS = 1800.0
 _WIN_SUBPROCESS_KWARGS: dict[str, Any] = (
-    {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+    {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    }
     if sys.platform == "win32"
     else {}
 )
