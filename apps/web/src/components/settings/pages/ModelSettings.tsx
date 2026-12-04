@@ -55,6 +55,8 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
     try {
       const list = await api.listProviders(primaryWs);
       setProviders(list);
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to load model providers." });
     } finally {
       setLoading(false);
     }

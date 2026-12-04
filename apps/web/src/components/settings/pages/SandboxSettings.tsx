@@ -28,6 +28,7 @@ export function SandboxSettings({ highlightId }: { highlightId?: string | null }
   const [backendUrlInput, setBackendUrlInput] = useState(api.baseUrl);
   const [wsVersion, setWsVersion] = useState(1);
   const [sandboxPrefs, setSandboxPrefs] = useState<WorkspaceSandboxPreferences | null>(null);
+  const [timeoutDraft, setTimeoutDraft] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -100,6 +101,15 @@ export function SandboxSettings({ highlightId }: { highlightId?: string | null }
     setMsg(null);
     try {
       const clean = backendUrlInput.trim().replace(/\/+$/, "");
+      let parsed: URL;
+      try {
+        parsed = new URL(clean);
+      } catch {
+        throw new Error("Enter a valid http:// or https:// backend URL.");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("Backend API URL must start with http:// or https://.");
+      }
       if (isDesktop) {
         const res = await setDesktopBackendTarget(clean);
         api.baseUrl = res.url;
@@ -110,6 +120,17 @@ export function SandboxSettings({ highlightId }: { highlightId?: string | null }
       setMsg({ ok: true, text: `Backend API target updated to ${clean}.` });
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Invalid backend URL." });
+    }
+  };
+
+  const commitTaskTimeout = () => {
+    if (timeoutDraft === null || !sandboxPrefs) return;
+    const raw = timeoutDraft;
+    setTimeoutDraft(null);
+    const parsed = Number(raw);
+    const clamped = Number.isFinite(parsed) ? Math.min(3600, Math.max(30, parsed)) : 300;
+    if (clamped !== sandboxPrefs.task_timeout_seconds) {
+      void saveWsSandbox({ task_timeout_seconds: clamped });
     }
   };
 
@@ -266,8 +287,10 @@ export function SandboxSettings({ highlightId }: { highlightId?: string | null }
             min={30}
             max={3600}
             disabled={!canEditWs || !sandboxPrefs}
-            value={sandboxPrefs?.task_timeout_seconds ?? 300}
-            onChange={(e) => saveWsSandbox({ task_timeout_seconds: Number(e.target.value) || 300 })}
+            value={timeoutDraft ?? String(sandboxPrefs?.task_timeout_seconds ?? 300)}
+            onChange={(e) => setTimeoutDraft(e.target.value)}
+            onBlur={commitTaskTimeout}
+            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
             className="w-24 rounded-lg px-3 py-1.5 text-[13px] font-mono text-right focus:outline-none disabled:opacity-50"
             style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
           />

@@ -215,9 +215,22 @@ def test_secret_review_distinguishes_redaction_templates_and_fixture_matches() -
         assert any(h.rule_id == "js-react-dangerously-set-inner-html" for h in js_hits)
         py_hits = SASTScanner().scan_python(
             "net.py",
-            "import hashlib, httpx\nhashlib.md5(b'abc')\nhttpx.get(target_url)\n",
+            (
+                "import hashlib, httpx\n"
+                "hashlib.md5(b'abc')\n"
+                "hashlib.sha1(b'blob 3\\0abc', usedforsecurity=False)\n"
+                "hashlib.sha1(f'blob {3}\\0abc'.encode()).hexdigest()\n"
+                "httpx.get(target_url)\n"
+            ),
         )
-        assert {h.rule_id for h in py_hits} >= {"py-weak-cryptographic-hash", "py-ssrf-missing-timeout"}
+        assert {h.rule_id for h in py_hits} == {"py-weak-cryptographic-hash", "py-ssrf-missing-timeout"}
+        assert len([h for h in py_hits if h.rule_id == "py-weak-cryptographic-hash"]) == 1
+        doc_secret, = SecretScanner().scan_file("docs/deploy.md", "DATABASE_URL=postgres://<USER>:<PASSWORD>@<HOST>/<DB_NAME>")
+        assert doc_secret.severity == "info"
+        assert "[SYNTHETIC_TEST_FIXTURE]" in doc_secret.description
+        test_uri_secret, = SecretScanner().scan_file("tests/test_db.py", 'url = "postgres://u:p@host/db"')
+        assert test_uri_secret.severity == "info"
+        assert "[SYNTHETIC_TEST_FIXTURE]" in test_uri_secret.description
 
 
 def test_external_scanner_tool_runners_with_mocked_clis(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -610,6 +623,126 @@ async def test_background_finding_repair_runs_checks_then_uses_exact_approval(
     delivered = await engine.resume_delivery(run, policy, test_session)
     assert delivered.status == RunStatus.SUCCEEDED, delivered.error
     assert delivered.result["draft"] is True
+
+
+@pytest.mark.asyncio
+async def test_finding_repair_retries_with_scanner_feedback_when_first_edit_still_matches(
+    auth_client, test_session, tmp_path, monkeypatch,
+):
+    from orion_api.services import security_service
+    from orion_api.services.security_service import SecurityService
+    from orion_contracts.models import RunStatus, WorkflowType
+    from orion_contracts.policy import RepoPolicySpec
+    from orion_contracts.tasks import PatchProposal
+    from orion_orchestrator.engine import OrchestrationEngine
+    from orion_orchestrator.gateway import MockModelGateway
+    from orion_orchestrator.state import GraphState
+    from orion_policy.broker import ToolBroker
+    from orion_worker.github_broker import MockGitHubBroker
+    from orion_worker.sandbox import LocalIsolatedSandboxAdapter
+
+    user = await _current_user(test_session)
+    _, inst, repo = await _create_test_repo(test_session, user)
+    repo.monitoring_config_json = {"auto_repair": True, "active_scanners": ["sast"]}
+    repo.enable_draft_pr = True
+    inst.permissions_json = {"contents": "write", "pull_requests": "write"}
+    await test_session.commit()
+    snapshot = tmp_path / "snapshot_retry"
+    snapshot.mkdir()
+    (snapshot / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
+    (snapshot / "pytest.ini").write_text("[pytest]\n")
+    (snapshot / "test_app.py").write_text("def test_ok():\n    assert True\n")
+    (snapshot / "view.tsx").write_text(
+        'const INIT = "x";\nexport function V() { return <div dangerouslySetInnerHTML={{ __html: INIT }} />; }\n'
+    )
+    sha = "b" * 40
+
+    async def source(*args, **kwargs):
+        return str(snapshot), sha
+
+    async def unavailable(*args, **kwargs):
+        raise ValueError("GitHub alert ingestion unavailable in fixture")
+
+    monkeypatch.setattr(security_service, "resolve_repo_snapshot", source)
+    monkeypatch.setattr(security_service.RealGitHubBroker, "_ensure_token", unavailable)
+    scan = await SecurityService().execute_scan(repo.id, test_session, scan_type="scheduled")
+    finding = await test_session.scalar(select(VulnerabilityFinding).where(VulnerabilityFinding.scan_id == scan.id))
+    assert finding is not None
+    run = await test_session.scalar(
+        select(Run).join(Task, Task.id == Run.task_id).where(Task.source_id == finding.id)
+    )
+    assert run is not None
+
+    patch_calls = []
+
+    class FeedbackGateway(MockModelGateway):
+        async def complete_structured(self, **kwargs):
+            if kwargs["schema_cls"] == PatchProposal:
+                ctx = kwargs["untrusted_context"][0]
+                patch_calls.append(ctx)
+                source_text = ctx["source"]
+                if "previous_attempt_feedback" not in ctx:
+                    return PatchProposal(path="view.tsx", content=source_text.replace('"x"', '"y"')), {}
+                return PatchProposal(
+                    path="view.tsx",
+                    content='const INIT = "x";\nexport function V() { return <div>{INIT}</div>; }\n',
+                ), {}
+            return await super().complete_structured(**kwargs)
+
+    from orion_api.config import get_settings
+    monkeypatch.setattr(get_settings(), "enable_github_write_actions", True)
+    github = MockGitHubBroker()
+    engine = OrchestrationEngine(
+        gateway=FeedbackGateway(),
+        broker=ToolBroker(),
+        sandbox=LocalIsolatedSandboxAdapter(tmp_path / "boxes_retry"),
+        github=github,
+    )
+    finding_context = {
+        "path": finding.file_path,
+        "fingerprint": finding.fingerprint,
+        "branch": finding.branch,
+        "finding_id": finding.id,
+        "automatic": True,
+    }
+    state = GraphState(
+        task_id=run.task_id,
+        run_id=run.id,
+        repo_id=repo.id,
+        base_commit_sha=sha,
+        status=RunStatus.QUEUED,
+        workflow_type=WorkflowType.SECURITY_REMEDIATION,
+        untrusted_input={"verified_finding": finding_context},
+    )
+    paused = await engine.run_workflow(state, RepoPolicySpec(enabled=True, max_repair_cycles=3), test_session, repo_snapshot_path=str(snapshot))
+    assert paused.status == RunStatus.AWAITING_APPROVAL, paused.error
+    assert len(patch_calls) == 2
+    assert "previous_attempt_feedback" in patch_calls[1]
+    assert "js-react-dangerously-set-inner-html" in patch_calls[1]["previous_attempt_feedback"]
+
+    lockfile_finding = VulnerabilityFinding(
+        repo_id=repo.id,
+        workspace_id=repo.workspace_id,
+        scan_id=scan.id,
+        commit_sha=sha,
+        branch="main",
+        category="sca",
+        scanner="npm-audit",
+        fingerprint="f" * 64,
+        title="npm audit: cross-spawn (critical)",
+        description="Advisory in lockfile",
+        severity="critical",
+        confidence="high",
+        file_path="apps/web/package-lock.json",
+        sanitized_evidence="cross-spawn <=7.0.4",
+        remediation_guidance="Run npm audit fix",
+        status="open",
+    )
+    test_session.add(lockfile_finding)
+    await test_session.commit()
+    lockfile_res = await auth_client.post(f"/api/v1/repos/{repo.id}/security/findings/{lockfile_finding.id}/remediate")
+    assert lockfile_res.status_code == 409
+    assert "Lockfile dependency advisories" in lockfile_res.json()["detail"]
 
 
 @pytest.mark.asyncio

@@ -174,9 +174,46 @@ export function Sidebar() {
         return next;
       });
     };
+    const handleOpenSearch = () => {
+      const settingsSearch = document.querySelector<HTMLInputElement>('input[placeholder="Search settings..."]');
+      if (settingsSearch) {
+        settingsSearch.focus();
+        return;
+      }
+      setCollapsed(false);
+      localStorage.setItem("orion_sidebar_collapsed", "false");
+      setIsSearching(true);
+    };
     window.addEventListener("orion:toggle-sidebar", handleToggle);
-    return () => window.removeEventListener("orion:toggle-sidebar", handleToggle);
+    window.addEventListener("orion:open-search", handleOpenSearch);
+    return () => {
+      window.removeEventListener("orion:toggle-sidebar", handleToggle);
+      window.removeEventListener("orion:open-search", handleOpenSearch);
+    };
   }, []);
+
+  useEffect(() => {
+    const handleNavigateSession = (event: Event) => {
+      if (sessions.length === 0) return;
+      const delta = (event as CustomEvent<{ delta?: number }>).detail?.delta ?? 1;
+      const currentIdx = activeSessionId ? sessions.findIndex((s) => s.id === activeSessionId) : -1;
+      const nextIdx =
+        currentIdx < 0
+          ? 0
+          : (currentIdx + delta + sessions.length) % sessions.length;
+      const next = sessions[nextIdx];
+      if (!next) return;
+      setActiveSessionId(next.id);
+      if (pathname.startsWith("/workspace")) {
+        router.push(`/workspace/${next.id}`);
+      } else {
+        window.dispatchEvent(new CustomEvent("orion:session-selected", { detail: { sessionId: next.id } }));
+        router.push(`/?session=${encodeURIComponent(next.id)}`);
+      }
+    };
+    window.addEventListener("orion:navigate-session", handleNavigateSession);
+    return () => window.removeEventListener("orion:navigate-session", handleNavigateSession);
+  }, [sessions, activeSessionId, pathname, router]);
 
   // Sidebar drag resize
   useEffect(() => {

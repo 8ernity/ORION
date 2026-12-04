@@ -211,6 +211,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (matchesShortcutCombo(e, shortcuts.open_command_palette || "Mod+K")) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("orion:open-search"));
+        return;
+      }
+
       if (isEditing && !e.ctrlKey && !e.metaKey && !e.altKey) return;
 
       if (matchesShortcutCombo(e, shortcuts.new_task || "Alt+N")) {
@@ -226,6 +232,26 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       } else if (matchesShortcutCombo(e, shortcuts.toggle_sidebar || "Mod+B")) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("orion:toggle-sidebar"));
+      } else if (matchesShortcutCombo(e, shortcuts.switch_chat_work || "Alt+M")) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("orion:toggle-mode"));
+      } else if (matchesShortcutCombo(e, shortcuts.open_repo_explorer || "Alt+E")) {
+        e.preventDefault();
+        router.push("/workspace");
+      } else if (matchesShortcutCombo(e, shortcuts.navigate_sessions_prev || "Alt+ArrowUp")) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("orion:navigate-session", { detail: { delta: -1 } }));
+      } else if (matchesShortcutCombo(e, shortcuts.navigate_sessions_next || "Alt+ArrowDown")) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("orion:navigate-session", { detail: { delta: 1 } }));
+      } else if (matchesShortcutCombo(e, shortcuts.focus_prompt_editor || "Alt+/")) {
+        e.preventDefault();
+        const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
+        if (textarea) {
+          textarea.focus();
+        } else {
+          router.push("/");
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);

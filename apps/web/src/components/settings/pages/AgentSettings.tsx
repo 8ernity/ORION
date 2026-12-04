@@ -14,10 +14,13 @@ import {
   SettingsSwitch,
 } from "../SettingsPrimitives";
 
+type NumericAgentField = "max_concurrent_tasks" | "max_runtime_minutes" | "ai_cost_budget_usd" | "retry_limits";
+
 export function AgentSettings({ highlightId }: { highlightId?: string | null }) {
   const { user } = useAuth();
   const [wsVersion, setWsVersion] = useState(1);
   const [agent, setAgent] = useState<WorkspaceAgentPreferences | null>(null);
+  const [numericDrafts, setNumericDrafts] = useState<Partial<Record<NumericAgentField, string>>>({});
   const [repos, setRepos] = useState<RepositoryAutomation[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -132,6 +135,21 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
     );
   }
 
+  const commitNumericField = (field: NumericAgentField, fallback: number, min: number, max: number) => {
+    const raw = numericDrafts[field];
+    if (raw === undefined || !agent) return;
+    setNumericDrafts((prev) => {
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    const parsed = Number(raw);
+    const bounded = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+    if (bounded !== agent[field]) {
+      void saveAgentPatch({ [field]: bounded });
+    }
+  };
+
   const toggleWorkflow = (wf: string) => {
     const current = new Set(agent.allowed_workflows || []);
     if (current.has(wf)) current.delete(wf);
@@ -236,8 +254,10 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
             min={1}
             max={10}
             disabled={!canEdit}
-            value={agent.max_concurrent_tasks}
-            onChange={(e) => saveAgentPatch({ max_concurrent_tasks: Number(e.target.value) || 1 })}
+            value={numericDrafts.max_concurrent_tasks ?? String(agent.max_concurrent_tasks)}
+            onChange={(e) => setNumericDrafts((prev) => ({ ...prev, max_concurrent_tasks: e.target.value }))}
+            onBlur={() => commitNumericField("max_concurrent_tasks", 1, 1, 10)}
+            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
             className="w-24 rounded-lg px-3 py-1.5 text-[13px] font-mono text-right focus:outline-none disabled:opacity-50"
             style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
           />
@@ -249,8 +269,10 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
             min={5}
             max={240}
             disabled={!canEdit}
-            value={agent.max_runtime_minutes}
-            onChange={(e) => saveAgentPatch({ max_runtime_minutes: Number(e.target.value) || 45 })}
+            value={numericDrafts.max_runtime_minutes ?? String(agent.max_runtime_minutes)}
+            onChange={(e) => setNumericDrafts((prev) => ({ ...prev, max_runtime_minutes: e.target.value }))}
+            onBlur={() => commitNumericField("max_runtime_minutes", 45, 5, 240)}
+            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
             className="w-24 rounded-lg px-3 py-1.5 text-[13px] font-mono text-right focus:outline-none disabled:opacity-50"
             style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
           />
@@ -262,8 +284,10 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
             min={0}
             step={1}
             disabled={!canEdit}
-            value={agent.ai_cost_budget_usd}
-            onChange={(e) => saveAgentPatch({ ai_cost_budget_usd: Number(e.target.value) || 0 })}
+            value={numericDrafts.ai_cost_budget_usd ?? String(agent.ai_cost_budget_usd)}
+            onChange={(e) => setNumericDrafts((prev) => ({ ...prev, ai_cost_budget_usd: e.target.value }))}
+            onBlur={() => commitNumericField("ai_cost_budget_usd", 0, 0, 10000)}
+            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
             className="w-24 rounded-lg px-3 py-1.5 text-[13px] font-mono text-right focus:outline-none disabled:opacity-50"
             style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
           />
@@ -275,8 +299,10 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
             min={0}
             max={10}
             disabled={!canEdit}
-            value={agent.retry_limits}
-            onChange={(e) => saveAgentPatch({ retry_limits: Number(e.target.value) || 0 })}
+            value={numericDrafts.retry_limits ?? String(agent.retry_limits)}
+            onChange={(e) => setNumericDrafts((prev) => ({ ...prev, retry_limits: e.target.value }))}
+            onBlur={() => commitNumericField("retry_limits", 0, 0, 10)}
+            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
             className="w-24 rounded-lg px-3 py-1.5 text-[13px] font-mono text-right focus:outline-none disabled:opacity-50"
             style={{ backgroundColor: "var(--orion-input)", border: "1px solid var(--orion-border)" }}
           />
