@@ -31,7 +31,7 @@ logger = logging.getLogger("orion.sandbox_service")
 _adapter: SandboxAdapter | None = None
 _IGNORED_TREE_NAMES = {".git", "__pycache__", "node_modules", ".pytest_cache", ".venv", ".mypy_cache"}
 _WIN_SUBPROCESS_KWARGS: dict[str, Any] = (
-    {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
 )
 
 

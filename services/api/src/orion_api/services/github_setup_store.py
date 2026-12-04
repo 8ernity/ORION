@@ -17,6 +17,7 @@ import time
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, cast
 
 from cryptography.fernet import Fernet
 
@@ -47,7 +48,7 @@ def _dpapi(data: bytes, *, decrypt: bool) -> bytes:
     buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
     source = Blob(len(data), buffer)
     target = Blob()
-    windows = ctypes.windll
+    windows = cast(Any, ctypes).windll
     if decrypt:
         result = windows.crypt32.CryptUnprotectData(
             ctypes.byref(source), None, None, None, None, 1, ctypes.byref(target)

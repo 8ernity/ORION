@@ -104,7 +104,7 @@ def start() -> None:
             proc = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), "--service", service],
                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
                 start_new_session=os.name != "nt",
             )
         try:

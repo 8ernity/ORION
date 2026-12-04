@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import pytest
@@ -27,7 +28,7 @@ from orion_orchestrator.engine import OrchestrationEngine, evidence_permits_deli
 from orion_orchestrator.gateway import MockModelGateway
 from orion_orchestrator.state import GraphState
 from orion_policy.broker import ToolBroker
-from orion_worker.github_broker import MockGitHubBroker
+from orion_worker.github_broker import MockGitHubBroker, RealGitHubBroker
 from orion_worker.sandbox import LocalIsolatedSandboxAdapter
 from sqlalchemy import select
 
@@ -84,7 +85,9 @@ def test_github_actions_mode_defers_only_the_ci_check_and_still_needs_real_evide
 # ---------------------------------------------------------------------------
 
 
-def run_report(name: str, status: str = "completed", conclusion: str | None = "success") -> dict:
+def run_report(
+    name: str, status: str = "completed", conclusion: str | None = "success"
+) -> dict[str, str | None]:
     return {"name": name, "status": status, "conclusion": conclusion}
 
 
@@ -122,7 +125,10 @@ def test_failed_check_names_are_sanitized_before_they_are_quoted():
 
 async def _user(session) -> User:
     """The user that the ``auth_client`` fixture is signed in as."""
-    user = (await session.execute(select(User).where(User.github_user_id == 12345678))).scalar_one_or_none()
+    user = cast(
+        User | None,
+        (await session.execute(select(User).where(User.github_user_id == 12345678))).scalar_one_or_none(),
+    )
     if user is None:
         user = User(id=str(uuid4()), github_user_id=12345678, display_name="Dev", email="dev@orion.dev")
         session.add(user)
@@ -154,7 +160,7 @@ async def _repo(session, user: User):
 class NoExecSandbox(LocalIsolatedSandboxAdapter):
     """Fails the test if anything tries to run repository code."""
 
-    async def exec(self, *args, **kwargs):  # type: ignore[override]
+    async def exec(self, *args, **kwargs):
         raise AssertionError("github_actions mode must not execute repository code")
 
 
@@ -180,7 +186,7 @@ async def test_fix_opens_draft_pr_without_running_tests_then_reports_ci(
         raise ValueError("alert ingestion unavailable in fixture")
 
     monkeypatch.setattr(security_service, "resolve_repo_snapshot", source)
-    monkeypatch.setattr(security_service.RealGitHubBroker, "_ensure_token", unavailable)
+    monkeypatch.setattr(RealGitHubBroker, "_ensure_token", unavailable)
     scan = await SecurityService().execute_scan(repo.id, test_session, scan_type="scheduled")
     assert scan.status == "partial"
     from orion_api.db.models import VulnerabilityFinding
@@ -228,6 +234,7 @@ async def test_fix_opens_draft_pr_without_running_tests_then_reports_ci(
     delivered = await engine.resume_delivery(run, policy, test_session)
 
     assert delivered.status == RunStatus.SUCCEEDED, delivered.error
+    assert delivered.result is not None
     assert delivered.result["draft"] is True
     assert delivered.result["ci_verification"] == {"status": "pending", "mode": "github_actions"}
     pull_request = github.pull_requests[repo.full_name][0]
@@ -279,7 +286,7 @@ async def test_sandbox_mode_still_demands_passing_tests_before_a_pr(
         raise ValueError("offline")
 
     monkeypatch.setattr(security_service, "resolve_repo_snapshot", source)
-    monkeypatch.setattr(security_service.RealGitHubBroker, "_ensure_token", unavailable)
+    monkeypatch.setattr(RealGitHubBroker, "_ensure_token", unavailable)
     scan = await SecurityService().execute_scan(repo.id, test_session, scan_type="scheduled")
     from orion_api.db.models import VulnerabilityFinding
 
