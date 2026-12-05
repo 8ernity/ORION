@@ -14,6 +14,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { getStoredActiveRepoId, pickPreferredRepoId, setStoredActiveRepoId } from "../../lib/active-repo";
 import {
   ApprovalRequest,
   CheckEvidence,
@@ -93,11 +94,12 @@ function MissionControlContent() {
       setRepos(repoList);
 
       const requested = searchParams.get("repo");
-      const activeRepoId =
-        repoList.find((r) => r.id === requested)?.id ||
-        repoList.find((r) => r.id === selectedRepoId)?.id ||
-        repoList[0]?.id ||
-        null;
+      const activeRepoId = pickPreferredRepoId(
+        repoList,
+        requested,
+        selectedRepoId,
+        getStoredActiveRepoId(),
+      );
       setSelectedRepoId(activeRepoId);
       await loadRepoContext(activeRepoId);
     } catch (err: unknown) {
@@ -123,6 +125,7 @@ function MissionControlContent() {
 
   const handleRepoChange = async (repoId: string) => {
     setSelectedRepoId(repoId);
+    setStoredActiveRepoId(repoId);
     await loadRepoContext(repoId);
   };
 

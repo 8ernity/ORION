@@ -2,13 +2,25 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
-import { ChevronDown, ChevronRight, Cpu, Terminal as TerminalIcon } from "lucide-react";
-import { MessageRecord } from "../../types/contracts";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  ExternalLink,
+  GitPullRequest,
+  Loader2,
+  Terminal as TerminalIcon,
+  XCircle,
+} from "lucide-react";
+import { api } from "../../lib/api-client";
+import { ChatDraftPrProposal, MessageRecord } from "../../types/contracts";
 import { MarkdownView } from "../common/MarkdownView";
 
 interface ConversationMessageProps {
   message: MessageRecord;
   timestampFormat?: "relative" | "absolute_24h" | "absolute_12h";
+  onMessageUpdated?: (updated: MessageRecord) => void;
 }
 
 function AgentActivityPanel({ message }: { message: MessageRecord }) {
@@ -98,9 +110,194 @@ function AgentActivityPanel({ message }: { message: MessageRecord }) {
   );
 }
 
+function ChatDraftPrCard({
+  message,
+  proposal,
+  onMessageUpdated,
+}: {
+  message: MessageRecord;
+  proposal: ChatDraftPrProposal;
+  onMessageUpdated?: (updated: MessageRecord) => void;
+}) {
+  const [showDiff, setShowDiff] = useState(false);
+  const [busyDecision, setBusyDecision] = useState<"approve" | "reject" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const decide = async (decision: "approve" | "reject") => {
+    setActionError(null);
+    setBusyDecision(decision);
+    try {
+      const updated = await api.decideChatDraftPr(message.session_id, message.id, decision);
+      onMessageUpdated?.(updated);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to process Draft PR decision.");
+    } finally {
+      setBusyDecision(null);
+    }
+  };
+
+  const isPending = proposal.status === "pending_approval";
+  const isOpened = proposal.status === "opened";
+
+  return (
+    <div
+      className="mt-3.5 rounded-xl border p-3.5 text-[13px] space-y-2.5"
+      style={{
+        backgroundColor: "var(--orion-surface)",
+        borderColor: isOpened ? "rgba(76, 175, 116, 0.45)" : "var(--orion-border)",
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <GitPullRequest
+            className="h-4 w-4 shrink-0"
+            style={{ color: isOpened ? "#4CAF74" : "var(--orion-accent)" }}
+          />
+          <span className="font-semibold truncate" style={{ color: "var(--orion-text)" }}>
+            {proposal.title}
+          </span>
+        </div>
+        <span
+          className="rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0"
+          style={{
+            backgroundColor: isOpened
+              ? "rgba(76, 175, 116, 0.14)"
+              : isPending
+                ? "rgba(212, 165, 87, 0.14)"
+                : "rgba(150, 150, 150, 0.14)",
+            color: isOpened ? "#4CAF74" : isPending ? "#D4A557" : "var(--orion-text-secondary)",
+          }}
+        >
+          {isOpened
+            ? `Draft PR #${proposal.pr_number ?? ""}`
+            : isPending
+              ? "Awaiting Approval"
+              : "Rejected"}
+        </span>
+      </div>
+
+      <div className="text-[12px] flex flex-wrap items-center gap-2" style={{ color: "var(--orion-text-secondary)" }}>
+        <span className="font-mono">{proposal.repo_full_name}</span>
+        <span>•</span>
+        <span className="font-mono">
+          {proposal.head_branch} → {proposal.base_branch}
+        </span>
+      </div>
+
+      {proposal.files?.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {proposal.files.map((f) => (
+            <span
+              key={f.path}
+              className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px]"
+              style={{
+                backgroundColor: "var(--orion-bg)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
+            >
+              <span className="opacity-70">{f.status}</span>
+              <span>{f.path}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {proposal.diff_preview && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowDiff((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[12px] hover:underline cursor-pointer"
+            style={{ color: "var(--orion-text-secondary)" }}
+          >
+            {showDiff ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            <span>{showDiff ? "Hide diff preview" : "Show diff preview"}</span>
+          </button>
+          {showDiff && (
+            <pre
+              className="mt-2 max-h-64 overflow-auto rounded-lg border p-2.5 font-mono text-[11px] leading-relaxed select-text"
+              style={{
+                backgroundColor: "var(--orion-bg)",
+                borderColor: "var(--orion-border)",
+                color: "var(--orion-text)",
+              }}
+            >
+              {proposal.diff_preview}
+              {proposal.diff_truncated ? "\n...[diff preview truncated]" : ""}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {actionError && (
+        <div className="rounded-lg border border-[#D96B6B]/40 bg-[#D96B6B]/10 px-3 py-2 text-[12px] text-[#D96B6B]">
+          {actionError}
+        </div>
+      )}
+
+      {isPending && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={busyDecision !== null}
+            onClick={() => void decide("approve")}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-50 transition"
+            style={{
+              backgroundColor: "var(--orion-accent)",
+              color: "var(--orion-accent-foreground)",
+            }}
+          >
+            {busyDecision === "approve" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            )}
+            <span>{busyDecision === "approve" ? "Opening Draft PR..." : "Approve & Open Draft PR"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={busyDecision !== null}
+            onClick={() => void decide("reject")}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-50 hover:bg-[var(--orion-surface-hover)] transition"
+            style={{
+              backgroundColor: "var(--orion-bg)",
+              borderColor: "var(--orion-border)",
+              color: "var(--orion-text-secondary)",
+            }}
+          >
+            {busyDecision === "reject" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <XCircle className="h-3.5 w-3.5" />
+            )}
+            <span>Reject</span>
+          </button>
+        </div>
+      )}
+
+      {isOpened && proposal.pr_url && (
+        <div className="pt-0.5">
+          <a
+            href={proposal.pr_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium hover:underline"
+            style={{ color: "#4CAF74" }}
+          >
+            <span>Open Draft PR #{proposal.pr_number} on GitHub</span>
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ConversationMessage({
   message,
   timestampFormat = "relative",
+  onMessageUpdated,
 }: ConversationMessageProps) {
   const isUser = message.role === "user";
 
@@ -154,6 +351,13 @@ export function ConversationMessage({
 
         <AgentActivityPanel message={message} />
         <MarkdownView content={message.content} />
+        {message.verification_json?.draft_pr_proposal && (
+          <ChatDraftPrCard
+            message={message}
+            proposal={message.verification_json.draft_pr_proposal}
+            onMessageUpdated={onMessageUpdated}
+          />
+        )}
       </div>
     </div>
   );

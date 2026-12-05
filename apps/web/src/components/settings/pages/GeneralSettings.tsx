@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { api } from "../../../lib/api-client";
+import { setStoredActiveRepoId } from "../../../lib/active-repo";
 import {
   getDeviceSettings,
   isTauriDesktop,
@@ -120,7 +121,10 @@ export function GeneralSettings({ highlightId }: { highlightId?: string | null }
           <SettingsSelect
             ariaLabel="Default repository"
             value={general.default_repo_id || ""}
-            onChange={(val) => updateGeneral({ default_repo_id: val || null })}
+            onChange={(val) => {
+              void updateGeneral({ default_repo_id: val || null });
+              setStoredActiveRepoId(val || null);
+            }}
             options={[
               { value: "", label: "No default repository" },
               ...repos.map((r) => ({ value: r.id, label: r.full_name })),

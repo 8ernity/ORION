@@ -36,8 +36,11 @@ function statusSummary(status: MonitoringHealth | null, failure: LoadFailure | n
 export function MonitoringSettings({ highlightId }: { highlightId?: string | null }) {
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const requestedRepoId = useSearchParams().get("repo");
+  const storedRepoId =
+    typeof window !== "undefined" ? window.localStorage?.getItem("orion_active_repo_id") || null : null;
   const [pickedSelection, setPickedSelection] = useState<{ base: string | null; id: string } | null>(null);
-  const activeRepoId = pickedSelection && pickedSelection.base === requestedRepoId ? pickedSelection.id : requestedRepoId;
+  const baseSelectionId = requestedRepoId ?? storedRepoId;
+  const activeRepoId = pickedSelection && pickedSelection.base === requestedRepoId ? pickedSelection.id : baseSelectionId;
   const selectedRepo = activeRepoId
     ? repos.find(repo => repo.id === activeRepoId)
     : repos.length === 1 ? repos[0] : undefined;
@@ -355,6 +358,16 @@ export function MonitoringSettings({ highlightId }: { highlightId?: string | nul
             onChange={(id) => {
               if (!repos.some(repo => repo.id === id)) return;
               setPickedSelection({ base: requestedRepoId, id });
+              if (typeof window !== "undefined") {
+                try {
+                  window.localStorage?.setItem("orion_active_repo_id", id);
+                  window.dispatchEvent?.(
+                    new CustomEvent("orion:active-repo-changed", { detail: { repoId: id } }),
+                  );
+                } catch {
+                  // Ignore storage errors
+                }
+              }
               const url = new URL(window.location.href);
               url.searchParams.set("repo", id);
               window.history.replaceState(null, "", url);

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Loader2, ShieldOff } from "lucide-react";
 import { api } from "../../../lib/api-client";
+import { getStoredActiveRepoId, pickPreferredRepoId, setStoredActiveRepoId } from "../../../lib/active-repo";
 import { RepositoryAutomation } from "../../../types/contracts";
 import { WorkspaceAgentPreferences } from "../../../types/settings";
 import { useAuth } from "../../auth/AuthProvider";
@@ -46,8 +47,13 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
       setAgent(wsEnv.preferences.agent);
       setWsVersion(wsEnv.version);
       setRepos(repoList);
-      if (repoList.length && !selectedRepoId) {
-        setSelectedRepoId(repoList[0].id);
+      const nextRepoId = pickPreferredRepoId(
+        repoList,
+        selectedRepoId,
+        getStoredActiveRepoId(),
+      );
+      if (nextRepoId && nextRepoId !== selectedRepoId) {
+        setSelectedRepoId(nextRepoId);
       }
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to load agent preferences." });
@@ -240,6 +246,42 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
             onChange={(checked) => saveAgentPatch({ require_github_approval: checked })}
           />
         </SettingsRow>
+
+        <SettingsRow
+          label="Chat Security Remediation"
+          description="Allow ORION Chat to scan and fix vulnerabilities across connected repos without manual per-repo toggles."
+        >
+          <SettingsSwitch
+            label="Allow chat security fixes"
+            disabled={!canEdit}
+            checked={agent.allow_chat_security_fixes ?? true}
+            onChange={(checked) => saveAgentPatch({ allow_chat_security_fixes: checked })}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label="Chat Draft PR Proposals"
+          description="Allow ORION Chat to prepare Draft PRs requiring inline Approve & Open Draft PR confirmation."
+        >
+          <SettingsSwitch
+            label="Allow chat draft PRs"
+            disabled={!canEdit}
+            checked={agent.allow_chat_draft_prs ?? true}
+            onChange={(checked) => saveAgentPatch({ allow_chat_draft_prs: checked })}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label="Workflow & Lockfile Fixes in Chat"
+          description="Allow Chat remediation to pin .github/workflows actions and run npm audit lockfile fixes."
+        >
+          <SettingsSwitch
+            label="Allow workflow and lockfile fixes"
+            disabled={!canEdit}
+            checked={agent.allow_workflow_and_lockfile_fixes ?? true}
+            onChange={(checked) => saveAgentPatch({ allow_workflow_and_lockfile_fixes: checked })}
+          />
+        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection title="Limits, Workflows & Automation" description="Concurrency, runtime, cost limits, and automated triggers.">
@@ -358,7 +400,10 @@ export function AgentSettings({ highlightId }: { highlightId?: string | null }) 
               <SettingsSelect
                 ariaLabel="Repository for emergency stop"
                 value={selectedRepoId}
-                onChange={setSelectedRepoId}
+                onChange={(id) => {
+                  setSelectedRepoId(id);
+                  setStoredActiveRepoId(id);
+                }}
                 options={repos.map((r) => ({ value: r.id, label: r.full_name }))}
               />
               <button

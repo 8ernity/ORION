@@ -386,6 +386,32 @@ export class OrionApiClient {
     return res.json();
   }
 
+  async decideChatDraftPr(
+    sessionId: string,
+    messageId: string,
+    decision: "approve" | "reject",
+    overrides?: { title?: string; body?: string },
+  ): Promise<MessageRecord> {
+    const res = await this.fetchAuth(
+      this.resolveUrl(`/api/v1/sessions/${sessionId}/messages/${messageId}/draft-pr`),
+      {
+        method: "POST",
+        body: JSON.stringify({ decision, ...overrides }),
+      },
+    );
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const errJson = (await res.json()) as { detail?: unknown };
+        if (typeof errJson?.detail === "string") detail = errJson.detail;
+      } catch {
+        // Fallback to statusText
+      }
+      throw new Error(detail || `Draft PR ${decision} failed`);
+    }
+    return res.json();
+  }
+
   async getWorkspaceFiles(workspaceId: string): Promise<WorkspaceFileNode[]> {
     const res = await this.fetchAuth(this.resolveUrl(`/api/v1/workspaces/${workspaceId}/files`));
     if (!res.ok) throw new Error(`Failed to get files: ${res.statusText}`);

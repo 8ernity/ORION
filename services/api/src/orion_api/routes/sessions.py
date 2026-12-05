@@ -6,12 +6,14 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator
+from copy import deepcopy
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
+from orion_api.auth.crypto import decrypt_token
 from orion_api.auth.dependencies import (
     get_current_user,
     get_user_workspace_ids,
@@ -19,6 +21,7 @@ from orion_api.auth.dependencies import (
 )
 from orion_api.config import get_settings
 from orion_api.db.models import (
+    AuditEvent,
     Installation,
     Message,
     Repository,
@@ -28,6 +31,7 @@ from orion_api.db.models import (
     WorkspacePreference,
 )
 from orion_api.db.session import get_db
+from orion_api.routes.settings import DEFAULT_WORKSPACE_PREFERENCES, _deep_merge
 from orion_api.services.provider_credentials import load_workspace_provider_credentials
 from orion_api.services.repository_source import RepositorySource, RepositorySourceError, session_source
 from orion_api.services.sandbox_service import get_sandbox_service
@@ -73,6 +77,27 @@ async def _load_personalization_context(
     return merged
 
 
+async def _load_workspace_agent_permissions(
+    workspace_id: str,
+    db: AsyncSession,
+) -> dict[str, Any]:
+    ws_pref = await db.scalar(
+        select(WorkspacePreference).where(WorkspacePreference.workspace_id == workspace_id)
+    )
+    merged = _deep_merge(
+        DEFAULT_WORKSPACE_PREFERENCES,
+        ws_pref.preferences_json if ws_pref and isinstance(ws_pref.preferences_json, dict) else {},
+    )
+    agent_prefs = merged.get("agent", {})
+    return dict(agent_prefs) if isinstance(agent_prefs, dict) else {}
+
+
+def _create_github_broker(installation_id: int) -> Any:
+    from orion_worker.github_broker import RealGitHubBroker
+
+    return RealGitHubBroker(installation_id=installation_id)
+
+
 async def _workspace_runtime(workspace_id: str, db: AsyncSession) -> AgentExecutionRuntime:
     credentials = await load_workspace_provider_credentials(db, workspace_id)
     settings = get_settings()
@@ -110,6 +135,12 @@ class CreateMessageRequest(BaseModel):
     role: str = Field(default="user")
 
 
+class DraftPrDecisionRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+    title: str | None = Field(default=None, max_length=200)
+    body: str | None = Field(default=None, max_length=8000)
+
+
 class SessionResponse(BaseModel):
     id: str
     workspace_id: str
@@ -135,6 +166,22 @@ class MessageResponse(BaseModel):
     tool_call_json: dict[str, Any] | None = None
     verification_json: dict[str, Any] | None = None
     created_at: datetime
+
+
+def _serialize_message(m: Message) -> MessageResponse:
+    verification = deepcopy(m.verification_json) if isinstance(m.verification_json, dict) else m.verification_json
+    if isinstance(verification, dict):
+        verification.pop("draft_pr_payload_encrypted", None)
+    return MessageResponse(
+        id=m.id,
+        session_id=m.session_id,
+        role=m.role,
+        content=m.content,
+        reasoning_content=m.reasoning_content,
+        tool_call_json=m.tool_call_json,
+        verification_json=verification,
+        created_at=m.created_at,
+    )
 
 
 async def _verify_session_access(
@@ -344,6 +391,7 @@ async def create_session(
 
             runtime = await _workspace_runtime(session.workspace_id, db)
             personalization = await _load_personalization_context(user.id, session.workspace_id, db)
+            agent_permissions = await _load_workspace_agent_permissions(session.workspace_id, db)
             turn_res = await runtime.run_turn(
                 session_id=session_id,
                 user_prompt=body.initial_prompt,
@@ -353,6 +401,7 @@ async def create_session(
                 repo_context=repo_context,
                 repository_source=source,
                 personalization=personalization,
+                agent_permissions=agent_permissions,
             )
             session.sandbox_id = runtime.sandbox_service._sessions.get(session.id)
 
@@ -548,19 +597,7 @@ async def get_messages(
         select(Message).where(Message.session_id == session_id).order_by(Message.created_at.asc())
     )
     messages = result.scalars().all()
-    return [
-        MessageResponse(
-            id=m.id,
-            session_id=m.session_id,
-            role=m.role,
-            content=m.content,
-            reasoning_content=m.reasoning_content,
-            tool_call_json=m.tool_call_json,
-            verification_json=m.verification_json,
-            created_at=m.created_at,
-        )
-        for m in messages
-    ]
+    return [_serialize_message(m) for m in messages]
 
 
 @router.post("/{session_id}/messages", response_model=MessageResponse, status_code=status.HTTP_201_CREATED)
@@ -610,6 +647,7 @@ async def post_message(
 
         runtime = await _workspace_runtime(session.workspace_id, db)
         personalization = await _load_personalization_context(user.id, session.workspace_id, db)
+        agent_permissions = await _load_workspace_agent_permissions(session.workspace_id, db)
         turn_res = await runtime.run_turn(
             session_id=session_id,
             user_prompt=body.content,
@@ -619,6 +657,7 @@ async def post_message(
             repo_context=repo_context,
             repository_source=source,
             personalization=personalization,
+            agent_permissions=agent_permissions,
         )
         session.sandbox_id = runtime.sandbox_service._sessions.get(session.id)
 
@@ -670,16 +709,157 @@ async def post_message(
     await db.commit()
     await db.refresh(assistant_msg)
 
-    return MessageResponse(
-        id=assistant_msg.id,
-        session_id=assistant_msg.session_id,
-        role=assistant_msg.role,
-        content=assistant_msg.content,
-        reasoning_content=assistant_msg.reasoning_content,
-        tool_call_json=assistant_msg.tool_call_json,
-        verification_json=assistant_msg.verification_json,
-        created_at=assistant_msg.created_at,
+    return _serialize_message(assistant_msg)
+
+
+@router.post("/{session_id}/messages/{message_id}/draft-pr", response_model=MessageResponse)
+async def decide_message_draft_pr(
+    session_id: str,
+    message_id: str,
+    body: DraftPrDecisionRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> MessageResponse:
+    """Approves (pushes branch & opens Draft PR) or rejects a Chat-prepared Draft PR proposal."""
+    session = await db.get(Session, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    await _verify_session_access(session, user, db, min_role=UserRole.MAINTAINER)
+
+    msg = await db.get(Message, message_id)
+    if not msg or msg.session_id != session.id:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    verification = deepcopy(msg.verification_json) if isinstance(msg.verification_json, dict) else {}
+    proposal = verification.get("draft_pr_proposal")
+    if not isinstance(proposal, dict):
+        raise HTTPException(status_code=404, detail="No Draft PR proposal is attached to this message.")
+    if proposal.get("status") != "pending_approval":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Draft PR proposal has already been {proposal.get('status')}.",
+        )
+
+    now_iso = datetime.utcnow().isoformat()
+    if body.decision == "reject":
+        proposal["status"] = "rejected"
+        proposal["decided_by"] = user.id
+        proposal["decided_at"] = now_iso
+        verification["draft_pr_proposal"] = proposal
+        verification.pop("draft_pr_payload_encrypted", None)
+        msg.verification_json = verification
+        db.add(
+            AuditEvent(
+                workspace_id=session.workspace_id,
+                repo_id=proposal.get("repo_id") or session.repo_id,
+                actor_type="user",
+                actor_id=user.id,
+                action="chat.draft_pr.rejected",
+                decision="rejected",
+                metadata_json={"session_id": session.id, "message_id": msg.id, "proposal_id": proposal.get("proposal_id")},
+            )
+        )
+        await db.commit()
+        await db.refresh(msg)
+        return _serialize_message(msg)
+
+    agent_perms = await _load_workspace_agent_permissions(session.workspace_id, db)
+    if not agent_perms.get("allow_chat_draft_prs", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chat Draft PR creation is disabled in Workspace Agent Settings.",
+        )
+
+    settings = get_settings()
+    if not settings.enable_github_write_actions:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="GitHub write actions are disabled on this server (ENABLE_GITHUB_WRITE_ACTIONS=false).",
+        )
+
+    repo_id = str(proposal.get("repo_id") or session.repo_id or "")
+    repo = await db.get(Repository, repo_id)
+    if not repo or repo.workspace_id != session.workspace_id:
+        raise HTTPException(status_code=404, detail="Repository not found in this workspace.")
+
+    installation = await db.get(Installation, repo.installation_id)
+    if not installation or not installation.active:
+        raise HTTPException(status_code=409, detail="GitHub App installation is inactive for this repository.")
+
+    encrypted_payload = verification.get("draft_pr_payload_encrypted")
+    payload: dict[str, Any]
+    if isinstance(encrypted_payload, str) and encrypted_payload:
+        payload = json.loads(decrypt_token(encrypted_payload))
+    elif session.sandbox_id and session.sandbox_id in get_sandbox_service().adapter.active_sandboxes:
+        payload = await get_sandbox_service().collect_git_changes(session.sandbox_id)
+    else:
+        raise HTTPException(
+            status_code=409,
+            detail="Draft PR changes are no longer available in this session. Ask ORION to prepare the fixes again.",
+        )
+
+    changed_files = payload.get("changed_files") or {}
+    deleted_files = payload.get("deleted_files") or []
+    if not changed_files and not deleted_files:
+        raise HTTPException(status_code=409, detail="Draft PR proposal has no modified files to push.")
+
+    head_branch = str(proposal.get("head_branch") or f"orion/chat-fix-{session.id[:8]}")
+    base_branch = str(proposal.get("base_branch") or repo.default_branch or "main")
+    base_sha = str(proposal.get("base_commit_sha") or session.pinned_commit_sha or "")
+    pr_title = (body.title or str(proposal.get("title") or f"ORION fixes for {repo.full_name}")).strip()[:200]
+    pr_body = (body.body or str(proposal.get("body") or "Opened from ORION Chat.")).strip()[:8000]
+
+    broker = _create_github_broker(int(installation.github_installation_id))
+    await broker.create_task_branch(repo.full_name, head_branch, base_sha)
+    commit_sha = await broker.commit_and_push_changes(
+        repo.full_name,
+        head_branch,
+        pr_title,
+        changed_files,
+        deleted_files=deleted_files,
     )
+    pr_res = await broker.create_draft_pr(
+        repo.full_name,
+        pr_title,
+        pr_body,
+        head_branch,
+        base_branch=base_branch,
+    )
+
+    proposal["status"] = "opened"
+    proposal["title"] = pr_title
+    proposal["body"] = pr_body
+    proposal["pr_number"] = pr_res.get("number")
+    proposal["pr_url"] = pr_res.get("html_url")
+    proposal["commit_sha"] = commit_sha
+    proposal["decided_by"] = user.id
+    proposal["decided_at"] = now_iso
+    verification["draft_pr_proposal"] = proposal
+    verification.pop("draft_pr_payload_encrypted", None)
+    msg.verification_json = verification
+
+    db.add(
+        AuditEvent(
+            workspace_id=session.workspace_id,
+            repo_id=repo.id,
+            actor_type="user",
+            actor_id=user.id,
+            action="chat.draft_pr.opened",
+            decision="allowed",
+            metadata_json={
+                "session_id": session.id,
+                "message_id": msg.id,
+                "repo": repo.full_name,
+                "head_branch": head_branch,
+                "pr_number": pr_res.get("number"),
+                "pr_url": pr_res.get("html_url"),
+            },
+        )
+    )
+    await db.commit()
+    await db.refresh(msg)
+    return _serialize_message(msg)
 
 
 @router.get("/{session_id}/stream")

@@ -42,10 +42,26 @@ function OrionHomeContent() {
   }, [activeTab]);
   const [prompt, setPrompt] = useState("");
   const [chosenModel, setModel] = useState<string | null>(null);
-  const [chosenRepo, setSelectedRepo] = useState<string | null>(null);
+  const [chosenRepo, setSelectedRepo] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.localStorage?.getItem("orion_active_repo_id") || null;
+    } catch {
+      return null;
+    }
+  });
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const selectedRepo = chosenRepo ?? preferences?.general.default_repo_id ?? repos[0]?.id ?? "";
+  const validChosenRepo =
+    chosenRepo && (repos.length === 0 || repos.some((r) => r.id === chosenRepo))
+      ? chosenRepo
+      : null;
+  const validDefaultRepo =
+    preferences?.general.default_repo_id &&
+    (repos.length === 0 || repos.some((r) => r.id === preferences.general.default_repo_id))
+      ? preferences.general.default_repo_id
+      : null;
+  const selectedRepo = validChosenRepo ?? validDefaultRepo ?? repos[0]?.id ?? "";
   const configured = providers.find((provider) => provider.has_api_key && provider.models.length);
   const model =
     chosenModel ||
@@ -186,15 +202,25 @@ function OrionHomeContent() {
       setActiveTab((prev) => (prev === "work" ? "chat" : "work"));
     };
 
+    const handleActiveRepoChanged = (e: Event) => {
+      const custom = e as CustomEvent<{ repoId?: string }>;
+      const nextId = custom.detail?.repoId;
+      if (nextId) {
+        setSelectedRepo(nextId);
+      }
+    };
+
     window.addEventListener("orion:new-task", handleNewTaskEvent);
     window.addEventListener("orion:session-selected", handleSessionSelectedEvent);
     window.addEventListener("orion:set-mode", handleSetModeEvent);
     window.addEventListener("orion:toggle-mode", handleToggleModeEvent);
+    window.addEventListener("orion:active-repo-changed", handleActiveRepoChanged);
     return () => {
       window.removeEventListener("orion:new-task", handleNewTaskEvent);
       window.removeEventListener("orion:session-selected", handleSessionSelectedEvent);
       window.removeEventListener("orion:set-mode", handleSetModeEvent);
       window.removeEventListener("orion:toggle-mode", handleToggleModeEvent);
+      window.removeEventListener("orion:active-repo-changed", handleActiveRepoChanged);
     };
   }, []);
 
@@ -232,6 +258,20 @@ function OrionHomeContent() {
     setMessages([]);
     setError(null);
     setSelectedRepo(repoId);
+    if (typeof window !== "undefined") {
+      try {
+        if (repoId) {
+          window.localStorage?.setItem("orion_active_repo_id", repoId);
+        } else {
+          window.localStorage?.removeItem("orion_active_repo_id");
+        }
+        window.dispatchEvent?.(
+          new CustomEvent("orion:active-repo-changed", { detail: { repoId } }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
     window.history.pushState(null, "", "/");
   }
 
@@ -509,6 +549,9 @@ function OrionHomeContent() {
                   key={m.id}
                   message={m}
                   timestampFormat={preferences?.general.timestamp_format}
+                  onMessageUpdated={(updated) =>
+                    setMessages((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
+                  }
                 />
               ))}
 

@@ -20,6 +20,7 @@ import {
   GitBranch,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { getStoredActiveRepoId, pickPreferredRepoId, setStoredActiveRepoId } from "../../lib/active-repo";
 import type { MonitoringHealth } from "../../types/api-generated";
 import {
   FindingResponse,
@@ -95,7 +96,8 @@ export default function SecurityPolicyPage() {
       const reposList = await api.listRepos().catch(() => []);
       setRepos(reposList);
 
-      const repoToFetch = targetRepoId || (reposList.length > 0 ? reposList[0].id : "default");
+      const repoToFetch =
+        pickPreferredRepoId(reposList, targetRepoId, getStoredActiveRepoId()) || "default";
       setSelectedRepo(repoToFetch);
       activeRepoRef.current = repoToFetch;
 
@@ -150,6 +152,7 @@ export default function SecurityPolicyPage() {
   const handleRepoChange = async (repoId: string) => {
     activeRepoRef.current = repoId;
     setSelectedRepo(repoId);
+    setStoredActiveRepoId(repoId !== "default" ? repoId : null);
     setSelectedFinding(null);
     setRemediationProposal(null);
     setRemediationError(null);

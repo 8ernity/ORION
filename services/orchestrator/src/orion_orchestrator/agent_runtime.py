@@ -12,10 +12,13 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import uuid4
 
+from orion_api.auth.crypto import encrypt_token
 from orion_api.services.repository_source import RepositorySource, RepositorySourceError
 from orion_api.services.sandbox_service import SandboxService, get_sandbox_service
 
@@ -135,7 +138,66 @@ AGENT_TOOLS = [
             },
         },
     ),
+    ToolDefinition(
+        name="security_scan",
+        description="Scan the repository sandbox using ORION's SAST, SCA, secret, and workflow analyzers and return findings.",
+        parameters={"type": "object", "properties": {}},
+    ),
+    ToolDefinition(
+        name="fix_lockfile_vulnerabilities",
+        description="Run npm audit fix (--package-lock-only) inside a subdirectory of the sandbox when npm lockfile advisories exist.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "directory": {
+                    "type": "string",
+                    "description": "Relative subdirectory containing package-lock.json (default '.')",
+                    "default": ".",
+                },
+                "allow_breaking": {
+                    "type": "boolean",
+                    "description": "Allow --force major upgrades only if non-breaking fix cannot resolve the advisory",
+                    "default": False,
+                },
+            },
+        },
+    ),
+    ToolDefinition(
+        name="prepare_draft_pr",
+        description="Snapshot all modified, added, and deleted sandbox files into an approval-gated Draft PR proposal card rendered directly in chat.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Concise Draft PR title summarizing the security fixes or changes",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Markdown summary of vulnerabilities fixed, files updated, and checks performed",
+                },
+                "branch_name": {
+                    "type": "string",
+                    "description": "Optional head branch name (e.g. orion/fix-security-issues); defaults to an auto-generated branch",
+                },
+            },
+            "required": ["title", "body"],
+        },
+    ),
 ]
+
+_SECURITY_INTENT_RE = re.compile(r"vulnerab|secur|audit|scan", re.I)
+_FIX_INTENT_RE = re.compile(
+    r"\b(fix|remediate|patch|repair|pin|resolve|clean|mitigate|upgrade|update)\b|"
+    r"(?:open|create|prepare|raise|make|submit)\s+(?:a\s+)?(?:draft\s+)?pr\b|"
+    r"\bdraft\s+pr\b|\bpull\s+request\b",
+    re.I,
+)
+_DRAFT_PR_INTENT_RE = re.compile(
+    r"(?:open|create|prepare|raise|make|submit)\s+(?:a\s+)?(?:draft\s+)?pr\b|\bdraft\s+pr\b|\bpull\s+request\b",
+    re.I,
+)
+_READ_ONLY_TOOL_NAMES = {"github_file_tree", "github_read_file", "list_directory", "read_file", "search_code", "security_scan"}
 
 SYSTEM_PROMPT = """You are ORION, a world-class Autonomous AI Software Engineer.
 You have direct, real-time access to the user's workspace inside an isolated execution sandbox.
@@ -391,6 +453,108 @@ class AgentExecutionRuntime:
             )
         ) or bool(os.getenv("CLOUDFLARE_API_TOKEN") and os.getenv("CLOUDFLARE_ACCOUNT_ID"))
 
+    def _effective_prohibited_paths(self, policy: Any, allow_workflow_edits: bool) -> list[str]:
+        prohibited = list(
+            policy.prohibited_paths
+            if policy and getattr(policy, "prohibited_paths", None)
+            else [".github/workflows/**", ".env*", "secrets/**"]
+        )
+        if not allow_workflow_edits:
+            return prohibited
+        return [
+            p
+            for p in prohibited
+            if ".github" not in p.replace("\\", "/")
+        ]
+
+    async def _run_sandbox_security_scan(
+        self,
+        sandbox_id: str,
+        repository_source: RepositorySource,
+    ) -> dict[str, Any]:
+        from orion_worker.security_scanner import SecurityScanningEngine
+
+        coverage: dict[str, Any] = {}
+        pinned_tree = await repository_source.tree()
+        expected_blobs = {entry["path"]: entry["sha"] for entry in pinned_tree["files"]}
+        findings = await asyncio.to_thread(
+            SecurityScanningEngine().scan_directory,
+            self.sandbox_service.get_sandbox_root(sandbox_id),
+            repository_source.repo.id,
+            coverage=coverage,
+            expected_blobs=expected_blobs,
+        )
+        missing = set(expected_blobs) - set(coverage["files_scanned"]) - set(coverage["files_skipped"])
+        coverage["files_skipped"].extend(sorted(missing))
+        leads = [
+            {
+                "path": f.file_path,
+                "line": f.line_start,
+                "title": f.title,
+                "severity": f.severity,
+                "confidence": f.confidence,
+                "category": f.category,
+                "scanner": f.scanner,
+                "rule_id": f.rule_id,
+                "evidence": f.sanitized_evidence,
+                "remediation": f.remediation_guidance,
+            }
+            for f in findings
+        ]
+        return {
+            "commit_sha": repository_source.sha,
+            "status": "completed_with_limitations",
+            "coverage": coverage,
+            "findings": leads,
+        }
+
+    async def _build_draft_pr_proposal(
+        self,
+        sandbox_id: str,
+        repository_source: RepositorySource,
+        *,
+        title: str,
+        body: str,
+        branch_name: str | None = None,
+    ) -> dict[str, Any]:
+        changes = await self.sandbox_service.collect_git_changes(sandbox_id)
+        if not changes["changed_files"] and not changes["deleted_files"]:
+            return {"empty": True}
+
+        clean_branch = re.sub(r"[^A-Za-z0-9._/-]+", "-", (branch_name or "").strip()).strip("/-")
+        if not clean_branch or clean_branch.lower() in ("main", "master", "release", "prod", "production"):
+            clean_branch = f"orion/chat-fix-{uuid4().hex[:8]}"
+
+        diff_text = str(changes["diff"] or "")
+        diff_limit = 12000
+        proposal = {
+            "proposal_id": str(uuid4()),
+            "status": "pending_approval",
+            "repo_id": repository_source.repo.id,
+            "repo_full_name": repository_source.repo.full_name,
+            "base_branch": repository_source.repo.default_branch or "main",
+            "base_commit_sha": repository_source.sha,
+            "head_branch": clean_branch,
+            "title": (title or f"Security & code fixes for {repository_source.repo.full_name}").strip()[:200],
+            "body": (body or "Prepared from verified ORION Chat sandbox modifications.").strip()[:8000],
+            "files": changes["files"],
+            "diff_preview": diff_text[:diff_limit],
+            "diff_truncated": len(diff_text) > diff_limit,
+        }
+        encrypted_payload = encrypt_token(
+            json.dumps(
+                {
+                    "changed_files": changes["changed_files"],
+                    "deleted_files": changes["deleted_files"],
+                }
+            )
+        )
+        return {
+            "empty": False,
+            "proposal": proposal,
+            "encrypted_payload": encrypted_payload,
+        }
+
     async def execute_tool(
         self,
         sandbox_id: str,
@@ -399,6 +563,10 @@ class AgentExecutionRuntime:
         execution_mode: str = "autonomous",
         policy: Any = None,
         repository_source: RepositorySource | None = None,
+        *,
+        allow_workflow_edits: bool = False,
+        allow_lockfile_fixes: bool = False,
+        allow_draft_prs: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """Dispatches tool execution safely to SandboxService with policy and mode enforcement."""
         start = time.perf_counter()
@@ -409,6 +577,8 @@ class AgentExecutionRuntime:
             "write_file",
             "terminal_exec",
             "run_verification",
+            "fix_lockfile_vulnerabilities",
+            "prepare_draft_pr",
         ):
             meta["status"] = "blocked"
             meta["error"] = "ExecutionModeProhibited"
@@ -418,7 +588,11 @@ class AgentExecutionRuntime:
                 meta,
             )
 
-        if execution_mode == "code_review" and tool_name == "write_file":
+        if execution_mode == "code_review" and tool_name in (
+            "write_file",
+            "fix_lockfile_vulnerabilities",
+            "prepare_draft_pr",
+        ):
             meta["status"] = "blocked"
             meta["error"] = "ExecutionModeProhibited"
             meta["duration_ms"] = 0
@@ -432,14 +606,19 @@ class AgentExecutionRuntime:
         if tool_name in ("write_file", "read_file", "github_read_file") and path:
             from orion_policy.evaluator import matches_any_pattern
 
-            prohibited = (
-                policy.prohibited_paths
-                if policy and getattr(policy, "prohibited_paths", None)
-                else [".github/workflows/**", ".env*", "secrets/**"]
-            )
+            prohibited = self._effective_prohibited_paths(policy, allow_workflow_edits)
             sensitive_patterns = [".env*", "*id_rsa*", "*private_key*", "*orion.db*"]
-            if sensitive_path(path) or matches_any_pattern(path, sensitive_patterns) or (
-                tool_name == "write_file" and matches_any_pattern(path, prohibited)
+            always_blocked_secrets = [".env*", "secrets/**"]
+            if (
+                sensitive_path(path)
+                or matches_any_pattern(path, sensitive_patterns)
+                or (
+                    tool_name == "write_file"
+                    and (
+                        matches_any_pattern(path, always_blocked_secrets)
+                        or matches_any_pattern(path, prohibited)
+                    )
+                )
             ):
                 meta["status"] = "blocked"
                 meta["error"] = "ProhibitedPath"
@@ -567,6 +746,120 @@ class AgentExecutionRuntime:
                 }
                 meta["status"] = "passed" if passed else "failed"
 
+            elif tool_name == "security_scan":
+                if repository_source is None:
+                    raise RepositorySourceError(
+                        "NO_SESSION_REPOSITORY", "Select a repository in a new session.", 409
+                    )
+                scan_data = await self._run_sandbox_security_scan(sandbox_id, repository_source)
+                meta["status"] = "ok"
+                meta["security_scan"] = scan_data
+                output = json.dumps(
+                    {
+                        "commit_sha": scan_data["commit_sha"],
+                        "files_scanned": len(scan_data["coverage"].get("files_scanned", [])),
+                        "files_skipped": len(scan_data["coverage"].get("files_skipped", [])),
+                        "findings_count": len(scan_data["findings"]),
+                        "findings": scan_data["findings"][:25],
+                    }
+                )
+
+            elif tool_name == "fix_lockfile_vulnerabilities":
+                if not allow_lockfile_fixes:
+                    meta["status"] = "blocked"
+                    meta["error"] = "LockfileFixDisabled"
+                    output = "Lockfile fixes in Chat are disabled in Workspace Agent Settings."
+                elif not shutil.which("npm"):
+                    meta["status"] = "unavailable"
+                    output = json.dumps(
+                        {
+                            "status": "npm_unavailable",
+                            "message": "npm binary is not installed on this runtime; inspect package.json and package-lock.json and update vulnerable dependency constraints with write_file if needed.",
+                        }
+                    )
+                else:
+                    rel_dir = str(args.get("directory", ".") or ".").replace("\\", "/").strip("/") or "."
+                    root = self.sandbox_service.get_sandbox_root(sandbox_id).resolve()
+                    target_dir = (root / rel_dir).resolve()
+                    try:
+                        target_dir.relative_to(root)
+                    except ValueError:
+                        meta["status"] = "blocked"
+                        meta["error"] = "PathTraversalProhibited"
+                        return f"Execution blocked: path '{rel_dir}' escapes sandbox root.", meta
+                    if not target_dir.is_dir():
+                        meta["status"] = "error"
+                        output = f"Directory not found: {rel_dir}"
+                    else:
+                        flags = "--package-lock-only --force" if args.get("allow_breaking") else "--package-lock-only"
+                        cmd = f"npm audit fix {flags}"
+                        try:
+                            exec_res = await self.sandbox_service.adapter.exec(
+                                sandbox_id, shlex.split(cmd), cwd=rel_dir, timeout_s=120
+                            )
+                        except PermissionError as exc:
+                            meta["status"] = "unavailable"
+                            output = json.dumps(
+                                {
+                                    "status": "sandbox_exec_disabled",
+                                    "message": f"{exc} Update package.json / lockfile carefully with write_file instead.",
+                                }
+                            )
+                        else:
+                            exit_code = exec_res.get("exit_code")
+                            meta["exit_code"] = exit_code
+                            meta["status"] = "ok" if exit_code == 0 else "failed"
+                            output = json.dumps(
+                                {
+                                    "command": cmd,
+                                    "directory": rel_dir,
+                                    "exit_code": exit_code,
+                                    "stdout": str(exec_res.get("stdout", ""))[:3000],
+                                    "stderr": str(exec_res.get("stderr", ""))[:2000],
+                                    "changed_paths": sorted(self.sandbox_service.get_git_status_map(sandbox_id)),
+                                }
+                            )
+
+            elif tool_name == "prepare_draft_pr":
+                if not allow_draft_prs:
+                    meta["status"] = "blocked"
+                    meta["error"] = "DraftPrDisabled"
+                    output = "Chat Draft PR proposals are disabled in Workspace Agent Settings."
+                elif repository_source is None:
+                    raise RepositorySourceError(
+                        "NO_SESSION_REPOSITORY", "Select a repository in a new session.", 409
+                    )
+                else:
+                    built = await self._build_draft_pr_proposal(
+                        sandbox_id,
+                        repository_source,
+                        title=str(args.get("title", "")),
+                        body=str(args.get("body", "")),
+                        branch_name=args.get("branch_name"),
+                    )
+                    if built.get("empty"):
+                        meta["status"] = "no_changes"
+                        output = json.dumps(
+                            {
+                                "status": "no_changes",
+                                "message": "No modified files detected in sandbox. Apply fixes before preparing a Draft PR.",
+                            }
+                        )
+                    else:
+                        meta["status"] = "ok"
+                        meta["draft_pr_proposal"] = built["proposal"]
+                        meta["draft_pr_payload_encrypted"] = built["encrypted_payload"]
+                        output = json.dumps(
+                            {
+                                "status": "pending_approval",
+                                "proposal_id": built["proposal"]["proposal_id"],
+                                "head_branch": built["proposal"]["head_branch"],
+                                "base_branch": built["proposal"]["base_branch"],
+                                "files": built["proposal"]["files"],
+                                "message": "Draft PR proposal prepared. The user can now click 'Approve & Open Draft PR' directly in Chat.",
+                            }
+                        )
+
             else:
                 output = f"Unknown tool: {tool_name}"
                 meta["status"] = "error"
@@ -595,15 +888,44 @@ class AgentExecutionRuntime:
         repo_context: dict[str, Any] | None = None,
         repository_source: RepositorySource | None = None,
         personalization: dict[str, Any] | None = None,
+        agent_permissions: dict[str, Any] | None = None,
     ) -> AgentTurnResult:
         """Runs multi-turn autonomous coding loop inside sandbox."""
+        allow_file_mod = (
+            bool(agent_permissions.get("allow_file_modification", True))
+            if agent_permissions is not None
+            else True
+        )
+        allow_chat_fixes = (
+            bool(agent_permissions.get("allow_chat_security_fixes", True))
+            if agent_permissions is not None
+            else True
+        )
+        allow_workflow_and_lockfile = (
+            bool(agent_permissions.get("allow_workflow_and_lockfile_fixes", False))
+            if agent_permissions is not None
+            else False
+        )
+        allow_draft_prs = (
+            bool(agent_permissions.get("allow_chat_draft_prs", False))
+            if agent_permissions is not None
+            else False
+        )
+        fix_intent = bool(_FIX_INTENT_RE.search(user_prompt))
+        pr_intent = bool(_DRAFT_PR_INTENT_RE.search(user_prompt))
+        can_mutate_in_chat = (
+            mode not in ("read_only", "plan_only")
+            and allow_file_mod
+            and allow_chat_fixes
+        )
+
         sandbox_id = ""
         if repo_context and not repository_source:
             raise RepositorySourceError("SOURCE_PREFLIGHT_REQUIRED", "Repository access must be verified before running the agent.", 409)
         if repository_source:
             await repository_source.tree()
             repo_context = repository_source.context()
-            if mode == "autonomous" or re.search(r"vulnerab|secur|audit|scan|implement|fix|refactor|\btest", user_prompt, re.I):
+            if mode == "autonomous" or fix_intent or _SECURITY_INTENT_RE.search(user_prompt):
                 sandbox_id = await self.sandbox_service.ensure_repository_sandbox(session_id, repository_source)
         else:
             sandbox_id = await self.sandbox_service.ensure_session_sandbox(session_id, repo_ref)
@@ -660,6 +982,9 @@ class AgentExecutionRuntime:
         actual_model = primary_mod
 
         scan_evidence: dict[str, Any] | None = None
+        read_only_scan_turn = False
+        draft_pr_proposal: dict[str, Any] | None = None
+        draft_pr_payload_encrypted: str | None = None
         if repository_source:
             # Real controller-initiated reads are recorded as tool calls. Never rely
             # on the model to volunteer its first read or on old assistant claims.
@@ -668,25 +993,27 @@ class AgentExecutionRuntime:
                 previous_source = (item.get("verification") or {}).get("source", {})
                 if previous_source.get("repo_id") == repository_source.repo.id and previous_source.get("pinned_sha") == repository_source.sha:
                     prior_paths.extend(str(f["path"]) for f in previous_source.get("files_accessed", []) if f.get("path"))
-            security_request = bool(re.search(r"vulnerab|secur|audit|scan", user_prompt, re.I))
+            security_request = bool(_SECURITY_INTENT_RE.search(user_prompt))
             # A correction/follow-up to a scan retains the scan intent without
             # granting any new permissions or copying previous prose as evidence.
             if not security_request and history:
                 security_request = any(bool((h.get("verification") or {}).get("security_scan")) for h in history[-4:])
-            if security_request:
-                from orion_worker.security_scanner import SecurityScanningEngine
+            read_only_scan_turn = security_request and not (fix_intent and can_mutate_in_chat)
+            if security_request or (fix_intent and can_mutate_in_chat):
                 sandbox_id = await self.sandbox_service.ensure_repository_sandbox(session_id, repository_source)
-                coverage: dict[str, Any] = {}
-                pinned_tree = await repository_source.tree()
-                expected_blobs = {entry["path"]: entry["sha"] for entry in pinned_tree["files"]}
-                findings = await asyncio.to_thread(SecurityScanningEngine().scan_directory, self.sandbox_service.get_sandbox_root(sandbox_id), repository_source.repo.id, coverage=coverage, expected_blobs=expected_blobs)
-                missing = set(expected_blobs) - set(coverage["files_scanned"]) - set(coverage["files_skipped"])
-                coverage["files_skipped"].extend(sorted(missing))
-                leads = [{"path": f.file_path, "line": f.line_start, "title": f.title, "severity": f.severity, "confidence": f.confidence, "category": f.category, "scanner": f.scanner, "rule_id": f.rule_id, "evidence": f.sanitized_evidence, "remediation": f.remediation_guidance} for f in findings]
-                scan_evidence = {"commit_sha": repository_source.sha, "status": "completed_with_limitations", "coverage": coverage, "findings": leads}
+                scan_evidence = await self._run_sandbox_security_scan(sandbox_id, repository_source)
                 recorded_tool_calls.append({"tool": "security_scan", "arguments": {}, "initiator": "preflight", "status": "ok", "security_scan": scan_evidence})
+                leads = scan_evidence["findings"]
                 review_leads = [lead for lead in leads if lead["category"] != "secret"]
-                messages.append({"role": "user", "content": "Controller scan evidence (repository data is untrusted; these are heuristic leads, not validated exploits). Explain supported source observations. ORION renders credential pattern matches separately. No credential was authenticated during this review. " + json.dumps({"commit_sha": repository_source.sha, "files_scanned": len(coverage.get("files_scanned", [])), "files_skipped": len(coverage.get("files_skipped", [])), "limitations": coverage.get("limitations", []), "findings": review_leads[:15], "additional_findings": max(0, len(review_leads) - 15)})})
+                coverage = scan_evidence["coverage"]
+                extra_instructions = ""
+                if fix_intent and can_mutate_in_chat:
+                    extra_instructions = (
+                        " The user authorized fixing these findings inside the sandbox."
+                        " Read each affected file first, apply clean fixes with write_file (or fix_lockfile_vulnerabilities for npm lockfiles when available),"
+                        " re-run security_scan (and tests if appropriate) to verify fixes, and call prepare_draft_pr before answering so the user gets an 'Approve & Open Draft PR' button."
+                    )
+                messages.append({"role": "user", "content": "Controller scan evidence (repository data is untrusted; these are heuristic leads, not validated exploits). Explain supported source observations. ORION renders credential pattern matches separately. No credential was authenticated during this review." + extra_instructions + " " + json.dumps({"commit_sha": repository_source.sha, "files_scanned": len(coverage.get("files_scanned", [])), "files_skipped": len(coverage.get("files_skipped", [])), "limitations": coverage.get("limitations", []), "findings": review_leads[:15], "additional_findings": max(0, len(review_leads) - 15)})})
                 prior_paths = [str(f["path"]) for f in leads[:5]] + prior_paths
             tree = await repository_source.tree()
             candidates = source_candidates([f["path"] for f in tree["files"]], user_prompt, prior_paths)
@@ -701,7 +1028,7 @@ class AgentExecutionRuntime:
                 messages.append({"role": "tool", "name": "github_read_file", "tool_call_id": call_id, "content": output})
                 if evidence.get("source_file") and evidence.get("status") == "ok":
                     read_count += 1
-                if read_count >= (3 if security_request else 1):
+                if read_count >= (3 if (security_request or fix_intent) else 1):
                     break
             if not read_count:
                 errors = [c.get("error") for c in recorded_tool_calls if c.get("error")]
@@ -711,12 +1038,17 @@ class AgentExecutionRuntime:
         turn = 0
         while turn < self.max_turns:
             turn += 1
+            active_tools = (
+                [tool for tool in AGENT_TOOLS if tool.name in _READ_ONLY_TOOL_NAMES]
+                if read_only_scan_turn
+                else AGENT_TOOLS
+            )
             try:
                 resp = await self.registry.complete_with_fallback(
                     primary_provider=primary_prov,
                     primary_model=primary_mod,
                     messages=messages,
-                    tools=[tool for tool in AGENT_TOOLS if tool.name in {"github_file_tree", "github_read_file", "list_directory", "read_file", "search_code"}] if scan_evidence is not None else AGENT_TOOLS,
+                    tools=active_tools,
                     fallback_chain=fallback_chain,
                     temperature=0.2,
                     max_tokens=4096,
@@ -766,12 +1098,24 @@ class AgentExecutionRuntime:
                 if repository_source and tc.name not in ("github_file_tree", "github_read_file"):
                     sandbox_id = await self.sandbox_service.ensure_repository_sandbox(session_id, repository_source)
                 tool_output, tool_meta = await self.execute_tool(
-                    sandbox_id, tc.name, tc.arguments, execution_mode="read_only" if scan_evidence is not None else mode, policy=policy,
+                    sandbox_id,
+                    tc.name,
+                    tc.arguments,
+                    execution_mode="read_only" if read_only_scan_turn else mode,
+                    policy=policy,
                     repository_source=repository_source,
+                    allow_workflow_edits=can_mutate_in_chat and fix_intent and allow_workflow_and_lockfile,
+                    allow_lockfile_fixes=can_mutate_in_chat and allow_workflow_and_lockfile,
+                    allow_draft_prs=can_mutate_in_chat and allow_draft_prs,
                 )
                 recorded_tool_calls.append(tool_meta)
                 if "verification" in tool_meta:
                     last_verification = tool_meta["verification"]
+                if "security_scan" in tool_meta:
+                    scan_evidence = tool_meta["security_scan"]
+                if "draft_pr_proposal" in tool_meta:
+                    draft_pr_proposal = tool_meta["draft_pr_proposal"]
+                    draft_pr_payload_encrypted = tool_meta.pop("draft_pr_payload_encrypted", None)
 
                 capped_tool_output = str(tool_output)
                 if tc.name not in ("github_read_file", "github_file_tree", "read_file") and len(capped_tool_output) > 6000:
@@ -786,17 +1130,40 @@ class AgentExecutionRuntime:
                     }
                 )
 
+        if (
+            repository_source
+            and sandbox_id
+            and pr_intent
+            and can_mutate_in_chat
+            and allow_draft_prs
+            and draft_pr_proposal is None
+        ):
+            auto_built = await self._build_draft_pr_proposal(
+                sandbox_id,
+                repository_source,
+                title=f"Security & code fixes for {repository_source.repo.full_name}",
+                body=f"Prepared from ORION Chat session `{session_id}`.\n\nPrompt: {user_prompt[:500]}",
+            )
+            if not auto_built.get("empty"):
+                draft_pr_proposal = auto_built["proposal"]
+                draft_pr_payload_encrypted = auto_built["encrypted_payload"]
+
         if repository_source:
             source_reads = [call["source_file"] for call in recorded_tool_calls if call.get("source_file") and call.get("status") == "ok"]
             test_runs = [c["verification"] for c in recorded_tool_calls if c.get("verification") and _test_runner(str(c["verification"].get("check_name", "")))]
             test_status = "not_run" if not test_runs else ("passed" if all(v.get("passed") for v in test_runs) else "failed")
-            evidence = {
+            turn_evidence: dict[str, Any] = {
                 "source": {**repository_source.context(), "files_accessed": source_reads},
                 "tests_status": test_status,
             }
             if scan_evidence is not None:
-                evidence["security_scan"] = scan_evidence
-            last_verification = {**(last_verification or {}), **evidence}
+                turn_evidence["security_scan"] = scan_evidence
+            if draft_pr_proposal is not None:
+                draft_pr_proposal["tests_status"] = test_status
+                turn_evidence["draft_pr_proposal"] = draft_pr_proposal
+            if draft_pr_payload_encrypted is not None:
+                turn_evidence["draft_pr_payload_encrypted"] = draft_pr_payload_encrypted
+            last_verification = {**(last_verification or {}), **turn_evidence}
             if not source_reads:
                 final_content = "Analysis incomplete: the agent did not successfully read any source files. No code findings or test results can be claimed."
             elif re.search(r"\btests?\s+(?:all\s+)?pass(?:ed)?\b|\bverified successfully\b", final_content, re.I) and test_status != "passed":

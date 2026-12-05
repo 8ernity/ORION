@@ -14,6 +14,7 @@ import {
   Search,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { getStoredActiveRepoId, setStoredActiveRepoId } from "../../lib/active-repo";
 import type {
   MessageRecord,
   ProviderInfo,
@@ -275,10 +276,15 @@ export function IDEWorkspaceShell({
         } else {
           const sessions = await api.listSessions().catch(() => []);
           if (!active) return;
-          if (sessions.length > 0) {
-            setSessionId(sessions[0].id);
-          } else if (repoList.length > 0) {
-            const targetRepo = repoList[0];
+          const storedRepoId = getStoredActiveRepoId();
+          const preferredRepo = storedRepoId ? repoList.find((r) => r.id === storedRepoId) : undefined;
+          const preferredSession = preferredRepo
+            ? sessions.find((s) => s.repo_id === preferredRepo.id)
+            : sessions[0];
+          if (preferredSession) {
+            setSessionId(preferredSession.id);
+          } else if (preferredRepo || repoList.length > 0) {
+            const targetRepo = preferredRepo || repoList[0];
             const created = await api.createSession({
               workspace_id: targetRepo.workspace_id,
               repo_id: targetRepo.id,
@@ -574,6 +580,7 @@ export function IDEWorkspaceShell({
       }
 
       setActiveRepo(repo);
+      setStoredActiveRepoId(repo.id);
       const sessions = await api.listSessions(repo.workspace_id).catch(() => []);
       const existing = sessions.find((s) => s.repo_id === repo.id);
       const targetSession =

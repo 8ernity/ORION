@@ -15,6 +15,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { getStoredActiveRepoId, pickPreferredRepoId, setStoredActiveRepoId } from "../../lib/active-repo";
 import { CIRun, RepositoryAutomation, TaskSummary } from "../../types/contracts";
 
 function statusTone(run: CIRun): string {
@@ -52,11 +53,7 @@ function CIMonitorContent() {
       const list = await api.listAutomationRepositories();
       setRepos(list);
       const requested = searchParams.get("repo");
-      const nextId =
-        list.find((r) => r.id === requested)?.id ||
-        list.find((r) => r.id === selectedRepoId)?.id ||
-        list[0]?.id ||
-        null;
+      const nextId = pickPreferredRepoId(list, requested, selectedRepoId, getStoredActiveRepoId());
       setSelectedRepoId(nextId);
       return nextId;
     } catch (err) {
@@ -101,6 +98,7 @@ function CIMonitorContent() {
 
   const handleRepoChange = async (repoId: string) => {
     setSelectedRepoId(repoId);
+    setStoredActiveRepoId(repoId);
     setMessage(null);
     await loadRuns(repoId);
   };

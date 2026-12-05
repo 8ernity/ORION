@@ -7,6 +7,7 @@ in source control; all API and worker processes must use the same store.
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import json
@@ -14,12 +15,17 @@ import os
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
 from cryptography.fernet import Fernet
+from orion_api.auth.pqc import hybrid_open, hybrid_seal
+
+_POSIX_PQC_PREFIX = b"ORIONPQ1:"
+_POSIX_PQC_DOMAIN = b"orion:setup-store:v1"
 
 
 def store_directory() -> Path:
@@ -66,24 +72,42 @@ def _dpapi(data: bytes, *, decrypt: bool) -> bytes:
         windows.kernel32.LocalFree(ctypes.cast(target.data, ctypes.c_void_p))
 
 
-def _posix_cipher() -> Fernet:
-    path = _directory() / "master.key"
+def _read_or_create_key(filename: str, generate_key: Callable[[], bytes]) -> bytes:
+    path = _directory() / filename
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        if path.stat().st_mode & 0o077:
+        if os.name != "nt" and path.stat().st_mode & 0o077:
             raise OSError("GitHub credential key permissions must be 0600.") from None
     else:
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write(Fernet.generate_key())
+            handle.write(generate_key())
             handle.flush()
             os.fsync(handle.fileno())
-    return Fernet(path.read_bytes())
+    return path.read_bytes()
+
+
+def _posix_cipher() -> Fernet:
+    return Fernet(_read_or_create_key("master.key", Fernet.generate_key))
+
+
+def _posix_pqc_root() -> bytes:
+    return _read_or_create_key("pqc_master.key", lambda: os.urandom(64))
+
+
+def _posix_encrypt(plain: bytes) -> bytes:
+    return _POSIX_PQC_PREFIX + hybrid_seal(plain, _posix_pqc_root(), _POSIX_PQC_DOMAIN)
+
+
+def _posix_decrypt(payload: bytes) -> bytes:
+    if payload.startswith(_POSIX_PQC_PREFIX):
+        return hybrid_open(payload[len(_POSIX_PQC_PREFIX) :], _posix_pqc_root(), _POSIX_PQC_DOMAIN)
+    return _posix_cipher().decrypt(payload)
 
 
 @lru_cache(maxsize=4)
 def _decode(path: str, payload: bytes) -> dict[str, str]:
-    plain = _dpapi(payload, decrypt=True) if os.name == "nt" else _posix_cipher().decrypt(payload)
+    plain = _dpapi(payload, decrypt=True) if os.name == "nt" else _posix_decrypt(payload)
     result = json.loads(plain)
     if not isinstance(result, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in result.items()
@@ -104,9 +128,13 @@ def load_credentials() -> dict[str, str]:
 def save_credentials(values: dict[str, str]) -> None:
     """Publish a complete encrypted file atomically, without replacing an App."""
     directory = _directory()
-    values = {**values, "TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode()}
+    values = {
+        **values,
+        "TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "PQC_ROOT_SECRET": base64.urlsafe_b64encode(os.urandom(64)).decode("ascii"),
+    }
     plain = json.dumps(values).encode()
-    payload = _dpapi(plain, decrypt=False) if os.name == "nt" else _posix_cipher().encrypt(plain)
+    payload = _dpapi(plain, decrypt=False) if os.name == "nt" else _posix_encrypt(plain)
     temporary = directory / f"{secrets.token_hex(16)}.tmp"
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

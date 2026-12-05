@@ -82,6 +82,9 @@ export interface WorkspaceAgentPreferences {
   retry_limits: number;
   allowed_workflows: string[];
   require_github_approval: boolean;
+  allow_chat_security_fixes?: boolean;
+  allow_chat_draft_prs?: boolean;
+  allow_workflow_and_lockfile_fixes?: boolean;
   auto_investigate_ci: boolean;
   auto_generate_patches: boolean;
 }

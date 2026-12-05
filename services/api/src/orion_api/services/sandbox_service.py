@@ -459,6 +459,46 @@ class SandboxService:
         """Computes git diff of sandbox changes."""
         return str(await self.adapter.diff(sandbox_id))
 
+    async def collect_git_changes(self, sandbox_id: str) -> dict[str, Any]:
+        """Collects unified diff plus full text contents of changed/deleted sandbox files."""
+        diff_text = await self.get_diff(sandbox_id)
+        status_map = self.get_git_status_map(sandbox_id)
+        root = self.get_sandbox_root(sandbox_id).resolve()
+
+        changed_files: dict[str, str] = {}
+        deleted_files: list[str] = []
+        files_meta: list[dict[str, str]] = []
+
+        for rel_path, badge in sorted(status_map.items()):
+            norm = rel_path.replace("\\", "/").strip("/")
+            if not norm or ".git" in norm.split("/"):
+                continue
+            if badge == "D":
+                deleted_files.append(norm)
+                files_meta.append({"path": norm, "status": "D"})
+                continue
+            target = (root / norm).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                continue
+            if not target.exists() or not target.is_file() or target.is_symlink():
+                continue
+            raw_bytes = target.read_bytes()
+            if b"\x00" in raw_bytes[:8192]:
+                raise ValueError(f"Binary file modification is not supported in Draft PRs: {norm}")
+            if len(raw_bytes) > 2 * 1024 * 1024:
+                raise ValueError(f"Changed file exceeds 2 MB Draft PR limit: {norm}")
+            changed_files[norm] = raw_bytes.decode("utf-8", errors="replace")
+            files_meta.append({"path": norm, "status": badge})
+
+        return {
+            "changed_files": changed_files,
+            "deleted_files": deleted_files,
+            "files": files_meta,
+            "diff": diff_text,
+        }
+
     async def exec_command(
         self, sandbox_id: str, command: str, cwd: str = "", timeout_s: int = 60
     ) -> dict[str, Any]:

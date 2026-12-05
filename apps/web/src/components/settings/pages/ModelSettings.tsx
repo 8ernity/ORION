@@ -254,7 +254,7 @@ export function ModelSettings({ highlightId }: { highlightId?: string | null }) 
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection title="Provider Credentials" description="API keys are encrypted at rest with Fernet and never returned in plaintext.">
+      <SettingsSection title="Provider Credentials" description="API keys are encrypted at rest with post-quantum hybrid ML-KEM-768 + X25519 + AES-256-GCM and never returned in plaintext.">
         {/* Search & Category Filter */}
         <div className="mb-3 space-y-2">
           <div className="flex flex-wrap items-center gap-2">

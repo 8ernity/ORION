@@ -223,6 +223,25 @@ export interface SessionSummary {
   updated_at: string;
 }
 
+export interface ChatDraftPrProposal {
+  proposal_id: string;
+  status: "pending_approval" | "opened" | "rejected";
+  repo_id?: string;
+  repo_full_name: string;
+  base_branch: string;
+  base_commit_sha?: string;
+  head_branch: string;
+  title: string;
+  body?: string;
+  files: Array<{ path: string; status: string }>;
+  diff_preview?: string;
+  diff_truncated?: boolean;
+  tests_status?: string;
+  pr_number?: number | null;
+  pr_url?: string | null;
+  commit_sha?: string | null;
+}
+
 export interface MessageRecord {
   id: string;
   session_id: string;
@@ -230,7 +249,7 @@ export interface MessageRecord {
   content: string;
   reasoning_content?: string | null;
   tool_call_json?: { tool?: string; exit_code?: number; arguments?: Record<string, unknown>; calls?: unknown[] } | null;
-  verification_json?: Record<string, unknown> | null;
+  verification_json?: (Record<string, unknown> & { draft_pr_proposal?: ChatDraftPrProposal }) | null;
   created_at: string;
 }
 
