@@ -275,3 +275,79 @@ async def test_provider_registry_fallback_bounds_timeout() -> None:
     assert len(observed_timeouts) == 1
     # Bounded to 15.0s even though caller asked for 60.0s
     assert observed_timeouts[0] == 15.0
+
+
+@pytest.mark.asyncio
+async def test_gemini_fetch_remote_models_filters_and_ranks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gemini discovery keeps generateContent text/tool models and drops TTS/image/robotics variants."""
+    payload = {
+        "models": [
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-argon", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3-pro-image", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-robotics-er-2-preview", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+        ]
+    }
+
+    async def mock_get(*args: Any, **kwargs: Any) -> httpx.Response:
+        req = httpx.Request("GET", "https://generativelanguage.googleapis.com/v1beta/models")
+        return httpx.Response(200, json=payload, request=req)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+
+    adapter = GeminiAdapter(api_key="test-gemini-key")
+    discovered = await adapter.fetch_remote_models()
+
+    assert discovered == ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-argon"]
+
+
+def test_gemini_format_request_uses_native_function_calls() -> None:
+    """Assistant tool calls and tool responses map to Gemini functionCall/functionResponse parts."""
+    adapter = GeminiAdapter(api_key="test-gemini-key")
+    payload = adapter._format_request(
+        messages=[
+            {"role": "user", "content": "Inspect app.py"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "thought_signature": "sig-123",
+                        "function": {"name": "read_file", "arguments": '{"path": "app.py"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "name": "read_file", "tool_call_id": "call_1", "content": "ok = True"},
+            {"role": "user", "content": "Summarize it warmly"},
+        ],
+        tools=None,
+        temperature=0.2,
+        max_tokens=1024,
+    )
+
+    contents = payload["contents"]
+    assert contents[1]["role"] == "model"
+    assert contents[1]["parts"][0]["functionCall"] == {"name": "read_file", "args": {"path": "app.py"}}
+    assert contents[1]["parts"][0]["thoughtSignature"] == "sig-123"
+    assert contents[2]["role"] == "user"
+    assert contents[2]["parts"][0]["functionResponse"] == {"name": "read_file", "response": {"result": "ok = True"}}
+    assert contents[2]["parts"][1] == {"text": "Summarize it warmly"}
+
+
+def test_gemini_catalog_includes_latest_models() -> None:
+    """Static catalog exposes current Gemini 3.x and 4.x models alongside 2.5 series."""
+    from orion_orchestrator.providers.catalog import get_provider_spec
+
+    spec = get_provider_spec("gemini")
+    assert spec is not None
+    ids = [m.id for m in spec.models]
+    assert "gemini-3.8-flash" in ids
+    assert "gemini-4-argon" in ids
+    assert "gemini-2.5-flash" in ids

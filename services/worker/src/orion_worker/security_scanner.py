@@ -1205,6 +1205,18 @@ class SecurityScanningEngine:
 
         if run_external_tools and changed_files_only is None:
             all_findings.extend(self._run_external_tools(repo_root, enabled, cov))
+        elif not run_external_tools:
+            cov["tools"] = {
+                "orion-secret-patterns": {"status": "completed" if "secrets" in enabled else "skipped", "kind": "heuristic"},
+                "native-ast": {"status": "completed" if "sast" in enabled else "skipped", "kind": "ast"},
+                "native-heuristic": {"status": "completed" if "sast" in enabled else "skipped", "kind": "heuristic"},
+                "orion-dependency-heuristic": {"status": "completed" if "sca" in enabled else "skipped", "kind": "heuristic"},
+                "orion-workflow-analyzer": {"status": "completed" if "workflows" in enabled else "skipped", "kind": "heuristic"},
+                "gitleaks": {"status": "skipped", "reason": "interactive_chat_fast_mode"},
+                "semgrep": {"status": "skipped", "reason": "interactive_chat_fast_mode"},
+                "pip-audit": {"status": "skipped", "reason": "interactive_chat_fast_mode"},
+                "npm-audit": {"status": "skipped", "reason": "interactive_chat_fast_mode"},
+            }
 
         return all_findings
 

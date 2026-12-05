@@ -114,7 +114,7 @@ class ProviderRegistry:
         self.register(
             GeminiAdapter(
                 api_key=gemini_key,
-                default_model="gemini-3.1-flash-lite",
+                default_model="gemini-3.8-flash",
             )
         )
 

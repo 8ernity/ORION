@@ -26,6 +26,15 @@ import { ChatComposer, AttachedContextFile } from "../components/chat/ChatCompos
 import { ChatWorkSwitcher } from "../components/chat/ChatWorkSwitcher";
 import { ConversationMessage } from "../components/chat/ConversationMessage";
 
+function readStoredActiveRepoId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage?.getItem("orion_active_repo_id") || null;
+  } catch {
+    return null;
+  }
+}
+
 function OrionHomeContent() {
   const searchParams = useSearchParams();
   const sessionQueryId = searchParams.get("session");
@@ -42,14 +51,7 @@ function OrionHomeContent() {
   }, [activeTab]);
   const [prompt, setPrompt] = useState("");
   const [chosenModel, setModel] = useState<string | null>(null);
-  const [chosenRepo, setSelectedRepo] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return window.localStorage?.getItem("orion_active_repo_id") || null;
-    } catch {
-      return null;
-    }
-  });
+  const [chosenRepo, setSelectedRepo] = useState<string | null>(() => readStoredActiveRepoId());
   const [repos, setRepos] = useState<RepositorySummary[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const validChosenRepo =
@@ -66,10 +68,12 @@ function OrionHomeContent() {
   const model =
     chosenModel ||
     preferences?.personalization.default_model ||
-    (configured ? `${configured.name}:${configured.models[0]}` : "gemini:gemini-3.1-flash-lite");
+    (configured ? `${configured.name}:${configured.models[0]}` : "gemini:gemini-3.8-flash");
 
   const [submitting, setSubmitting] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
+  const [pendingStartedAt, setPendingStartedAt] = useState<number | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [showContextPopover, setShowContextPopover] = useState(false);
 
@@ -165,6 +169,10 @@ function OrionHomeContent() {
       setCurrentSessionId(null);
       setCurrentSession(null);
       setMessages([]);
+      const stored = readStoredActiveRepoId();
+      if (stored) {
+        setSelectedRepo(stored);
+      }
     });
     return () => cancelAnimationFrame(frame);
   }, [sessionQueryId]);
@@ -179,6 +187,7 @@ function OrionHomeContent() {
       setMessages([]);
       setPrompt("");
       setError(null);
+      setSelectedRepo(readStoredActiveRepoId());
       if (typeof window !== "undefined") {
         window.history.pushState(null, "", "/");
       }
@@ -204,9 +213,12 @@ function OrionHomeContent() {
 
     const handleActiveRepoChanged = (e: Event) => {
       const custom = e as CustomEvent<{ repoId?: string }>;
-      const nextId = custom.detail?.repoId;
-      if (nextId) {
-        setSelectedRepo(nextId);
+      setSelectedRepo(custom.detail?.repoId || null);
+    };
+
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === "orion_active_repo_id") {
+        setSelectedRepo(e.newValue || null);
       }
     };
 
@@ -215,14 +227,29 @@ function OrionHomeContent() {
     window.addEventListener("orion:set-mode", handleSetModeEvent);
     window.addEventListener("orion:toggle-mode", handleToggleModeEvent);
     window.addEventListener("orion:active-repo-changed", handleActiveRepoChanged);
+    window.addEventListener("storage", handleStorageChange);
     return () => {
       window.removeEventListener("orion:new-task", handleNewTaskEvent);
       window.removeEventListener("orion:session-selected", handleSessionSelectedEvent);
       window.removeEventListener("orion:set-mode", handleSetModeEvent);
       window.removeEventListener("orion:toggle-mode", handleToggleModeEvent);
       window.removeEventListener("orion:active-repo-changed", handleActiveRepoChanged);
+      window.removeEventListener("storage", handleStorageChange);
     };
   }, []);
+
+  // Live elapsed counter while waiting for a new or follow-up response
+  useEffect(() => {
+    if (pendingStartedAt === null) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - pendingStartedAt) / 1000)));
+    }, 250);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [pendingStartedAt]);
 
   // Preserve reading position when scrolled up; auto-scroll only when near bottom
   useEffect(() => {
@@ -296,6 +323,18 @@ function OrionHomeContent() {
         if (selectedRepo && !activeRepository) {
           throw new Error("The selected repository is no longer available. Select an authorized repository.");
         }
+        const startedAt = Date.now();
+        const optimisticUserMsg: MessageRecord = {
+          id: `temp-user-${startedAt}`,
+          session_id: "pending",
+          role: "user",
+          content: textToSubmit,
+          created_at: new Date(startedAt).toISOString(),
+        };
+        setMessages([optimisticUserMsg]);
+        if (!customPrompt) setPrompt("");
+        setElapsedSeconds(0);
+        setPendingStartedAt(startedAt);
         setSubmitting(true);
         const session = await api.createSession({
           title: textToSubmit.split("\n")[0].slice(0, 48) || "New Task",
@@ -310,34 +349,73 @@ function OrionHomeContent() {
         setCurrentSessionId(session.id);
         setCurrentSession(session);
         const initialMsgs = await api.listMessages(session.id);
-        setMessages(initialMsgs);
+        const elapsedMs = Date.now() - startedAt;
+        setMessages(
+          initialMsgs.map((item, idx) =>
+            idx === initialMsgs.length - 1 &&
+            item.role === "assistant" &&
+            typeof item.verification_json?.duration_ms !== "number"
+              ? {
+                  ...item,
+                  verification_json: {
+                    ...(item.verification_json || {}),
+                    duration_ms: elapsedMs,
+                  },
+                }
+              : item,
+          ),
+        );
 
         if (typeof window !== "undefined") {
           window.history.pushState(null, "", `/?session=${session.id}`);
           window.dispatchEvent(new CustomEvent("orion:session-created", { detail: session }));
           window.dispatchEvent(new CustomEvent("orion:session-selected", { detail: { sessionId: session.id } }));
         }
-        setPrompt("");
+        setPendingStartedAt(null);
         setSubmitting(false);
       } else {
+        const startedAt = Date.now();
         const optimisticUserMsg: MessageRecord = {
-          id: `temp-${Date.now()}`,
+          id: `temp-${startedAt}`,
           session_id: currentSessionId,
           role: "user",
           content: textToSubmit,
-          created_at: new Date().toISOString(),
+          created_at: new Date(startedAt).toISOString(),
         };
         setMessages((prev) => [...prev, optimisticUserMsg]);
-        setPrompt("");
+        if (!customPrompt) setPrompt("");
+        setElapsedSeconds(0);
+        setPendingStartedAt(startedAt);
         setSendingMessage(true);
 
         await api.postMessage(currentSessionId, textToSubmit);
         const updatedMsgs = await api.listMessages(currentSessionId);
-        setMessages(updatedMsgs);
+        const elapsedMs = Date.now() - startedAt;
+        setMessages(
+          updatedMsgs.map((item, idx) =>
+            idx === updatedMsgs.length - 1 &&
+            item.role === "assistant" &&
+            typeof item.verification_json?.duration_ms !== "number"
+              ? {
+                  ...item,
+                  verification_json: {
+                    ...(item.verification_json || {}),
+                    duration_ms: elapsedMs,
+                  },
+                }
+              : item,
+          ),
+        );
+        setPendingStartedAt(null);
         setSendingMessage(false);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to process request");
+      if (!currentSessionId) {
+        setMessages([]);
+        if (!customPrompt) setPrompt(textToSubmit);
+      }
+      setPendingStartedAt(null);
       setSubmitting(false);
       setSendingMessage(false);
     }
@@ -396,9 +474,8 @@ function OrionHomeContent() {
     const parts = model.split(":");
     const modelName = parts[1] || "";
     if (!modelName) return "Auto";
-    if (modelName.includes("gemini-2.0-flash") || modelName.includes("gemini-2.5-flash")) return "Auto";
     const short = modelName.split("/").pop() || modelName;
-    return short.length > 16 ? `${short.slice(0, 14)}…` : short;
+    return short.length > 20 ? `${short.slice(0, 18)}…` : short;
   };
 
   if (activeTab === "work") {
@@ -413,7 +490,15 @@ function OrionHomeContent() {
     );
   }
 
-  const hasConversation = Boolean(currentSessionId && messages.length > 0);
+  const hasConversation = Boolean(messages.length > 0 && (currentSessionId || submitting));
+  const thinkingStageLabel =
+    elapsedSeconds < 2
+      ? "Connecting to workspace…"
+      : elapsedSeconds < 6
+        ? activeRepoId
+          ? "Inspecting repository & running checks…"
+          : "Reviewing workspace context…"
+        : "Analyzing results & preparing answer…";
 
   return (
     <div
@@ -556,12 +641,28 @@ function OrionHomeContent() {
               ))}
 
               {(submitting || sendingMessage) && (
-                <div className="flex items-center gap-3 text-[13px] py-1" style={{ color: "var(--orion-text-secondary)" }}>
-                  <span
-                    className="inline-block h-2 w-2 rounded-full animate-ping"
-                    style={{ backgroundColor: "var(--orion-accent)" }}
-                  />
-                  <span>ORION is reasoning...</span>
+                <div className="flex items-start gap-3.5 py-1 text-[13px]" style={{ color: "var(--orion-text-secondary)" }}>
+                  <div
+                    className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border"
+                    style={{
+                      backgroundColor: "var(--orion-surface)",
+                      borderColor: "var(--orion-border)",
+                    }}
+                  >
+                    <span
+                      className="inline-block h-2 w-2 rounded-full animate-ping"
+                      style={{ backgroundColor: "var(--orion-accent)" }}
+                    />
+                  </div>
+                  <div className="space-y-1 pt-0.5">
+                    <div className="flex items-center gap-2 font-medium" style={{ color: "var(--orion-text)" }}>
+                      <span className="animate-pulse">Thinking…</span>
+                      <span className="font-mono text-[11.5px] opacity-75" style={{ color: "var(--orion-text-secondary)" }}>
+                        {elapsedSeconds}s
+                      </span>
+                    </div>
+                    <div className="text-[12px] opacity-80">{thinkingStageLabel}</div>
+                  </div>
                 </div>
               )}
 

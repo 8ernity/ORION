@@ -248,8 +248,17 @@ export interface MessageRecord {
   role: "user" | "assistant" | "system" | "tool";
   content: string;
   reasoning_content?: string | null;
-  tool_call_json?: { tool?: string; exit_code?: number; arguments?: Record<string, unknown>; calls?: unknown[] } | null;
-  verification_json?: (Record<string, unknown> & { draft_pr_proposal?: ChatDraftPrProposal }) | null;
+  tool_call_json?: { tool?: string; exit_code?: number; arguments?: Record<string, unknown>; calls?: unknown[]; count?: number } | null;
+  verification_json?: (Record<string, unknown> & {
+    duration_ms?: number;
+    tests_status?: string;
+    source?: { full_name?: string; pinned_sha?: string; files_accessed?: Array<{ path?: string }> };
+    security_scan?: {
+      coverage?: { files_scanned?: string[]; files_skipped?: string[] };
+      findings?: Array<{ severity?: string; title?: string; path?: string; line?: number; scanner?: string }>;
+    };
+    draft_pr_proposal?: ChatDraftPrProposal;
+  }) | null;
   created_at: string;
 }
 

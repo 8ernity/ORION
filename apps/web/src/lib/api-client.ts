@@ -284,7 +284,7 @@ export class OrionApiClient {
     const opts: RequestInit = {
       ...init,
       credentials: "include",
-      signal: init?.signal ?? AbortSignal.timeout(90000),
+      signal: init?.signal ?? AbortSignal.timeout(180000),
       headers,
     };
     let response: Response;

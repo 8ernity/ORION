@@ -19,6 +19,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../../lib/api-client";
+import { getStoredActiveRepoId, pickPreferredRepoId, setStoredActiveRepoId } from "../../lib/active-repo";
 import { RepositoryAutomation } from "../../types/contracts";
 
 const WORKFLOWS = [
@@ -116,11 +117,7 @@ function AutomationContent() {
       const list = await api.listAutomationRepositories();
       setRepos(list);
       const requested = preferredId || searchParams.get("repo");
-      const nextId =
-        list.find((r) => r.id === requested)?.id ||
-        list.find((r) => r.id === selectedId)?.id ||
-        list[0]?.id ||
-        null;
+      const nextId = pickPreferredRepoId(list, requested, selectedId, getStoredActiveRepoId());
       setSelectedId(nextId);
       const nextRepo = list.find((r) => r.id === nextId);
       setDraft(nextRepo ? toEditable(nextRepo) : null);
@@ -139,6 +136,7 @@ function AutomationContent() {
 
   const selectRepo = (repo: RepositoryAutomation) => {
     setSelectedId(repo.id);
+    setStoredActiveRepoId(repo.id);
     setDraft(toEditable(repo));
     setMessage(null);
   };

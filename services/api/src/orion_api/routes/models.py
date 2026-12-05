@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import socket
@@ -135,6 +136,39 @@ async def list_providers(
             cred_rows[row.provider.lower()] = row
 
     scope_key = sorted(target_ws_ids)[0] if target_ws_ids else user.id
+
+    # Warm remote model discovery once per cache TTL for configured providers outside tests
+    app_env = get_settings().app_env
+    if app_env != "test" and target_ws_ids and cred_rows:
+        cold_specs = [
+            spec
+            for spec in PROVIDER_SPECS
+            if spec.provider_id in cred_rows
+            and spec.supports_discovery
+            and get_cached_discovered_models(spec.provider_id, scope_key) is None
+        ]
+        if cold_specs:
+            try:
+                ws_creds = await load_workspace_provider_credentials(db, sorted(target_ws_ids)[0])
+                temp_reg = build_workspace_registry(ws_creds)
+
+                async def _warm_one(spec_obj: Any) -> None:
+                    adapter = temp_reg.get(spec_obj.provider_id)
+                    static_ids = [m.id for m in spec_obj.models]
+                    if adapter is None or not hasattr(adapter, "fetch_remote_models"):
+                        cache_discovered_models(spec_obj.provider_id, scope_key, static_ids)
+                        return
+                    try:
+                        live = await asyncio.wait_for(adapter.fetch_remote_models(), timeout=3.0)
+                        merged = list(dict.fromkeys([*live, *static_ids]))
+                        cache_discovered_models(spec_obj.provider_id, scope_key, merged)
+                    except Exception:
+                        cache_discovered_models(spec_obj.provider_id, scope_key, static_ids)
+
+                await asyncio.gather(*(_warm_one(s) for s in cold_specs))
+            except Exception as exc:
+                logger.debug("Auto model discovery warmup skipped: %s", type(exc).__name__)
+
     results: list[ProviderInfo] = []
     for spec in PROVIDER_SPECS:
         cred_row = cred_rows.get(spec.provider_id)

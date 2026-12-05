@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Cpu,
   ExternalLink,
   GitPullRequest,
   Loader2,
@@ -23,61 +22,153 @@ interface ConversationMessageProps {
   onMessageUpdated?: (updated: MessageRecord) => void;
 }
 
+function formatWorkedDuration(durationMs?: number): string | null {
+  if (typeof durationMs !== "number" || Number.isNaN(durationMs) || durationMs < 0) {
+    return null;
+  }
+  if (durationMs < 1000) return "<1s";
+  const totalSeconds = Math.round(durationMs / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function summarizeActivity(message: MessageRecord): {
+  headerLabel: string;
+  subtitle: string | null;
+  accessedFiles: string[];
+  findingsCount: number | null;
+  scannedCount: number | null;
+  testsStatus: string | null;
+} {
+  const ver = message.verification_json;
+  const tool = message.tool_call_json;
+  const worked = formatWorkedDuration(ver?.duration_ms);
+  const accessedFiles = (ver?.source?.files_accessed || [])
+    .map((f) => f.path)
+    .filter((p): p is string => Boolean(p));
+  const scannedCount = ver?.security_scan?.coverage?.files_scanned?.length ?? null;
+  const findingsCount = ver?.security_scan?.findings?.length ?? null;
+  const testsStatus = ver?.tests_status ?? null;
+
+  const parts: string[] = [];
+  if (scannedCount !== null) {
+    parts.push(`Scanned ${scannedCount} files`);
+  }
+  if (accessedFiles.length > 0) {
+    parts.push(
+      accessedFiles.length === 1
+        ? `Read ${accessedFiles[0]}`
+        : `Read ${accessedFiles.length} files`,
+    );
+  }
+  if (ver?.draft_pr_proposal) {
+    parts.push("Prepared Draft PR");
+  } else if (tool?.tool && scannedCount === null && accessedFiles.length === 0) {
+    parts.push(`Ran ${tool.tool}`);
+  }
+
+  return {
+    headerLabel: worked ? `Worked for ${worked}` : "Activity details",
+    subtitle: parts.length > 0 ? parts.join(" · ") : null,
+    accessedFiles,
+    findingsCount,
+    scannedCount,
+    testsStatus,
+  };
+}
+
 function AgentActivityPanel({ message }: { message: MessageRecord }) {
   const [expanded, setExpanded] = useState(false);
   const hasReasoning = Boolean(message.reasoning_content);
   const hasTool = Boolean(message.tool_call_json);
-  if (!hasReasoning && !hasTool) return null;
+  const summary = summarizeActivity(message);
+  if (!hasReasoning && !hasTool && !summary.subtitle && !message.verification_json?.duration_ms) {
+    return null;
+  }
 
   const tool = message.tool_call_json;
   const exitOk = tool?.exit_code === 0;
 
   return (
-    <div
-      className="mb-3 rounded-xl border text-[12.5px]"
-      style={{
-        backgroundColor: "var(--orion-surface)",
-        borderColor: "var(--orion-border)",
-      }}
-    >
+    <div className="mb-2.5 text-[12.5px]">
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between px-3 py-2 text-left transition hover:bg-[var(--orion-surface-hover)] rounded-xl cursor-pointer focus:outline-none focus-visible:ring-2"
+        className="group flex flex-col items-start gap-1 text-left cursor-pointer focus:outline-none focus-visible:ring-2 rounded-md py-0.5"
         style={{ color: "var(--orion-text-secondary)" }}
       >
-        <span className="flex items-center gap-2 truncate">
-          {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
-          {hasTool ? (
-            <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-[#D4A557]" />
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium transition group-hover:text-[var(--orion-text)]">
+          <span>{summary.headerLabel}</span>
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 opacity-75" />
           ) : (
-            <Cpu className="h-3.5 w-3.5 shrink-0" />
+            <ChevronRight className="h-3.5 w-3.5 opacity-75" />
           )}
-          <span className="font-medium" style={{ color: "var(--orion-text)" }}>
-            {hasTool ? `Tool execution: ${tool?.tool}` : "Agent reasoning & plan"}
-          </span>
+          {tool?.exit_code !== undefined && (
+            <span
+              className={`ml-1 rounded px-1.5 py-0.5 font-mono text-[10.5px] ${
+                exitOk ? "bg-[#4CAF74]/15 text-[#4CAF74]" : "bg-[#D96B6B]/15 text-[#D96B6B]"
+              }`}
+            >
+              exit {tool.exit_code}
+            </span>
+          )}
         </span>
-        {tool?.exit_code !== undefined && (
-          <span
-            className={`ml-2 shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] ${
-              exitOk ? "bg-[#4CAF74]/15 text-[#4CAF74]" : "bg-[#D96B6B]/15 text-[#D96B6B]"
-            }`}
-          >
-            exit {tool.exit_code}
+        {summary.subtitle && (
+          <span className="inline-flex items-center gap-1.5 text-[12px] opacity-80">
+            <TerminalIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />
+            <span>{summary.subtitle}</span>
           </span>
         )}
       </button>
 
       {expanded && (
         <div
-          className="border-t px-3.5 py-3 space-y-2.5 select-text"
-          style={{ borderColor: "var(--orion-border)" }}
+          className="mt-2 rounded-xl border px-3.5 py-3 space-y-2.5 select-text"
+          style={{
+            backgroundColor: "var(--orion-surface)",
+            borderColor: "var(--orion-border)",
+          }}
         >
+          {(summary.accessedFiles.length > 0 || summary.scannedCount !== null || summary.testsStatus) && (
+            <div className="space-y-1 text-[11.5px]" style={{ color: "var(--orion-text-secondary)" }}>
+              {summary.scannedCount !== null && (
+                <div>
+                  Security scan: <span style={{ color: "var(--orion-text)" }}>{summary.scannedCount}</span> text files inspected
+                  {summary.findingsCount !== null ? ` (${summary.findingsCount} potential leads)` : ""}
+                </div>
+              )}
+              {summary.testsStatus && (
+                <div>
+                  Tests: <span className="font-mono" style={{ color: "var(--orion-text)" }}>{summary.testsStatus}</span>
+                </div>
+              )}
+              {summary.accessedFiles.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {summary.accessedFiles.map((filePath) => (
+                    <span
+                      key={filePath}
+                      className="rounded border px-1.5 py-0.5 font-mono text-[11px]"
+                      style={{
+                        backgroundColor: "var(--orion-bg)",
+                        borderColor: "var(--orion-border)",
+                        color: "var(--orion-text)",
+                      }}
+                    >
+                      {filePath}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {hasReasoning && (
             <div>
               <div className="mb-1 text-[11px] font-medium" style={{ color: "var(--orion-text-secondary)" }}>
-                Reasoning & Plan
+                Reasoning & Steps
               </div>
               <div
                 className="font-mono text-[11.5px] whitespace-pre-wrap leading-relaxed"
@@ -90,7 +181,7 @@ function AgentActivityPanel({ message }: { message: MessageRecord }) {
           {tool && (
             <div>
               <div className="mb-1 text-[11px] font-medium" style={{ color: "var(--orion-text-secondary)" }}>
-                Tool Arguments
+                {tool.count && tool.count > 1 ? `Executed Tools (${tool.count})` : `Tool: ${tool.tool || "execution"}`}
               </div>
               <pre
                 className="overflow-x-auto rounded-lg border p-2 font-mono text-[11.5px] leading-relaxed"

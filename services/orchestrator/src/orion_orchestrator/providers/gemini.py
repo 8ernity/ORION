@@ -21,10 +21,36 @@ from orion_orchestrator.providers.base import (
 )
 
 GEMINI_COST_RATES: dict[str, tuple[float, float]] = {
+    "gemini-3.8-flash": (0.15, 0.60),
+    "gemini-3.7-flash": (0.15, 0.60),
+    "gemini-3.6-flash": (0.15, 0.60),
+    "gemini-3.5-flash": (0.15, 0.60),
+    "gemini-3.5-flash-lite": (0.075, 0.30),
+    "gemini-4-argon": (0.25, 1.00),
+    "gemini-4-carbon": (0.25, 1.00),
+    "gemini-4-hydrogen": (0.25, 1.00),
+    "gemini-4-neon": (0.25, 1.00),
+    "gemini-3.1-pro-preview": (1.25, 5.00),
+    "gemini-3.1-flash-lite-preview": (0.075, 0.30),
+    "gemini-3.1-flash-lite": (0.075, 0.30),
+    "gemini-3-flash-preview": (0.15, 0.60),
+    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.5-pro": (1.25, 5.00),
+    "gemini-2.5-flash-lite": (0.075, 0.30),
     "gemini-2.0-flash": (0.10, 0.40),
     "gemini-1.5-flash": (0.075, 0.30),
     "gemini-1.5-pro": (1.25, 5.00),
 }
+
+_EXCLUDED_DISCOVERY_MARKERS = (
+    "-tts",
+    "-image",
+    "nano-banana",
+    "transcribe",
+    "robotics",
+    "computer-use",
+    "embedding",
+)
 
 
 class GeminiAdapter:
@@ -33,8 +59,8 @@ class GeminiAdapter:
     def __init__(
         self,
         api_key: str | None = None,
-        default_model: str = "gemini-3.1-flash-lite",
-        timeout_s: float = 12.0,
+        default_model: str = "gemini-3.8-flash",
+        timeout_s: float = 30.0,
     ) -> None:
         self.name = "gemini"
         self.api_key = api_key or ""
@@ -116,26 +142,40 @@ class GeminiAdapter:
                 tool_calls = m.get("tool_calls") or []
                 for tc in tool_calls:
                     fn = tc.get("function", {})
-                    fn_name = fn.get("name", "")
-                    fn_args = fn.get("arguments", "{}")
-                    parts.append({"text": f"[Action: {fn_name}({fn_args})]"})
+                    fn_name = str(fn.get("name", "") or "")
+                    raw_args = fn.get("arguments", "{}")
+                    if isinstance(raw_args, dict):
+                        parsed_args: dict[str, Any] = raw_args
+                    else:
+                        try:
+                            loaded = json.loads(str(raw_args or "{}"))
+                            parsed_args = loaded if isinstance(loaded, dict) else {"value": loaded}
+                        except json.JSONDecodeError:
+                            parsed_args = {}
+                    fc_part: dict[str, Any] = {"functionCall": {"name": fn_name, "args": parsed_args}}
+                    if isinstance(tc, dict) and tc.get("thought_signature"):
+                        fc_part["thoughtSignature"] = tc["thought_signature"]
+                    parts.append(fc_part)
                 if parts:
-                    contents.append({"role": "model", "parts": parts})
+                    if contents and contents[-1]["role"] == "model":
+                        contents[-1]["parts"].extend(parts)
+                    else:
+                        contents.append({"role": "model", "parts": parts})
             elif role == "tool":
-                tool_name = m.get("name", "unknown_tool")
+                tool_name = str(m.get("name", "unknown_tool") or "unknown_tool")
                 tool_text = str(content)
                 if len(tool_text) > 8000:
                     tool_text = tool_text[:8000] + "\n...[truncated]"
-                contents.append(
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "text": f"[Tool Result for {tool_name}]:\n{tool_text}"
-                            }
-                        ],
-                    }
-                )
+                fn_part = {"functionResponse": {"name": tool_name, "response": {"result": tool_text}}}
+                if contents and contents[-1]["role"] == "user":
+                    contents[-1]["parts"].append(fn_part)
+                else:
+                    contents.append({"role": "user", "parts": [fn_part]})
+                continue
+
+            if role in ("user", "human") and len(contents) >= 2 and contents[-2]["role"] == "user":
+                last_parts = contents.pop()["parts"]
+                contents[-1]["parts"].extend(last_parts)
 
         payload: dict[str, Any] = {
             "contents": contents,
@@ -205,9 +245,10 @@ class GeminiAdapter:
                         fc = part["functionCall"]
                         tool_calls.append(
                             ToolCall(
-                                id=f"call_{len(tool_calls)}",
+                                id=str(fc.get("id") or f"call_{len(tool_calls)}"),
                                 name=fc.get("name", ""),
                                 arguments=fc.get("args", {}),
+                                thought_signature=part.get("thoughtSignature"),
                             )
                         )
 
@@ -283,9 +324,10 @@ class GeminiAdapter:
                             fc = part["functionCall"]
                             delta_tools.append(
                                 ToolCall(
-                                    id=f"call_{len(delta_tools)}",
+                                    id=str(fc.get("id") or f"call_{len(delta_tools)}"),
                                     name=fc.get("name", ""),
                                     arguments=fc.get("args", {}),
+                                    thought_signature=part.get("thoughtSignature"),
                                 )
                             )
 
@@ -306,12 +348,25 @@ class GeminiAdapter:
             res = await client.get(f"{self.base_url}/models", headers=self._get_headers())
             res.raise_for_status()
             data = res.json()
-            ids = [
-                str(m.get("name", "")).replace("models/", "")
-                for m in data.get("models", [])
-                if isinstance(m, dict) and m.get("name") and "gemini" in str(m.get("name", "")).lower()
-            ]
-            return ids or self.discover_models()
+            ids: list[str] = []
+            for m in data.get("models", []):
+                if not isinstance(m, dict) or not m.get("name"):
+                    continue
+                model_id = str(m["name"]).replace("models/", "")
+                low = model_id.lower()
+                if "gemini" not in low:
+                    continue
+                methods = m.get("supportedGenerationMethods")
+                if isinstance(methods, list) and "generateContent" not in methods:
+                    continue
+                if any(marker in low for marker in _EXCLUDED_DISCOVERY_MARKERS):
+                    continue
+                ids.append(model_id)
+            if not ids:
+                return self.discover_models()
+            curated = self.discover_models()
+            rank = {m: idx for idx, m in enumerate(curated)}
+            return sorted(dict.fromkeys(ids), key=lambda m: (rank.get(m, len(curated)), m))
 
     async def test_connection(self, model: str | None = None) -> bool:
         try:
@@ -329,8 +384,21 @@ class GeminiAdapter:
     def discover_models(self) -> list[str]:
         return [
             "gemini-3.1-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
             "gemini-3.8-flash",
+            "gemini-3.7-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-3-flash-preview",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash-lite",
             "gemini-flash-latest",
+            "gemini-pro-latest",
         ]

@@ -392,7 +392,7 @@ export function ChatComposer({
 
               {isModelMenuOpen && (
                 <div
-                  className="absolute right-0 bottom-full mb-2.5 w-64 rounded-xl border shadow-2xl py-1.5 z-50 max-h-72 overflow-y-auto"
+                  className="absolute right-0 bottom-full mb-2.5 w-72 rounded-xl border shadow-2xl py-1.5 z-50 max-h-80 overflow-y-auto"
                   style={{
                     backgroundColor: "var(--orion-surface)",
                     borderColor: "var(--orion-border)",
