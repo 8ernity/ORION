@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import tarfile
+from collections.abc import AsyncGenerator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ from orion_api.db.models import (
 from orion_api.services import sandbox_service
 from orion_api.services.sandbox_service import SandboxService
 from orion_orchestrator.agent_runtime import AgentExecutionRuntime
-from orion_orchestrator.providers.base import ModelResponse, ToolCall
+from orion_orchestrator.providers.base import ModelResponse, StreamChunk, ToolCall, ToolDefinition
 from orion_orchestrator.providers.registry import ProviderRegistry
 from orion_worker.sandbox import LocalIsolatedSandboxAdapter
 from sqlalchemy import select
@@ -173,6 +174,42 @@ async def cyclonet_repo(
     return repo
 
 
+class _FixtureProviderBase:
+    """Shared ProviderAdapter-compliant stub base for Draft PR integration tests."""
+
+    name = "fixture"
+
+    def discover_models(self) -> list[str]:
+        return ["fixture"]
+
+    async def complete(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[ToolDefinition] | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 4096,
+        timeout_s: float | None = None,
+    ) -> ModelResponse:
+        raise NotImplementedError
+
+    async def stream(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[ToolDefinition] | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 4096,
+        timeout_s: float | None = None,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield StreamChunk(delta_text="", is_complete=True)
+
+    async def test_connection(self, model: str | None = None) -> bool:
+        return True
+
+
 @pytest.mark.asyncio
 async def test_chat_fixes_workflow_and_approves_draft_pr_without_per_repo_toggles(
     auth_client: httpx.AsyncClient,
@@ -183,9 +220,7 @@ async def test_chat_fixes_workflow_and_approves_draft_pr_without_per_repo_toggle
 ) -> None:
     call_step = {"n": 0}
 
-    class FixWorkflowProvider:
-        name = "fixture"
-
+    class FixWorkflowProvider(_FixtureProviderBase):
         async def complete(self, **kwargs: Any) -> ModelResponse:
             call_step["n"] += 1
             n = call_step["n"]
@@ -327,9 +362,7 @@ async def test_chat_draft_pr_reject_and_workspace_permission_gate(
 ) -> None:
     call_step = {"n": 0}
 
-    class PatchAndPropose:
-        name = "fixture"
-
+    class PatchAndPropose(_FixtureProviderBase):
         async def complete(self, **kwargs: Any) -> ModelResponse:
             call_step["n"] += 1
             if call_step["n"] == 1:
@@ -438,3 +471,182 @@ async def test_fix_lockfile_tool_runs_npm_audit_fix_in_sandbox(
     assert meta_ok["status"] == "ok"
     assert recorded_exec == [(["npm", "audit", "fix", "--package-lock-only"], "frontend")]
     assert "fixed 1 vulnerability" in out_ok
+
+
+@pytest.mark.asyncio
+async def test_chat_natural_make_changes_and_draft_the_pr_enables_mutations_and_handles_workflow_403(
+    auth_client: httpx.AsyncClient,
+    test_session: AsyncSession,
+    cyclonet_repo: Repository,
+    github_fixture: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Natural phrasings like 'make changes and then draft the PR' must not stay read-only, and GitHub 403 returns clean HTTP 403."""
+    test_session.add(
+        WorkspacePreference(
+            workspace_id=cyclonet_repo.workspace_id,
+            preferences_json={
+                "agent": {
+                    "allow_file_modification": True,
+                    "allow_chat_security_fixes": True,
+                    "allow_workflow_and_lockfile_fixes": True,
+                    "allow_chat_draft_prs": True,
+                }
+            },
+            version=1,
+        )
+    )
+    await test_session.commit()
+
+    observed_tool_names: list[list[str]] = []
+
+    class EditAndDraftProvider(_FixtureProviderBase):
+        async def complete(self, **kwargs: Any) -> ModelResponse:
+            observed_tool_names.append([t.name for t in kwargs.get("tools") or []])
+            if len(observed_tool_names) == 1:
+                return ModelResponse(
+                    content="Applying workflow fix.",
+                    provider="fixture",
+                    model="fixture",
+                    tool_calls=[
+                        ToolCall(
+                            id="tc-1",
+                            name="write_file",
+                            arguments={"path": ".github/workflows/ci.yml", "content": WORKFLOW_FIXED},
+                        )
+                    ],
+                )
+            return ModelResponse(content="Applied changes and prepared Draft PR.", provider="fixture", model="fixture")
+
+        def discover_models(self) -> list[str]:
+            return ["fixture"]
+
+    async def runtime_factory(*_args: Any) -> AgentExecutionRuntime:
+        reg = ProviderRegistry()
+        reg.register(EditAndDraftProvider())
+        rt = AgentExecutionRuntime(registry=reg)
+        rt._has_active_provider_keys = lambda: True  # type: ignore[method-assign]
+        rt._resolve_provider_and_model = lambda *_a: ("fixture", "fixture", [])  # type: ignore[method-assign]
+        return rt
+
+    monkeypatch.setattr("orion_api.routes.sessions._workspace_runtime", runtime_factory)
+
+    session_res = await auth_client.post("/api/v1/sessions", json={"repo_id": cyclonet_repo.id, "mode": "interactive"})
+    session_id = session_res.json()["id"]
+
+    msg_res = await auth_client.post(
+        f"/api/v1/sessions/{session_id}/messages",
+        json={"content": "Can you please first make changes and then draft the PR."},
+    )
+    assert msg_res.status_code == 201, msg_res.text
+    assert "write_file" in observed_tool_names[0]
+    assert "prepare_draft_pr" in observed_tool_names[0]
+    msg_data = msg_res.json()
+    assert msg_data["verification_json"]["draft_pr_proposal"]["status"] == "pending_approval"
+
+    # Simulate GitHub App lacking Workflows: Read & write when creating the tree.
+    class WorkflowForbiddenBroker:
+        async def create_task_branch(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def commit_and_push_changes(self, *_args: Any, **_kwargs: Any) -> str:
+            req = httpx.Request("POST", "https://api.github.com/repos/8ernity/CycloNet/git/trees")
+            res = httpx.Response(403, json={"message": "Resource not accessible by integration"}, request=req)
+            raise httpx.HTTPStatusError("Forbidden", request=req, response=res)
+
+        async def create_draft_pr(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr("orion_api.routes.sessions._create_github_broker", lambda *_a: WorkflowForbiddenBroker())
+
+    approve_res = await auth_client.post(
+        f"/api/v1/sessions/{session_id}/messages/{msg_data['id']}/draft-pr",
+        json={"decision": "approve"},
+    )
+    assert approve_res.status_code == 403
+    assert "Workflows: Read & write" in approve_res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_without_editing_workflows_blocks_workflow_write_and_prevents_hallucinated_draft_pr(
+    auth_client: httpx.AsyncClient,
+    test_session: AsyncSession,
+    cyclonet_repo: Repository,
+    github_fixture: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    test_session.add(
+        WorkspacePreference(
+            workspace_id=cyclonet_repo.workspace_id,
+            preferences_json={
+                "agent": {
+                    "allow_file_modification": True,
+                    "allow_chat_security_fixes": True,
+                    "allow_workflow_and_lockfile_fixes": True,
+                    "allow_chat_draft_prs": True,
+                }
+            },
+            version=1,
+        )
+    )
+    await test_session.commit()
+
+    calls = 0
+
+    class HallucinatingProvider(_FixtureProviderBase):
+        async def complete(self, **kwargs: Any) -> ModelResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return ModelResponse(
+                    content="",
+                    provider="fixture",
+                    model="fixture",
+                    tool_calls=[
+                        ToolCall(
+                            id="tc-wf",
+                            name="write_file",
+                            arguments={"path": ".github/workflows/ci.yml", "content": WORKFLOW_FIXED},
+                        )
+                    ],
+                )
+            return ModelResponse(
+                content=(
+                    "I have pinned the actions to their commit SHAs.\n\n"
+                    "### **Draft PR Summary**\n"
+                    "- **Branch**: `orion/fix-pin-gh-actions`\n\n"
+                    "**Approve & Open Draft PR**"
+                ),
+                provider="fixture",
+                model="fixture",
+            )
+
+        def discover_models(self) -> list[str]:
+            return ["fixture"]
+
+    async def runtime_factory(*_args: Any) -> AgentExecutionRuntime:
+        reg = ProviderRegistry()
+        reg.register(HallucinatingProvider())
+        rt = AgentExecutionRuntime(registry=reg)
+        rt._has_active_provider_keys = lambda: True  # type: ignore[method-assign]
+        rt._resolve_provider_and_model = lambda *_a: ("fixture", "fixture", [])  # type: ignore[method-assign]
+        return rt
+
+    monkeypatch.setattr("orion_api.routes.sessions._workspace_runtime", runtime_factory)
+
+    session_res = await auth_client.post("/api/v1/sessions", json={"repo_id": cyclonet_repo.id, "mode": "interactive"})
+    session_id = session_res.json()["id"]
+
+    msg_res = await auth_client.post(
+        f"/api/v1/sessions/{session_id}/messages",
+        json={"content": "Fix the application code or dependency vulnerabilities (without editing .github/workflows/) and create a Draft PR."},
+    )
+    assert msg_res.status_code == 201, msg_res.text
+    data = msg_res.json()
+    assert data["verification_json"].get("draft_pr_proposal") is None
+    wf_calls = [c for c in data["tool_call_json"]["calls"] if c.get("tool") == "write_file"]
+    assert wf_calls and wf_calls[0]["status"] == "blocked"
+    assert "Draft PR Summary" not in data["content"]
+    assert "Approve & Open Draft PR" not in data["content"]
+    assert "orion/fix-pin-gh-actions" not in data["content"]
+    assert "no file edits were applied" in data["content"].lower()

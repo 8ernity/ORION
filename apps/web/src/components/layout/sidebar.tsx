@@ -12,7 +12,6 @@ import {
   FolderCode,
   FolderGit2,
   GitPullRequest,
-  Globe,
   House,
   LogIn,
   LogOut,
@@ -316,8 +315,6 @@ export function Sidebar() {
     return Array.from(map.values());
   }, [filteredRepos, showAllRepos, user]);
 
-  if (pathname === "/landing") return null;
-
   const isSettingsActive = pathname.startsWith("/settings");
   const isWorkspaceRoute = pathname === "/workspace" || pathname.startsWith("/workspace/");
   const isWorkActive = isWorkspaceRoute || (workModeActive && (pathname === "/" || !pathname));
@@ -388,7 +385,6 @@ export function Sidebar() {
     { label: "Pull Requests", href: "/pull-requests", icon: GitPullRequest },
     { label: "Security", href: "/security", icon: ShieldCheck },
     { label: "Integrations", href: "/integrations", icon: Plug },
-    { label: "Landing Page", href: "/landing", icon: Globe },
   ];
 
   return (

@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from orion_api.auth.crypto import decrypt_token
@@ -133,6 +134,7 @@ class UpdateSessionRequest(BaseModel):
 class CreateMessageRequest(BaseModel):
     content: str = Field(..., min_length=1)
     role: str = Field(default="user")
+    model: str | None = Field(default=None, max_length=100)
 
 
 class DraftPrDecisionRequest(BaseModel):
@@ -648,11 +650,14 @@ async def post_message(
         runtime = await _workspace_runtime(session.workspace_id, db)
         personalization = await _load_personalization_context(user.id, session.workspace_id, db)
         agent_permissions = await _load_workspace_agent_permissions(session.workspace_id, db)
+        active_model = body.model.strip() if body.model and body.model.strip() else session.model
+        if active_model != session.model:
+            session.model = active_model
         turn_res = await runtime.run_turn(
             session_id=session_id,
             user_prompt=body.content,
             history=history,
-            model=session.model,
+            model=active_model,
             mode=session.mode,
             repo_context=repo_context,
             repository_source=source,
@@ -693,12 +698,12 @@ async def post_message(
         await db.rollback()
         raise exc.http_error() from exc
     except Exception as exc:
+        import logging
+
+        logging.getLogger("orion_api.sessions").exception("Post message agent error: %s", exc)
         if source is not None:
             await db.rollback()
             raise RepositorySourceError("REPOSITORY_AGENT_FAILED", "Repository analysis stopped before completion.", 502, error_type=type(exc).__name__).http_error() from exc
-        import logging
-
-        logging.getLogger("orion_api.sessions").error("Post message agent error: %s", exc)
         assistant_msg = Message(
             id=str(uuid4()),
             session_id=session_id,
@@ -811,21 +816,55 @@ async def decide_message_draft_pr(
     pr_body = (body.body or str(proposal.get("body") or "Opened from ORION Chat.")).strip()[:8000]
 
     broker = _create_github_broker(int(installation.github_installation_id))
-    await broker.create_task_branch(repo.full_name, head_branch, base_sha)
-    commit_sha = await broker.commit_and_push_changes(
-        repo.full_name,
-        head_branch,
-        pr_title,
-        changed_files,
-        deleted_files=deleted_files,
-    )
-    pr_res = await broker.create_draft_pr(
-        repo.full_name,
-        pr_title,
-        pr_body,
-        head_branch,
-        base_branch=base_branch,
-    )
+    try:
+        await broker.create_task_branch(repo.full_name, head_branch, base_sha)
+        commit_sha = await broker.commit_and_push_changes(
+            repo.full_name,
+            head_branch,
+            pr_title,
+            changed_files,
+            deleted_files=deleted_files,
+        )
+        pr_res = await broker.create_draft_pr(
+            repo.full_name,
+            pr_title,
+            pr_body,
+            head_branch,
+            base_branch=base_branch,
+        )
+    except httpx.HTTPStatusError as exc:
+        gh_status = exc.response.status_code
+        touches_workflow = any(
+            str(path).replace("\\", "/").lstrip("/").startswith(".github/workflows/")
+            for path in (*changed_files.keys(), *deleted_files)
+        )
+        if gh_status == 403 and touches_workflow:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "GitHub rejected pushing changes to .github/workflows/ (HTTP 403). "
+                    "Your GitHub App installation currently lacks the 'Workflows: Read & write' permission. "
+                    "Grant Workflows: Read & write in GitHub App Settings (and accept updated permissions on the repository), "
+                    "or reject this proposal and ask ORION to fix application/dependency files only."
+                ),
+            ) from exc
+        if gh_status == 403:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "GitHub rejected opening the Draft PR (HTTP 403). "
+                    "Verify that your GitHub App installation has Contents: Read & write and Pull requests: Read & write on this repository."
+                ),
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"GitHub API returned HTTP {gh_status} while pushing branch or opening Draft PR.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Unable to reach GitHub while opening Draft PR: {exc}",
+        ) from exc
 
     proposal["status"] = "opened"
     proposal["title"] = pr_title

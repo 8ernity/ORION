@@ -29,7 +29,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger("orion.sandbox_service")
 
 _adapter: SandboxAdapter | None = None
-_IGNORED_TREE_NAMES = {".git", "__pycache__", "node_modules", ".pytest_cache", ".venv", ".mypy_cache"}
+_IGNORED_TREE_NAMES = {
+    ".git",
+    "__pycache__",
+    "node_modules",
+    "node-compile-cache",
+    ".npm",
+    ".pytest_cache",
+    ".venv",
+    ".mypy_cache",
+}
 _WIN_SUBPROCESS_KWARGS: dict[str, Any] = (
     {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
 )
@@ -260,6 +269,9 @@ class SandboxService:
                 file_path = raw_line[3:].strip().strip('"')
                 if " -> " in file_path:
                     file_path = file_path.split(" -> ", 1)[1].strip()
+                norm_path = file_path.replace("\\", "/").strip("/")
+                if not norm_path or set(norm_path.split("/")) & _IGNORED_TREE_NAMES:
+                    continue
                 if xy == "??":
                     badge = "U"
                 elif "A" in xy:
@@ -268,7 +280,7 @@ class SandboxService:
                     badge = "D"
                 else:
                     badge = "M"
-                status_map[file_path.replace("\\", "/")] = badge
+                status_map[norm_path] = badge
             return status_map
         except Exception as exc:
             logger.debug("git status check failed in %s: %s", sandbox_id, exc)
@@ -471,7 +483,7 @@ class SandboxService:
 
         for rel_path, badge in sorted(status_map.items()):
             norm = rel_path.replace("\\", "/").strip("/")
-            if not norm or ".git" in norm.split("/"):
+            if not norm or set(norm.split("/")) & _IGNORED_TREE_NAMES:
                 continue
             if badge == "D":
                 deleted_files.append(norm)

@@ -6,6 +6,13 @@ const BACKEND_URL =
   "http://127.0.0.1:8000";
 
 const nextConfig: NextConfig = {
+  webpack(config, { dev }) {
+    if (dev) {
+      // Avoid multi-GB PackFileCacheStrategy .pack deserialization OOMs on Windows (e.g. monaco-editor)
+      config.cache = { type: "memory" };
+    }
+    return config;
+  },
   async rewrites() {
     return [
       {

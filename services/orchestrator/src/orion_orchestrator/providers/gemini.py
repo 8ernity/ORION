@@ -126,6 +126,8 @@ class GeminiAdapter:
     ) -> dict[str, Any]:
         system_instruction: dict[str, Any] | None = None
         contents: list[dict[str, Any]] = []
+        native_call_ids: set[str] = set()
+        last_model_was_native_fc = False
 
         for m in messages:
             role = m.get("role", "user")
@@ -133,14 +135,19 @@ class GeminiAdapter:
 
             if role == "system":
                 system_instruction = {"parts": [{"text": str(content)}]}
+                last_model_was_native_fc = False
             elif role in ("user", "human"):
+                last_model_was_native_fc = False
                 contents.append({"role": "user", "parts": [{"text": str(content)}]})
             elif role in ("assistant", "model"):
                 parts: list[dict[str, Any]] = []
                 if content:
                     parts.append({"text": str(content)})
                 tool_calls = m.get("tool_calls") or []
+                native_fc_count = 0
                 for tc in tool_calls:
+                    if not isinstance(tc, dict) or not tc.get("thought_signature"):
+                        continue
                     fn = tc.get("function", {})
                     fn_name = str(fn.get("name", "") or "")
                     raw_args = fn.get("arguments", "{}")
@@ -152,10 +159,17 @@ class GeminiAdapter:
                             parsed_args = loaded if isinstance(loaded, dict) else {"value": loaded}
                         except json.JSONDecodeError:
                             parsed_args = {}
-                    fc_part: dict[str, Any] = {"functionCall": {"name": fn_name, "args": parsed_args}}
-                    if isinstance(tc, dict) and tc.get("thought_signature"):
-                        fc_part["thoughtSignature"] = tc["thought_signature"]
-                    parts.append(fc_part)
+                    tc_id = str(tc.get("id") or "")
+                    if tc_id:
+                        native_call_ids.add(tc_id)
+                    native_fc_count += 1
+                    parts.append(
+                        {
+                            "functionCall": {"name": fn_name, "args": parsed_args},
+                            "thoughtSignature": str(tc["thought_signature"]),
+                        }
+                    )
+                last_model_was_native_fc = native_fc_count > 0
                 if parts:
                     if contents and contents[-1]["role"] == "model":
                         contents[-1]["parts"].extend(parts)
@@ -166,11 +180,18 @@ class GeminiAdapter:
                 tool_text = str(content)
                 if len(tool_text) > 8000:
                     tool_text = tool_text[:8000] + "\n...[truncated]"
-                fn_part = {"functionResponse": {"name": tool_name, "response": {"result": tool_text}}}
-                if contents and contents[-1]["role"] == "user":
-                    contents[-1]["parts"].append(fn_part)
+                tc_id = str(m.get("tool_call_id") or "")
+                is_native_resp = (tc_id in native_call_ids) if tc_id else last_model_was_native_fc
+                if is_native_resp:
+                    part: dict[str, Any] = {
+                        "functionResponse": {"name": tool_name, "response": {"result": tool_text}}
+                    }
                 else:
-                    contents.append({"role": "user", "parts": [fn_part]})
+                    part = {"text": f"[Source context from {tool_name}]:\n{tool_text}"}
+                if contents and contents[-1]["role"] == "user":
+                    contents[-1]["parts"].append(part)
+                else:
+                    contents.append({"role": "user", "parts": [part]})
                 continue
 
             if role in ("user", "human") and len(contents) >= 2 and contents[-2]["role"] == "user":
@@ -384,12 +405,11 @@ class GeminiAdapter:
     def discover_models(self) -> list[str]:
         return [
             "gemini-3.1-flash-lite",
-            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
             "gemini-3.7-flash",
             "gemini-3.6-flash",
             "gemini-3.5-flash",
-            "gemini-3.5-flash-lite",
             "gemini-4-argon",
             "gemini-4-carbon",
             "gemini-4-hydrogen",

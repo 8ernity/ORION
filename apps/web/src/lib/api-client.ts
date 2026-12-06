@@ -377,10 +377,10 @@ export class OrionApiClient {
     return res.json();
   }
 
-  async postMessage(sessionId: string, content: string, role: string = "user"): Promise<MessageRecord> {
+  async postMessage(sessionId: string, content: string, role: string = "user", model?: string): Promise<MessageRecord> {
     const res = await this.fetchAuth(this.resolveUrl(`/api/v1/sessions/${sessionId}/messages`), {
       method: "POST",
-      body: JSON.stringify({ content, role }),
+      body: JSON.stringify(model ? { content, role, model } : { content, role }),
     });
     if (!res.ok) throw new Error(`Failed to post message: ${res.statusText}`);
     return res.json();

@@ -388,7 +388,7 @@ function OrionHomeContent() {
         setPendingStartedAt(startedAt);
         setSendingMessage(true);
 
-        await api.postMessage(currentSessionId, textToSubmit);
+        await api.postMessage(currentSessionId, textToSubmit, "user", model);
         const updatedMsgs = await api.listMessages(currentSessionId);
         const elapsedMs = Date.now() - startedAt;
         setMessages(

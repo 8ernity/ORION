@@ -54,13 +54,27 @@ def file_page(result: dict[str, Any], offset: int = 0, limit: int = 4000) -> dic
 
 def source_candidates(paths: list[str], prompt: str, previous: list[str]) -> list[str]:
     terms = set(re.findall(r"[a-z_]{4,}", prompt.lower())) | {"auth", "security", "routes", "main", "server"}
+    dep_intent = bool(
+        re.search(r"\b(dependenc(?:y|ies)|lockfiles?|package(?:-lock)?|npm|pip|sca|cve|upgrade)\b", prompt, re.I)
+    )
+    exclude_workflows = bool(
+        re.search(r"without\s+(?:editing|touching|modifying).{0,30}workflows?|application/dependency\s+files\s+only", prompt, re.I)
+    )
     safe = [p for p in paths if not sensitive_path(p) and not (set(Path(p).parts) & IGNORED)]
 
     def score(p: str) -> tuple[int, str]:
+        p_norm = p.replace("\\", "/").lower()
+        name = Path(p_norm).name
         value = 20 if Path(p).suffix in CODE_SUFFIXES else 0
+        if dep_intent and name in {"package.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml"}:
+            value += 40
+        elif dep_intent and name in {"package-lock.json", "requirements.lock"}:
+            value += 14
         value += 12 if p in previous else 0
-        value += sum(3 for term in terms if term in p.lower())
-        value -= 25 if "test" in p.lower() or p.endswith(".d.ts") else 0
+        value += sum(3 for term in terms if term in p_norm)
+        if exclude_workflows and ".github/workflows/" in p_norm:
+            value -= 30
+        value -= 25 if "test" in p_norm or p.endswith(".d.ts") else 0
         return -value, p
 
     return sorted(safe, key=score)

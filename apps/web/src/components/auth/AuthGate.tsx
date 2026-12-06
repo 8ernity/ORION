@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import Image from "next/image";
-import { usePathname } from "next/navigation";
 import {
   Lock,
   Mail,
@@ -19,7 +18,6 @@ import { listenDesktopDeepLink, openExternalUrl } from "../../lib/desktop-bridge
 import { Sidebar } from "../layout/sidebar";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
   const {
     user,
     loading,
@@ -137,12 +135,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     };
   }, [pairingState, isDesktop, completeDesktopPairingExchange]);
 
-  // 1. Landing page is public
-  if (pathname === "/landing") {
-    return <>{children}</>;
-  }
-
-  // 2. Loading state: sleek verification splash
+  // 1. Loading state: sleek verification splash
   if (loading) {
     return (
       <div

@@ -98,12 +98,11 @@ PROVIDER_SPECS: tuple[ProviderSpec, ...] = (
         setup_hint="Generate an AI Studio API key at aistudio.google.com/apikey.",
         models=(
             ModelSpec("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", 1048576, True, True, True, True, 0.075, 0.30),
-            ModelSpec("gemini-2.5-flash", "Gemini 2.5 Flash", 1048576, True, True, True, True, 0.15, 0.60),
+            ModelSpec("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 1048576, True, True, True, True, 0.075, 0.30),
             ModelSpec("gemini-3.8-flash", "Gemini 3.8 Flash", 1048576, True, True, True, True, 0.15, 0.60),
             ModelSpec("gemini-3.7-flash", "Gemini 3.7 Flash", 1048576, True, True, True, True, 0.15, 0.60),
             ModelSpec("gemini-3.6-flash", "Gemini 3.6 Flash", 1048576, True, True, True, True, 0.15, 0.60),
             ModelSpec("gemini-3.5-flash", "Gemini 3.5 Flash", 1048576, True, True, True, True, 0.15, 0.60),
-            ModelSpec("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 1048576, True, True, True, True, 0.075, 0.30),
             ModelSpec("gemini-4-argon", "Gemini 4 Argon", 1048576, True, True, True, True, 0.25, 1.00),
             ModelSpec("gemini-4-carbon", "Gemini 4 Carbon", 1048576, True, True, True, True, 0.25, 1.00),
             ModelSpec("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1048576, True, True, True, True, 0.25, 1.00),

@@ -311,13 +311,21 @@ class LocalIsolatedSandboxAdapter:
         max_timeout = limits.get("timeout_s", 120)
         effective_timeout = min(float(timeout_s), float(max_timeout), 300.0)
 
-        # Sanitize environment: strip any cloud or GitHub keys
+        # Sanitize environment: keep TEMP/NPM cache outside the git worktree
+        # so tools like Node v26 compile cache do not pollute repository diffs.
+        temp_dir = self.base_dir / f".tmp-{sandbox_id}"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        npm_cache_dir = self.base_dir / ".npm-cache"
+        npm_cache_dir.mkdir(parents=True, exist_ok=True)
         sanitized_env = {
             "PATH": os.environ.get("PATH", ""),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-            "TEMP": str(work_dir),
-            "TMP": str(work_dir),
+            "TEMP": str(temp_dir),
+            "TMP": str(temp_dir),
             "PYTHONUNBUFFERED": "1",
+            "NODE_DISABLE_COMPILE_CACHE": "1",
+            "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+            "NPM_CONFIG_CACHE": str(npm_cache_dir),
         }
 
         cmd_exe = shutil.which(argv[0]) or argv[0]
@@ -409,8 +417,37 @@ class LocalIsolatedSandboxAdapter:
     async def diff(self, sandbox_id: str) -> str:
         """Calculates git diff of sandbox modifications, including new files."""
         root = self.active_sandboxes[sandbox_id]
-        # Stage everything so newly created files are represented in the diff.
-        for args in (("add", "-A"), ("diff", "--cached", "--no-ext-diff", "--no-color")):
+        # Remove any ephemeral tool cache directories before staging so binary
+        # runtime caches (e.g. Node compile cache) never enter git diffs.
+        cache_excludes = (
+            ":(exclude)node-compile-cache",
+            ":(exclude,glob)**/node-compile-cache",
+            ":(exclude,glob)**/node-compile-cache/**",
+            ":(exclude)node_modules",
+            ":(exclude,glob)**/node_modules",
+            ":(exclude,glob)**/node_modules/**",
+            ":(exclude)__pycache__",
+            ":(exclude,glob)**/__pycache__",
+            ":(exclude,glob)**/__pycache__/**",
+            ":(exclude).pytest_cache",
+            ":(exclude,glob)**/.pytest_cache",
+            ":(exclude,glob)**/.pytest_cache/**",
+        )
+        # Unstage any previously indexed cache artifacts (safe even before first commit)
+        await _safe_run_subprocess(
+            "git",
+            "rm",
+            "-q",
+            "-r",
+            "--cached",
+            "--ignore-unmatch",
+            "node-compile-cache",
+            "frontend/node-compile-cache",
+            cwd=str(root),
+            env=_git_environment(),
+        )
+        # Stage everything else so newly created files are represented in the diff.
+        for args in (("add", "-A", "--", ".", *cache_excludes), ("diff", "--cached", "--no-ext-diff", "--no-color")):
             status, stdout, stderr = await _safe_run_subprocess(
                 "git", *args, cwd=str(root), env=_git_environment()
             )
@@ -431,6 +468,7 @@ class LocalIsolatedSandboxAdapter:
         if sandbox_id in self.active_sandboxes:
             path = self.active_sandboxes.pop(sandbox_id)
             shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(self.base_dir / f".tmp-{sandbox_id}", ignore_errors=True)
 
 
 class DockerIsolatedSandboxAdapter:

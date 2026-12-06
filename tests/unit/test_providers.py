@@ -284,7 +284,7 @@ async def test_gemini_fetch_remote_models_filters_and_ranks(
     """Gemini discovery keeps generateContent text/tool models and drops TTS/image/robotics variants."""
     payload = {
         "models": [
-            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-4-argon", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
@@ -303,11 +303,11 @@ async def test_gemini_fetch_remote_models_filters_and_ranks(
     adapter = GeminiAdapter(api_key="test-gemini-key")
     discovered = await adapter.fetch_remote_models()
 
-    assert discovered == ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-argon"]
+    assert discovered == ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-argon"]
 
 
 def test_gemini_format_request_uses_native_function_calls() -> None:
-    """Assistant tool calls and tool responses map to Gemini functionCall/functionResponse parts."""
+    """Signed model tool calls map to functionCall/functionResponse; preflight reads stay clean user context."""
     adapter = GeminiAdapter(api_key="test-gemini-key")
     payload = adapter._format_request(
         messages=[
@@ -325,6 +325,18 @@ def test_gemini_format_request_uses_native_function_calls() -> None:
                 ],
             },
             {"role": "tool", "name": "read_file", "tool_call_id": "call_1", "content": "ok = True"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "preflight_1",
+                        "type": "function",
+                        "function": {"name": "github_read_file", "arguments": '{"path": "README.md"}'},
+                    }
+                ],
+            },
+            {"role": "tool", "name": "github_read_file", "tool_call_id": "preflight_1", "content": "# Doc"},
             {"role": "user", "content": "Summarize it warmly"},
         ],
         tools=None,
@@ -338,7 +350,8 @@ def test_gemini_format_request_uses_native_function_calls() -> None:
     assert contents[1]["parts"][0]["thoughtSignature"] == "sig-123"
     assert contents[2]["role"] == "user"
     assert contents[2]["parts"][0]["functionResponse"] == {"name": "read_file", "response": {"result": "ok = True"}}
-    assert contents[2]["parts"][1] == {"text": "Summarize it warmly"}
+    assert "[Source context from github_read_file]:" in contents[2]["parts"][1]["text"]
+    assert contents[2]["parts"][2] == {"text": "Summarize it warmly"}
 
 
 def test_gemini_catalog_includes_latest_models() -> None:
@@ -348,6 +361,49 @@ def test_gemini_catalog_includes_latest_models() -> None:
     spec = get_provider_spec("gemini")
     assert spec is not None
     ids = [m.id for m in spec.models]
+    assert "gemini-3.1-flash-lite" in ids
+    assert "gemini-3.5-flash-lite" in ids
     assert "gemini-3.8-flash" in ids
     assert "gemini-4-argon" in ids
-    assert "gemini-2.5-flash" in ids
+
+
+@pytest.mark.asyncio
+async def test_model_cooldown_does_not_block_sibling_models() -> None:
+    """Transient 503/timeout cooldown on one model must not block sibling models on the same provider."""
+    from orion_orchestrator.providers.base import ErrorCategory, ModelProviderError, ModelResponse
+
+    registry = ProviderRegistry()
+    attempted_models: list[str] = []
+
+    class SiblingRoutingAdapter:
+        name = "gemini"
+
+        async def complete(self, **kwargs: Any) -> Any:
+            model = str(kwargs.get("model"))
+            attempted_models.append(model)
+            if model == "gemini-4-hydrogen":
+                raise ModelProviderError(
+                    "Model experiencing high demand",
+                    category=ErrorCategory.SERVER_ERROR,
+                    status_code=503,
+                    retryable=True,
+                    cooldown_seconds=3.0,
+                )
+            return ModelResponse(content="ok", provider="gemini", model=model)
+
+        def discover_models(self) -> list[str]:
+            return ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
+
+    registry.register(SiblingRoutingAdapter())  # type: ignore[arg-type]
+
+    resp = await registry.complete_with_fallback(
+        primary_provider="gemini",
+        primary_model="gemini-4-hydrogen",
+        messages=[{"role": "user", "content": "hi"}],
+        fallback_chain=[("gemini", "gemini-3.1-flash-lite")],
+    )
+
+    assert resp.model == "gemini-3.1-flash-lite"
+    assert attempted_models == ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
+    assert not registry.is_model_available("gemini", "gemini-4-hydrogen")
+    assert registry.is_model_available("gemini", "gemini-3.1-flash-lite")

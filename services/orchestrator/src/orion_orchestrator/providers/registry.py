@@ -11,6 +11,7 @@ from dotenv import find_dotenv, load_dotenv
 
 from orion_orchestrator.providers.anthropic import AnthropicAdapter
 from orion_orchestrator.providers.base import (
+    ErrorCategory,
     ModelProviderError,
     ModelResponse,
     ProviderAdapter,
@@ -39,6 +40,7 @@ class ProviderRegistry:
     def __init__(self, include_environment_defaults: bool = True) -> None:
         self._providers: dict[str, ProviderAdapter] = {}
         self._cooldowns: dict[str, float] = {}  # provider_name -> unix timestamp
+        self._model_cooldowns: dict[tuple[str, str], float] = {}  # (provider, model) -> unix timestamp
         if include_environment_defaults:
             self._initialize_defaults()
 
@@ -182,10 +184,21 @@ class ProviderRegistry:
         expiry = self._cooldowns.get(name.lower(), 0.0)
         return time.time() >= expiry
 
+    def is_model_available(self, name: str, model: str) -> bool:
+        if not self.is_available(name):
+            return False
+        expiry = self._model_cooldowns.get((name.lower(), model), 0.0)
+        return time.time() >= expiry
+
     def set_cooldown(self, name: str, seconds: float) -> None:
         expiry = time.time() + max(seconds, 1.0)
         self._cooldowns[name.lower()] = expiry
         logger.warning("Provider %s placed on cooldown for %.1f seconds", name, seconds)
+
+    def set_model_cooldown(self, name: str, model: str, seconds: float) -> None:
+        expiry = time.time() + max(seconds, 1.0)
+        self._model_cooldowns[(name.lower(), model)] = expiry
+        logger.warning("Model %s/%s placed on cooldown for %.1f seconds", name, model, seconds)
 
     def list_providers(self) -> list[dict[str, Any]]:
         now = time.time()
@@ -230,8 +243,8 @@ class ProviderRegistry:
         last_error: Exception | None = None
 
         for prov_name, mod_name in candidates:
-            if not self.is_available(prov_name):
-                logger.info("Skipping provider %s (currently in cooldown)", prov_name)
+            if not self.is_model_available(prov_name, mod_name):
+                logger.info("Skipping %s/%s (currently in cooldown)", prov_name, mod_name)
                 continue
 
             adapter = self.get(prov_name)
@@ -252,20 +265,32 @@ class ProviderRegistry:
                 return resp
             except ModelProviderError as mpe:
                 last_error = mpe
-                if mpe.cooldown_seconds > 0:
-                    self.set_cooldown(prov_name, mpe.cooldown_seconds)
+                if mpe.category in (
+                    ErrorCategory.AUTHENTICATION,
+                    ErrorCategory.QUOTA_EXHAUSTED,
+                    ErrorCategory.RATE_LIMIT,
+                ):
+                    if mpe.cooldown_seconds > 0:
+                        self.set_cooldown(prov_name, mpe.cooldown_seconds)
+                elif mpe.cooldown_seconds > 0 or mpe.category in (
+                    ErrorCategory.SERVER_ERROR,
+                    ErrorCategory.NETWORK_TIMEOUT,
+                    ErrorCategory.BAD_REQUEST,
+                ):
+                    self.set_model_cooldown(prov_name, mod_name, max(mpe.cooldown_seconds, 30.0))
                 if not mpe.retryable and len(candidates) == 1:
                     raise
                 logger.warning(
-                    "Provider %s failed with %s (%s). Attempting fallback...",
+                    "Model %s/%s failed with %s (%s). Attempting fallback...",
                     prov_name,
+                    mod_name,
                     mpe.category,
                     mpe.message,
                 )
             except Exception as exc:
                 last_error = exc
-                logger.warning("Provider %s encountered unexpected error: %s", prov_name, exc)
-                self.set_cooldown(prov_name, 10.0)
+                logger.warning("Model %s/%s encountered unexpected error: %s", prov_name, mod_name, exc)
+                self.set_model_cooldown(prov_name, mod_name, 15.0)
 
         if last_error:
             raise last_error
@@ -289,7 +314,7 @@ class ProviderRegistry:
             candidates.extend(fallback_chain)
 
         for prov_name, mod_name in candidates:
-            if not self.is_available(prov_name):
+            if not self.is_model_available(prov_name, mod_name):
                 continue
 
             adapter = self.get(prov_name)
@@ -310,8 +335,16 @@ class ProviderRegistry:
                     yield chunk
                 return
             except Exception as exc:
-                if isinstance(exc, ModelProviderError) and exc.cooldown_seconds > 0:
-                    self.set_cooldown(prov_name, exc.cooldown_seconds)
+                if isinstance(exc, ModelProviderError):
+                    if exc.category in (
+                        ErrorCategory.AUTHENTICATION,
+                        ErrorCategory.QUOTA_EXHAUSTED,
+                        ErrorCategory.RATE_LIMIT,
+                    ):
+                        if exc.cooldown_seconds > 0:
+                            self.set_cooldown(prov_name, exc.cooldown_seconds)
+                    else:
+                        self.set_model_cooldown(prov_name, mod_name, max(exc.cooldown_seconds, 30.0))
                 # If we already sent chunks to client, we cannot cleanly switch providers mid-stream
                 if yielded_any:
                     raise

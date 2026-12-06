@@ -878,8 +878,10 @@ class SecurityScanningEngine:
         repo_root: Path,
         enabled: set[str],
         coverage: dict[str, Any],
+        external_tools: set[str] | None = None,
     ) -> list[FindingRecord]:
         """Runs installed external security CLIs (gitleaks, semgrep, pip-audit, npm audit) safely and reports real tool status."""
+        selected = {t.lower() for t in external_tools} if external_tools is not None else None
         tool_statuses: dict[str, Any] = {
             "orion-secret-patterns": {"status": "completed" if "secrets" in enabled else "skipped", "kind": "heuristic"},
             "native-ast": {"status": "completed" if "sast" in enabled else "skipped", "kind": "ast"},
@@ -902,7 +904,9 @@ class SecurityScanningEngine:
         # 1. Gitleaks (secrets)
         if "secrets" in enabled:
             gitleaks_bin = shutil.which("gitleaks")
-            if not gitleaks_bin:
+            if selected is not None and "gitleaks" not in selected:
+                tool_statuses["gitleaks"] = {"status": "skipped", "reason": "interactive_chat_fast_mode"}
+            elif not gitleaks_bin:
                 tool_statuses["gitleaks"] = {"status": "unavailable", "reason": "binary_not_installed"}
             else:
                 try:
@@ -966,7 +970,9 @@ class SecurityScanningEngine:
         # 2. Semgrep (SAST)
         if "sast" in enabled:
             semgrep_bin = shutil.which("semgrep")
-            if not semgrep_bin:
+            if selected is not None and "semgrep" not in selected:
+                tool_statuses["semgrep"] = {"status": "skipped", "reason": "interactive_chat_fast_mode"}
+            elif not semgrep_bin:
                 tool_statuses["semgrep"] = {"status": "unavailable", "reason": "binary_not_installed"}
             else:
                 try:
@@ -1008,101 +1014,114 @@ class SecurityScanningEngine:
 
         # 3. External SCA tools (pip-audit / npm audit on lockfiles only)
         if "sca" in enabled:
-            pip_audit_bin = shutil.which("pip-audit")
-            req_files = [
-                Path(f) for f in coverage.get("files_scanned", [])
-                if Path(f).name.lower() in {"requirements.txt", "requirements-dev.txt"}
-            ]
-            if not req_files:
-                tool_statuses["pip-audit"] = {"status": "skipped", "reason": "no_requirements_manifest"}
-            elif not pip_audit_bin:
-                tool_statuses["pip-audit"] = {"status": "unavailable", "reason": "binary_not_installed"}
+            if selected is not None and "pip-audit" not in selected:
+                tool_statuses["pip-audit"] = {"status": "skipped", "reason": "interactive_chat_fast_mode"}
             else:
-                try:
-                    for rel_req in req_files[:3]:
-                        proc = subprocess.run(
-                            [pip_audit_bin, "-r", str(repo_root / rel_req), "-f", "json", "--progress-spinner", "off"],
-                            capture_output=True,
-                            text=True,
-                            timeout=30,
-                            **_WIN_SUBPROCESS_KWARGS,
-                        )
-                        if proc.stdout.strip().startswith(("{", "[")):
-                            audit_data = json.loads(proc.stdout)
-                            deps = audit_data.get("dependencies", []) if isinstance(audit_data, dict) else audit_data
-                            for dep in deps:
-                                for vuln in dep.get("vulns", []):
-                                    vid = str(vuln.get("id") or "PYSEC")
-                                    findings.append(
-                                        FindingRecord(
-                                            category="sca",
-                                            scanner="pip-audit",
-                                            rule_id=f"pip-audit-{vid.lower()}",
-                                            title=f"pip-audit: {dep.get('name')}=={dep.get('version')} ({vid})",
-                                            description=str(vuln.get("description") or "PyPI advisory reported by pip-audit."),
-                                            severity="high",
-                                            confidence="high",
-                                            file_path=rel_req.as_posix(),
-                                            cve=vid,
-                                            cwe="CWE-1395",
-                                            sanitized_evidence=f"{dep.get('name')}=={dep.get('version')}",
-                                            remediation_guidance=f"Upgrade to fix versions: {', '.join(vuln.get('fix_versions', [])) or 'latest patched release'}.",
+                pip_audit_bin = shutil.which("pip-audit")
+                req_files = [
+                    Path(f) for f in coverage.get("files_scanned", [])
+                    if Path(f).name.lower() in {"requirements.txt", "requirements-dev.txt"}
+                ]
+                if not req_files:
+                    tool_statuses["pip-audit"] = {"status": "skipped", "reason": "no_requirements_manifest"}
+                elif not pip_audit_bin:
+                    tool_statuses["pip-audit"] = {"status": "unavailable", "reason": "binary_not_installed"}
+                else:
+                    try:
+                        for rel_req in req_files[:3]:
+                            proc = subprocess.run(
+                                [pip_audit_bin, "-r", str(repo_root / rel_req), "-f", "json", "--progress-spinner", "off"],
+                                capture_output=True,
+                                text=True,
+                                timeout=30,
+                                **_WIN_SUBPROCESS_KWARGS,
+                            )
+                            if proc.stdout.strip().startswith(("{", "[")):
+                                audit_data = json.loads(proc.stdout)
+                                deps = audit_data.get("dependencies", []) if isinstance(audit_data, dict) else audit_data
+                                for dep in deps:
+                                    for vuln in dep.get("vulns", []):
+                                        vid = str(vuln.get("id") or "PYSEC")
+                                        findings.append(
+                                            FindingRecord(
+                                                category="sca",
+                                                scanner="pip-audit",
+                                                rule_id=f"pip-audit-{vid.lower()}",
+                                                title=f"pip-audit: {dep.get('name')}=={dep.get('version')} ({vid})",
+                                                description=str(vuln.get("description") or "PyPI advisory reported by pip-audit."),
+                                                severity="high",
+                                                confidence="high",
+                                                file_path=rel_req.as_posix(),
+                                                cve=vid,
+                                                cwe="CWE-1395",
+                                                sanitized_evidence=f"{dep.get('name')}=={dep.get('version')}",
+                                                remediation_guidance=f"Upgrade to fix versions: {', '.join(vuln.get('fix_versions', [])) or 'latest patched release'}.",
+                                            )
                                         )
-                                    )
-                    tool_statuses["pip-audit"] = {"status": "completed", "kind": "external"}
-                except Exception as exc:
-                    tool_statuses["pip-audit"] = {"status": "error", "reason": type(exc).__name__}
+                        tool_statuses["pip-audit"] = {"status": "completed", "kind": "external"}
+                    except Exception as exc:
+                        tool_statuses["pip-audit"] = {"status": "error", "reason": type(exc).__name__}
 
-            npm_bin = shutil.which("npm")
-            lock_dirs = [
-                (repo_root / f).parent
-                for f in coverage.get("files_scanned", [])
-                if Path(f).name.lower() == "package-lock.json"
-            ]
-            if not lock_dirs:
-                tool_statuses["npm-audit"] = {"status": "skipped", "reason": "no_package_lockfile"}
-            elif not npm_bin:
-                tool_statuses["npm-audit"] = {"status": "unavailable", "reason": "binary_not_installed"}
+            if selected is not None and "npm-audit" not in selected:
+                tool_statuses["npm-audit"] = {"status": "skipped", "reason": "interactive_chat_fast_mode"}
             else:
-                try:
-                    for lock_dir in lock_dirs[:3]:
-                        proc = subprocess.run(
-                            [npm_bin, "audit", "--json", "--package-lock-only"],
-                            cwd=str(lock_dir),
-                            capture_output=True,
-                            text=True,
-                            timeout=30,
-                            **_WIN_SUBPROCESS_KWARGS,
-                        )
-                        if proc.stdout.strip().startswith("{"):
-                            audit_json = json.loads(proc.stdout)
-                            vulns = audit_json.get("vulnerabilities", {})
-                            rel_lock = _rel(str(lock_dir / "package-lock.json"))
-                            if isinstance(vulns, dict):
-                                for pkg_name, vdata in vulns.items():
-                                    if not isinstance(vdata, dict):
-                                        continue
-                                    sev = str(vdata.get("severity") or "medium").lower()
-                                    if sev not in {"critical", "high", "medium", "low", "info"}:
-                                        sev = "medium"
-                                    findings.append(
-                                        FindingRecord(
-                                            category="sca",
-                                            scanner="npm-audit",
-                                            rule_id=f"npm-audit-{pkg_name}",
-                                            title=f"npm audit: {pkg_name} ({sev})",
-                                            description="npm audit advisory reported on package-lock.json.",
-                                            severity=sev,
-                                            confidence="high",
-                                            file_path=rel_lock,
-                                            cwe="CWE-1395",
-                                            sanitized_evidence=f'"{pkg_name}": "{vdata.get("range", "*")}"',
-                                            remediation_guidance="Run npm audit fix or upgrade affected dependency.",
+                npm_bin = shutil.which("npm")
+                lock_dirs = [
+                    (repo_root / f).parent
+                    for f in coverage.get("files_scanned", [])
+                    if Path(f).name.lower() == "package-lock.json"
+                ]
+                if not lock_dirs:
+                    tool_statuses["npm-audit"] = {"status": "skipped", "reason": "no_package_lockfile"}
+                elif not npm_bin:
+                    tool_statuses["npm-audit"] = {"status": "unavailable", "reason": "binary_not_installed"}
+                else:
+                    npm_timeout = 12 if selected is not None else 30
+                    try:
+                        npm_env = {
+                            **os.environ,
+                            "NODE_DISABLE_COMPILE_CACHE": "1",
+                            "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+                        }
+                        for lock_dir in lock_dirs[:3]:
+                            proc = subprocess.run(
+                                [npm_bin, "audit", "--json", "--package-lock-only"],
+                                cwd=str(lock_dir),
+                                env=npm_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=npm_timeout,
+                                **_WIN_SUBPROCESS_KWARGS,
+                            )
+                            if proc.stdout.strip().startswith("{"):
+                                audit_json = json.loads(proc.stdout)
+                                vulns = audit_json.get("vulnerabilities", {})
+                                rel_lock = _rel(str(lock_dir / "package-lock.json"))
+                                if isinstance(vulns, dict):
+                                    for pkg_name, vdata in vulns.items():
+                                        if not isinstance(vdata, dict):
+                                            continue
+                                        sev = str(vdata.get("severity") or "medium").lower()
+                                        if sev not in {"critical", "high", "medium", "low", "info"}:
+                                            sev = "medium"
+                                        findings.append(
+                                            FindingRecord(
+                                                category="sca",
+                                                scanner="npm-audit",
+                                                rule_id=f"npm-audit-{pkg_name}",
+                                                title=f"npm audit: {pkg_name} ({sev})",
+                                                description="npm audit advisory reported on package-lock.json.",
+                                                severity=sev,
+                                                confidence="high",
+                                                file_path=rel_lock,
+                                                cwe="CWE-1395",
+                                                sanitized_evidence=f'"{pkg_name}": "{vdata.get("range", "*")}"',
+                                                remediation_guidance="Run npm audit fix or upgrade affected dependency.",
+                                            )
                                         )
-                                    )
-                    tool_statuses["npm-audit"] = {"status": "completed", "kind": "external"}
-                except Exception as exc:
-                    tool_statuses["npm-audit"] = {"status": "error", "reason": type(exc).__name__}
+                        tool_statuses["npm-audit"] = {"status": "completed", "kind": "external"}
+                    except Exception as exc:
+                        tool_statuses["npm-audit"] = {"status": "error", "reason": type(exc).__name__}
 
         coverage["tools"] = tool_statuses
         unavailable = [name for name, st in tool_statuses.items() if st.get("status") == "unavailable"]
@@ -1123,6 +1142,7 @@ class SecurityScanningEngine:
         coverage: dict[str, Any] | None = None,
         expected_blobs: dict[str, str] | None = None,
         run_external_tools: bool = True,
+        external_tools: set[str] | None = None,
     ) -> list[FindingRecord]:
         """Scans all eligible files in repo_root and returns deduplicated FindingRecords."""
         all_findings: list[FindingRecord] = []
@@ -1204,7 +1224,9 @@ class SecurityScanningEngine:
                 all_findings.extend(self.workflow_scanner.scan_workflow(rel_path, content))
 
         if run_external_tools and changed_files_only is None:
-            all_findings.extend(self._run_external_tools(repo_root, enabled, cov))
+            all_findings.extend(
+                self._run_external_tools(repo_root, enabled, cov, external_tools=external_tools)
+            )
         elif not run_external_tools:
             cov["tools"] = {
                 "orion-secret-patterns": {"status": "completed" if "secrets" in enabled else "skipped", "kind": "heuristic"},
