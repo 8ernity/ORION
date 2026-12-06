@@ -196,3 +196,31 @@ jobs:
 
       - name: Run Tauri Rust tests
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --tests
+
+  landing:
+    name: Landing Page Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/landing/package-lock.json
+
+      - name: Install landing dependencies
+        run: npm ci --prefix apps/landing
+
+      - name: Run Landing Typecheck
+        run: npm run typecheck --prefix apps/landing
+
+      - name: Run Landing Lint
+        run: npm run lint --prefix apps/landing
+
+      - name: Build Landing Page
+        run: npm run build --prefix apps/landing

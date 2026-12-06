@@ -99,6 +99,17 @@ async def _safe_run_subprocess(
 # the old ``sha256:dummy`` defaults are rejected outright.
 _DIGEST_RE = re.compile(r"^(?:[A-Za-z0-9._-]+(?::[0-9]+)?/)*[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
 
+_EPHEMERAL_CACHE_NAMES = frozenset(
+    {
+        "node-compile-cache",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".npm",
+        ".mypy_cache",
+    }
+)
+
 
 def validate_runner_image_digest(image_digest: str) -> str:
     """Returns the pinned image reference or raises when it is not content-addressed."""
@@ -417,44 +428,49 @@ class LocalIsolatedSandboxAdapter:
     async def diff(self, sandbox_id: str) -> str:
         """Calculates git diff of sandbox modifications, including new files."""
         root = self.active_sandboxes[sandbox_id]
-        # Remove any ephemeral tool cache directories before staging so binary
-        # runtime caches (e.g. Node compile cache) never enter git diffs.
-        cache_excludes = (
-            ":(exclude)node-compile-cache",
-            ":(exclude,glob)**/node-compile-cache",
-            ":(exclude,glob)**/node-compile-cache/**",
-            ":(exclude)node_modules",
-            ":(exclude,glob)**/node_modules",
-            ":(exclude,glob)**/node_modules/**",
-            ":(exclude)__pycache__",
-            ":(exclude,glob)**/__pycache__",
-            ":(exclude,glob)**/__pycache__/**",
-            ":(exclude).pytest_cache",
-            ":(exclude,glob)**/.pytest_cache",
-            ":(exclude,glob)**/.pytest_cache/**",
+        env = _git_environment()
+
+        # Stage all un-ignored changes without passing cache directory pathspecs
+        # on the command line (negative pathspecs trigger Git exit 128 when a
+        # repository's .gitignore also ignores those directories).
+        add_status, _, add_stderr = await _safe_run_subprocess(
+            "git", "add", "-A", cwd=str(root), env=env
         )
-        # Unstage any previously indexed cache artifacts (safe even before first commit)
-        await _safe_run_subprocess(
-            "git",
-            "rm",
-            "-q",
-            "-r",
-            "--cached",
-            "--ignore-unmatch",
-            "node-compile-cache",
-            "frontend/node-compile-cache",
-            cwd=str(root),
-            env=_git_environment(),
+        if add_status:
+            diagnostic = _redact_output(add_stderr.decode(errors="replace")[:500])
+            raise SandboxExecutionError(f"Sandbox Git add failed: {diagnostic}")
+
+        # Unstage any ephemeral tool cache artifacts (e.g. when a repo lacks .gitignore)
+        names_status, names_out, _ = await _safe_run_subprocess(
+            "git", "diff", "--cached", "--name-only", "-z", cwd=str(root), env=env
         )
-        # Stage everything else so newly created files are represented in the diff.
-        for args in (("add", "-A", "--", ".", *cache_excludes), ("diff", "--cached", "--no-ext-diff", "--no-color")):
-            status, stdout, stderr = await _safe_run_subprocess(
-                "git", *args, cwd=str(root), env=_git_environment()
-            )
-            if status:
-                diagnostic = _redact_output(stderr.decode(errors="replace")[:500])
-                raise SandboxExecutionError(f"Sandbox Git {args[0]} failed: {diagnostic}")
-        return stdout.decode("utf-8", errors="replace")
+        if names_status == 0 and names_out:
+            staged_caches = [
+                rel
+                for raw in names_out.decode("utf-8", errors="replace").split("\0")
+                if (rel := raw.strip())
+                and (set(rel.replace("\\", "/").split("/")) & _EPHEMERAL_CACHE_NAMES)
+            ]
+            if staged_caches:
+                await _safe_run_subprocess(
+                    "git",
+                    "rm",
+                    "-q",
+                    "--cached",
+                    "--ignore-unmatch",
+                    "--",
+                    *staged_caches,
+                    cwd=str(root),
+                    env=env,
+                )
+
+        diff_status, diff_stdout, diff_stderr = await _safe_run_subprocess(
+            "git", "diff", "--cached", "--no-ext-diff", "--no-color", cwd=str(root), env=env
+        )
+        if diff_status:
+            diagnostic = _redact_output(diff_stderr.decode(errors="replace")[:500])
+            raise SandboxExecutionError(f"Sandbox Git diff failed: {diagnostic}")
+        return diff_stdout.decode("utf-8", errors="replace")
 
     async def collect_artifact(self, sandbox_id: str, rel_path: str) -> str:
         """Reads contents of a file within sandbox."""

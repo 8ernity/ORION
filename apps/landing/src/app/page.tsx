@@ -4,8 +4,17 @@ import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import {
+  AutonomousCiMonitorView,
+  IntegrationsCredentialsView,
+  SecurityCommandCenterView,
+  type ColorTheme,
+} from "../components/landing/DashboardScreens";
 
-const APP_URL = process.env.NEXT_PUBLIC_ORION_APP_URL || "http://localhost:3000";
+const WEB_APP_URL = "https://orion-8ernity.onrender.com";
+const WINDOWS_DOWNLOAD_URL =
+  "https://github.com/8ernity/ORION/releases/download/v0.1.0/ORION_0.1.0_x64-setup.exe";
+const APP_URL = process.env.NEXT_PUBLIC_ORION_APP_URL || WEB_APP_URL;
 
 const Globe = dynamic(
   () => import("../components/landing/globe").then((m) => m.Globe),
@@ -24,18 +33,32 @@ const COMPANY_LOGOS = [
   { name: "Oracle", url: "/landing/company-logos/oracle.svg", width: 120, height: 22 },
 ];
 import {
-  ChevronDown,
+  Activity,
+  ArrowUp,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   ExternalLink,
-  Smartphone,
-  Search,
-  Zap,
+  Folder,
+  FolderGit2,
+  GitPullRequest,
+  House,
+  MessageSquare,
+  Mic,
+  PanelLeftClose,
+  Plug,
   Plus,
-  ArrowUp,
-  FileText,
-  Play,
-  Edit3,
+  RotateCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  SquarePen,
+  Terminal,
+  Workflow,
+  XCircle,
 } from "lucide-react";
 
 function MicrosoftLogo({ className = "w-3.5 h-3.5 shrink-0" }: { className?: string }) {
@@ -54,55 +77,51 @@ function MicrosoftLogo({ className = "w-3.5 h-3.5 shrink-0" }: { className?: str
   );
 }
 
-export interface ColorTheme {
-  id: string;
-  name: string;
-  hex: string;
-  hoverHex: string;
-  bgTint: string;
-  borderTint: string;
-}
-
 const COLOR_THEMES: ColorTheme[] = [
   {
     id: "green",
-    name: "Sage Green",
-    hex: "#afc8a0",
-    hoverHex: "#c2dcab",
-    bgTint: "rgba(175, 200, 160, 0.15)",
-    borderTint: "rgba(175, 200, 160, 0.35)",
+    name: "Neon Lime",
+    hex: "#95ff14",
+    hoverHex: "#a8ff3d",
+    bgTint: "rgba(149, 255, 20, 0.14)",
+    borderTint: "rgba(149, 255, 20, 0.38)",
+    onAccentHex: "#0A1005",
   },
   {
-    id: "terracotta",
-    name: "Terracotta",
-    hex: "#a35c3b",
-    hoverHex: "#b86b46",
-    bgTint: "rgba(163, 92, 59, 0.18)",
-    borderTint: "rgba(163, 92, 59, 0.4)",
+    id: "orange",
+    name: "Flame Red-Orange",
+    hex: "#ff3705",
+    hoverHex: "#ff5c33",
+    bgTint: "rgba(255, 55, 5, 0.15)",
+    borderTint: "rgba(255, 55, 5, 0.42)",
+    onAccentHex: "#FFFFFF",
   },
   {
     id: "cyan",
-    name: "Cyan",
-    hex: "#6dc8c2",
-    hoverHex: "#81dbd5",
-    bgTint: "rgba(109, 200, 194, 0.18)",
-    borderTint: "rgba(109, 200, 194, 0.4)",
+    name: "Electric Cyan",
+    hex: "#14f5d0",
+    hoverHex: "#45f8dc",
+    bgTint: "rgba(20, 245, 208, 0.14)",
+    borderTint: "rgba(20, 245, 208, 0.38)",
+    onAccentHex: "#061311",
   },
   {
-    id: "rose",
-    name: "Rose",
-    hex: "#aa5169",
-    hoverHex: "#be637c",
-    bgTint: "rgba(170, 81, 105, 0.18)",
-    borderTint: "rgba(170, 81, 105, 0.4)",
+    id: "violet",
+    name: "Orchid Violet",
+    hex: "#c680ff",
+    hoverHex: "#d49eff",
+    bgTint: "rgba(198, 128, 255, 0.15)",
+    borderTint: "rgba(198, 128, 255, 0.40)",
+    onAccentHex: "#12061C",
   },
   {
-    id: "lavender",
-    name: "Lavender",
-    hex: "#b7a5e8",
-    hoverHex: "#c8b7f7",
-    bgTint: "rgba(183, 165, 232, 0.18)",
-    borderTint: "rgba(183, 165, 232, 0.4)",
+    id: "yellow",
+    name: "Volt Yellow",
+    hex: "#eeff00",
+    hoverHex: "#f3ff47",
+    bgTint: "rgba(238, 255, 0, 0.14)",
+    borderTint: "rgba(238, 255, 0, 0.38)",
+    onAccentHex: "#101202",
   },
 ];
 
@@ -112,9 +131,11 @@ export default function LandingPage() {
   const [copied, setCopied] = useState(false);
   const [downloadDropdown, setDownloadDropdown] = useState(false);
   const [fixedDownloadDropdown, setFixedDownloadDropdown] = useState(false);
-  const [otherDropdown, setOtherDropdown] = useState(false);
-  const [mobileDropdown, setMobileDropdown] = useState(false);
   const [themeColor, setThemeColor] = useState<ColorTheme>(COLOR_THEMES[0]);
+  const [heroView, setHeroView] = useState<"chat" | "security" | "ci" | "integrations">("chat");
+  const [heroDiffOpen, setHeroDiffOpen] = useState(false);
+  const [heroPrStatus, setHeroPrStatus] = useState<"pending" | "approved" | "rejected">("pending");
+  const [heroWorkedOpen, setHeroWorkedOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -301,14 +322,15 @@ export default function LandingPage() {
             }}
             aria-label="Back to top"
           >
-            <Image src="/logo.png" alt="ORION Logo" width={24} height={24} className="h-6 w-6 object-contain" />
-            <span
-              className="text-xl font-bold tracking-tight text-white transition"
-              onMouseEnter={(e) => (e.currentTarget.style.color = themeColor.hex)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = "white")}
-            >
-              ORION
-            </span>
+            <Image src="/logo.png" alt="ORION Logo" width={24} height={24} className="h-6 w-6 object-contain shrink-0" />
+            <Image
+              src="/orion-text-logo.png"
+              alt="ORION"
+              width={132}
+              height={45}
+              className="h-8 w-auto object-contain"
+              priority
+            />
           </Link>
 
           {/* Right Download Button */}
@@ -321,8 +343,8 @@ export default function LandingPage() {
           >
             <button
               onClick={() => setFixedDownloadDropdown(!fixedDownloadDropdown)}
-              style={{ backgroundColor: themeColor.hex }}
-              className="text-[#0a0b0c] font-semibold px-4 py-2 rounded-xl text-sm flex items-center gap-2 transition shadow-sm active:scale-95 hover:opacity-90"
+              style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+              className="font-semibold px-4 py-2 rounded-xl text-sm flex items-center gap-2 transition shadow-sm active:scale-95 hover:opacity-90"
             >
               <span>Download</span>
               <MicrosoftLogo className="w-3.5 h-3.5" />
@@ -331,7 +353,7 @@ export default function LandingPage() {
             {fixedDownloadDropdown && (
               <div className="absolute right-0 mt-2 w-56 bg-[#141619] border border-[#23262c] rounded-xl shadow-2xl py-2 z-50 text-xs">
                 <a
-                  href="#download"
+                  href={WINDOWS_DOWNLOAD_URL}
                   className="flex items-center justify-between px-4 py-2 hover:bg-[#1e2126] text-white"
                   onClick={() => setFixedDownloadDropdown(false)}
                 >
@@ -381,15 +403,16 @@ export default function LandingPage() {
           <div className="absolute -right-[4px] -bottom-[4px] w-2 h-2 rounded-[3px] border border-white/20 bg-[#0a0b0c] z-30" />
 
           {/* Logo */}
-          <Link href="/" className="flex items-center gap-2 group">
-            <Image src="/logo.png" alt="ORION Logo" width={24} height={24} className="h-6 w-6 object-contain" />
-            <span
-              className="text-xl font-bold tracking-tight text-white transition hover:opacity-90"
-              onMouseEnter={(e) => (e.currentTarget.style.color = themeColor.hex)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = "white")}
-            >
-              ORION
-            </span>
+          <Link href="/" className="flex items-center gap-2 group transition hover:opacity-90">
+            <Image src="/logo.png" alt="ORION Logo" width={26} height={26} className="h-6 w-6 object-contain shrink-0" />
+            <Image
+              src="/orion-text-logo.png"
+              alt="ORION"
+              width={146}
+              height={50}
+              className="h-9 w-auto object-contain"
+              priority
+            />
           </Link>
 
           {/* Nav links */}
@@ -417,8 +440,8 @@ export default function LandingPage() {
             <div className="relative">
               <button
                 onClick={() => setDownloadDropdown(!downloadDropdown)}
-                style={{ backgroundColor: themeColor.hex }}
-                className="text-[#0a0b0c] font-semibold px-4 py-2 rounded-xl text-sm flex items-center gap-2 transition shadow-sm active:scale-95 hover:opacity-90"
+                style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+                className="font-semibold px-4 py-2 rounded-xl text-sm flex items-center gap-2 transition shadow-sm active:scale-95 hover:opacity-90"
               >
                 <span>Download</span>
                 <MicrosoftLogo className="w-3.5 h-3.5" />
@@ -427,7 +450,7 @@ export default function LandingPage() {
               {downloadDropdown && (
                 <div className="absolute right-0 mt-2 w-56 bg-[#141619] border border-[#23262c] rounded-xl shadow-2xl py-2 z-50 text-xs">
                   <a
-                    href="#download"
+                    href={WINDOWS_DOWNLOAD_URL}
                     className="flex items-center justify-between px-4 py-2 hover:bg-[#1e2126] text-white"
                   >
                     <span className="flex items-center gap-2">
@@ -524,56 +547,23 @@ export default function LandingPage() {
           {/* Download Buttons on the left */}
           <div className="flex items-center gap-3 shrink-0">
             <a
-              href="#download"
-              style={{ backgroundColor: themeColor.hex }}
-              className="text-[#0a0b0c] font-semibold px-6 py-3 rounded-xl text-sm flex items-center gap-2.5 transition shadow-sm active:scale-95 shrink-0 hover:opacity-90"
+              href={WINDOWS_DOWNLOAD_URL}
+              style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+              className="font-semibold px-6 py-3 rounded-xl text-sm flex items-center gap-2.5 transition shadow-sm active:scale-95 shrink-0 hover:opacity-90"
             >
               <span>Download for Windows</span>
               <MicrosoftLogo className="w-3.5 h-3.5" />
             </a>
 
-            <div className="relative shrink-0">
-              <button
-                onClick={() => setOtherDropdown(!otherDropdown)}
-                className="bg-[#141619] hover:bg-[#1c1f24] border border-[#23262c] text-[#9ca3af] hover:text-white px-4 py-3 rounded-xl text-sm flex items-center gap-2 transition"
-              >
-                <span>Other downloads</span>
-                <ChevronDown className="w-4 h-4" />
-              </button>
-
-              {otherDropdown && (
-                <div className="absolute left-0 mt-2 w-56 bg-[#141619] border border-[#23262c] rounded-xl shadow-2xl py-2 z-50 text-xs">
-                  <a
-                    href="#download"
-                    className="flex items-center justify-between px-4 py-2 hover:bg-[#1e2126] text-white"
-                  >
-                    <span className="flex items-center gap-2">
-                      <MicrosoftLogo className="w-3 h-3 text-[#9ca3af]" />
-                      <span>Windows x64 (.exe)</span>
-                    </span>
-                    <span className="text-[10px]" style={{ color: themeColor.hex }}>Latest</span>
-                  </a>
-                  <a
-                    href="#download"
-                    className="block px-4 py-2 hover:bg-[#1e2126] text-white"
-                  >
-                    macOS Apple Silicon (.dmg)
-                  </a>
-                  <a
-                    href="#download"
-                    className="block px-4 py-2 hover:bg-[#1e2126] text-white"
-                  >
-                    macOS Intel (.dmg)
-                  </a>
-                  <a
-                    href="#download"
-                    className="block px-4 py-2 hover:bg-[#1e2126] text-white"
-                  >
-                    Linux x64 (.deb / .rpm)
-                  </a>
-                </div>
-              )}
-            </div>
+            <a
+              href={WEB_APP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="bg-[#141619] hover:bg-[#1c1f24] border border-[#23262c] text-[#9ca3af] hover:text-white px-4 py-3 rounded-xl text-sm flex items-center gap-2 transition shrink-0"
+            >
+              <span>Use in web</span>
+              <ExternalLink className="w-4 h-4" />
+            </a>
           </div>
 
           {/* Company Logos Beside Download Options - Floating Left to Right with lesser gap */}
@@ -650,232 +640,476 @@ export default function LandingPage() {
         </div>
 
         {/* ========================================================================= */}
-        {/* HERO APP WINDOW MOCKUP                                                    */}
+        {/* HERO APP WINDOW MOCKUP — ORION CONTROL PLANE & DRAFT PR WORKSPACE         */}
         {/* ========================================================================= */}
-        <div className="relative z-20 w-full rounded-2xl sm:rounded-3xl border border-[#23262c] bg-[#111316] shadow-[0_30px_90px_-20px_rgba(0,0,0,0.95)] overflow-hidden">
-          {/* Titlebar with window pills */}
-          <div className="h-11 bg-[#14161a] border-b border-[#23262c] px-4 flex items-center justify-between">
-            <div className="flex items-center gap-3 text-xs text-[#888d96]">
-              <span className="cursor-pointer hover:text-white">←</span>
-              <span className="cursor-pointer hover:text-white">→</span>
-              <div className="h-3 w-px bg-[#26282e]" />
-              <span className="cursor-pointer hover:text-white">◫</span>
-              <span className="cursor-pointer hover:text-white">⊟</span>
-              <span className="cursor-pointer hover:text-white">⊞</span>
-            </div>
-
-            {/* Top middle active tab */}
-            <div className="flex items-center gap-2 bg-[#111316] px-4 py-1.5 rounded-t-lg border-t border-x border-[#23262c] text-xs font-medium text-white shadow-sm">
-              <span>Dark mode toggle</span>
-              <span className="text-[#888d96] text-[10px] ml-1.5 cursor-pointer hover:text-white">
-                ✕
-              </span>
-            </div>
-
-            <div className="flex items-center gap-3 text-[#888d96] text-xs">
-              <span className="cursor-pointer hover:text-white">+</span>
-              <span className="cursor-pointer hover:text-white">◫</span>
-            </div>
-          </div>
-
-          {/* App Body: Left Sidebar + Center Execution */}
-          <div className="grid grid-cols-1 md:grid-cols-12 min-h-[560px]">
-            {/* Left Nav Strip & Tree */}
-            <div className="md:col-span-3 bg-[#131518] border-r border-[#23262c] flex flex-col justify-between p-4 text-xs">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between text-[#9ca3af]">
-                  <div className="flex items-center gap-2">
-                    <Image src="/logo.png" alt="ORION Logo" width={16} height={16} className="h-4 w-4 object-contain" />
-                    <span className="font-bold text-white text-sm">ORION</span>
-                  </div>
-                  <Search className="w-3.5 h-3.5 cursor-pointer hover:text-white" />
+        <div className="relative z-20 w-full rounded-2xl sm:rounded-3xl border border-[#24262B] bg-[#0F0F11] shadow-[0_30px_90px_-20px_rgba(0,0,0,0.95)] overflow-hidden text-left">
+          <div className="flex min-h-[590px]">
+            {/* 1. Primary Navigation Rail */}
+            <aside className="w-[46px] shrink-0 bg-[#131315] border-r border-[#242529] flex flex-col items-center justify-between py-2.5">
+              <div className="flex flex-col items-center gap-1 w-full px-1.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg mb-1">
+                  <Image
+                    src="/logo.png"
+                    alt="ORION"
+                    width={22}
+                    height={22}
+                    className="h-[22px] w-[22px] object-contain"
+                  />
                 </div>
-
-                <div className="flex items-center gap-2 text-white bg-[#1a1d22] px-3 py-2 rounded-lg cursor-pointer hover:bg-[#22252c] transition">
-                  <Edit3 className="w-3.5 h-3.5" style={{ color: themeColor.hex }} />
-                  <span>New chat</span>
-                </div>
-
-                <div className="space-y-1.5 pt-2">
-                  <div className="text-[11px] text-[#6b7280] uppercase tracking-wider font-semibold">
-                    Projects
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-1.5 text-[#9ca3af] font-medium py-1">
-                      <ChevronDown className="w-3 h-3 text-[#6b7280]" />
-                      <span>acme-web</span>
-                    </div>
-
-                    <div className="pl-4 space-y-1">
-                      <div className="bg-[#1c2026] text-white px-2.5 py-1.5 rounded-md flex items-center justify-between border border-[#2a2f38]">
-                        <span className="truncate">Dark mode toggle</span>
-                      </div>
-                      <div className="text-[#888d96] hover:text-white px-2.5 py-1.5 rounded-md cursor-pointer transition truncate">
-                        Fix the flaky auth test
-                      </div>
-                      <div className="text-[#888d96] hover:text-white px-2.5 py-1.5 rounded-md cursor-pointer transition truncate">
-                        Rate limit the webhook
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom user avatar */}
-              <div className="flex items-center gap-2 pt-4 border-t border-[#23262c]">
-                <div className="w-6 h-6 rounded-full bg-[#2a2f38] text-white flex items-center justify-center font-bold text-[10px]">
-                  A
-                </div>
-                <span className="text-white text-xs font-medium">Account</span>
-              </div>
-            </div>
-
-            {/* Center Agent Workspace & Stream */}
-            <div className="md:col-span-9 p-6 flex flex-col justify-between bg-[#0e1013] space-y-5">
-              {/* User Prompt Message Bubble (matches uploaded screenshot) */}
-              <div className="flex justify-end pt-1 pb-1">
-                <div className="bg-[#e4e7ec] hover:bg-white text-[#111316] font-medium text-xs sm:text-sm px-4 py-2 rounded-2xl shadow-sm transition cursor-default">
-                  Add a dark mode toggle to the settings page
-                </div>
-              </div>
-
-              {/* Step Sequence */}
-              <div className="space-y-4">
-                <div className="space-y-2 font-mono text-xs">
-                  <div className="flex items-center justify-between text-[#9ca3af] py-1 border-b border-[#1c1f24]">
-                    <div className="flex items-center gap-2">
-                      <FileText className="w-3.5 h-3.5 text-[#888d96]" />
-                      <span>Read src/lib/theme.ts</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[#9ca3af] py-1 border-b border-[#1c1f24]">
-                    <div className="flex items-center gap-2">
-                      <Zap className="w-3.5 h-3.5" style={{ color: themeColor.hex }} />
-                      <span>Create src/components/theme-toggle.tsx</span>
-                    </div>
-                    <span className="text-[#6b7280]">&gt;</span>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[#9ca3af] py-1 border-b border-[#1c1f24]">
-                    <div className="flex items-center gap-2">
-                      <Edit3 className="w-3.5 h-3.5 text-[#888d96]" />
-                      <span>Edit src/lib/theme.ts</span>
-                    </div>
-                    <span className="text-[#6b7280]">&gt;</span>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[#9ca3af] py-1 border-b border-[#1c1f24]">
-                    <div className="flex items-center gap-2">
-                      <Edit3 className="w-3.5 h-3.5 text-[#888d96]" />
-                      <span>Edit src/app/settings/page.tsx</span>
-                    </div>
-                    <span className="text-[#6b7280]">&gt;</span>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[#9ca3af] py-1">
-                    <div className="flex items-center gap-2">
-                      <Play className="w-3.5 h-3.5" style={{ color: themeColor.hex }} />
-                      <span>Run bun test</span>
-                    </div>
-                    <span className="font-semibold" style={{ color: themeColor.hex }}>
-                      42 passed &gt;
-                    </span>
-                  </div>
-                </div>
-
-                {/* Explanation text */}
-                <p className="text-sm text-[#d1d5db] leading-relaxed pt-2">
-                  Added a theme toggle under{" "}
-                  <code className="px-1.5 py-0.5 rounded text-xs font-mono" style={{ color: themeColor.hex, backgroundColor: themeColor.bgTint }}>
-                    Settings → Appearance
-                  </code>
-                  . It follows the system theme by default and remembers an
-                  explicit choice in{" "}
-                  <code className="px-1.5 py-0.5 rounded text-xs font-mono" style={{ color: themeColor.hex, backgroundColor: themeColor.bgTint }}>
-                    localStorage
-                  </code>
-                  .
-                </p>
-
-                {/* Files changed container */}
-                <div className="rounded-xl border border-[#23262c] bg-[#14171b] p-3.5 text-xs space-y-2">
-                  <div className="flex items-center justify-between text-[#9ca3af] font-medium">
-                    <span>3 files changed</span>
-                    <div className="flex items-center gap-2 font-mono">
-                      <span style={{ color: themeColor.hex }}>+84</span>
-                      <span className="text-[#ef4444]">-6</span>
-                    </div>
-                  </div>
-                  <div className="space-y-1 font-mono text-[11px] text-[#9ca3af]">
-                    <div className="flex items-center justify-between">
-                      <span>src/app/settings/page.tsx</span>
-                      <span style={{ color: themeColor.hex }}>+41 -4</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span>src/components/theme-toggle.tsx</span>
-                      <span style={{ color: themeColor.hex }}>+25</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span>src/lib/theme.ts</span>
-                      <span style={{ color: themeColor.hex }}>+18 -2</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Sponsor / Ad Banner */}
-                <div className="rounded-xl bg-white text-black p-3.5 flex items-center justify-between shadow-md">
-                  <div>
-                    <div className="font-bold text-xs tracking-tight text-black">
-                      Your ad here
-                    </div>
-                    <div className="text-[11px] text-neutral-600">
-                      Reach users as they work
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-bold uppercase bg-neutral-100 text-neutral-600 px-1.5 py-0.5 rounded">
-                      Ad
-                    </span>
-                    <a
-                      href="#advertise"
-                      className="text-xs font-semibold hover:underline flex items-center gap-0.5"
+                {[
+                  { Icon: House, label: "Home", view: "chat" as const },
+                  { Icon: FolderGit2, label: "Repositories", view: null },
+                  { Icon: Workflow, label: "CI Monitor", view: "ci" as const },
+                  { Icon: Activity, label: "Mission Control", view: null },
+                  { Icon: GitPullRequest, label: "Pull Requests", view: null },
+                  { Icon: ShieldCheck, label: "Security", view: "security" as const },
+                  { Icon: Plug, label: "Integrations", view: "integrations" as const },
+                ].map(({ Icon, label, view }) => {
+                  const active = view !== null && heroView === view;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-label={label}
+                      title={label}
+                      onClick={view ? () => setHeroView(view) : undefined}
+                      style={
+                        active
+                          ? {
+                              backgroundColor: themeColor.bgTint,
+                              borderColor: themeColor.borderTint,
+                              color: themeColor.hex,
+                            }
+                          : undefined
+                      }
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer ${
+                        active
+                          ? ""
+                          : "border-transparent text-[#8E929B] hover:text-white hover:bg-[#1E1F24]"
+                      }`}
                     >
-                      <span>Advertise</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Prompt Bar inside Mockup */}
-              <div className="rounded-2xl border border-[#25282e] bg-[#14161a] p-3 space-y-2 shadow-inner">
-                <input
-                  type="text"
-                  readOnly
-                  placeholder="Type a message — / for commands, @ for threads or files"
-                  className="w-full bg-transparent text-xs text-neutral-300 placeholder-neutral-500 outline-none"
-                />
-                <div className="flex items-center justify-between pt-1">
-                  <div className="flex items-center gap-1.5 text-xs text-neutral-400 bg-[#1d2026] px-2.5 py-1 rounded-md">
-                    <span>Claude Haiku 3.5</span>
-                    <ChevronDown className="w-3 h-3" />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button className="text-neutral-400 hover:text-white p-1">
-                      <Plus className="w-3.5 h-3.5" />
+                      <Icon className="w-4 h-4 stroke-[1.75]" />
                     </button>
-                    <Link
-                      href={APP_URL}
-                      className="w-6 h-6 rounded-full bg-neutral-200 text-black flex items-center justify-center transition"
-                      style={{ backgroundColor: themeColor.hex }}
-                      title="Launch app"
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col items-center gap-2.5 pb-1">
+                <button
+                  type="button"
+                  aria-label="Settings"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8E929B] hover:text-white hover:bg-[#1E1F24] transition"
+                >
+                  <Settings className="w-4 h-4 stroke-[1.75]" />
+                </button>
+                <div className="h-6 w-6 rounded-full bg-[#242730] border border-[#323642] flex items-center justify-center text-[10px] font-semibold text-[#D1D5DB]">
+                  O
+                </div>
+              </div>
+            </aside>
+
+            {/* 2. Secondary Conversations & Repositories Sidebar */}
+            <aside className="hidden md:flex w-[244px] shrink-0 bg-[#171719] border-r border-[#242529] flex-col justify-between">
+              <div className="flex flex-col min-h-0">
+                {/* Workspace header */}
+                <div className="h-11 px-3 border-b border-[#242529] flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    className="flex items-center gap-1.5 font-semibold text-[#EDEDED] truncate hover:text-white transition"
+                  >
+                    <span className="truncate">ORION Workspace</span>
+                    <ChevronDown className="w-3.5 h-3.5 text-[#8E929B] shrink-0" />
+                  </button>
+                  <div className="flex items-center gap-1.5 text-[#8E929B]">
+                    <Search className="w-3.5 h-3.5 hover:text-white cursor-pointer" />
+                    <PanelLeftClose className="w-3.5 h-3.5 hover:text-white cursor-pointer" />
+                  </div>
+                </div>
+
+                {/* New task button */}
+                <div className="p-3 pb-2">
+                  <Link
+                    href={APP_URL}
+                    style={{ borderColor: themeColor.borderTint }}
+                    className="w-full flex items-center gap-2 rounded-lg bg-[#1F2024] hover:bg-[#27282D] border px-3 py-2 text-xs font-medium text-[#EDEDED] transition"
+                  >
+                    <SquarePen className="w-3.5 h-3.5" style={{ color: themeColor.hex }} />
+                    <span>New task</span>
+                  </Link>
+                </div>
+
+                {/* Conversations list */}
+                <div className="px-3 pt-2 pb-3 space-y-1">
+                  <div className="flex items-center justify-between px-1 pb-1 text-[11px] font-medium text-[#8E929B]">
+                    <span>Conversations</span>
+                    <span>4</span>
+                  </div>
+                  {[
+                    { title: "Find vulnerabilities in the repo.", active: true },
+                    { title: "Audit dependency lockfiles", active: false },
+                    { title: "Verify auth token guards", active: false },
+                    { title: "Review workflow SHA pins", active: false },
+                  ].map((item) => (
+                    <div
+                      key={item.title}
+                      style={
+                        item.active
+                          ? {
+                              backgroundColor: themeColor.bgTint,
+                              borderColor: themeColor.borderTint,
+                            }
+                          : undefined
+                      }
+                      className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs truncate cursor-pointer border transition ${
+                        item.active
+                          ? "text-white font-medium"
+                          : "border-transparent text-[#9CA0A8] hover:text-white hover:bg-[#202126]"
+                      }`}
                     >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </Link>
+                      <MessageSquare
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={item.active ? { color: themeColor.hex } : undefined}
+                      />
+                      <span className="truncate">{item.title}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Repositories list */}
+                <div className="px-3 pt-3 border-t border-[#242529] space-y-1">
+                  <div className="flex items-center justify-between px-1 pb-1 text-[11px] font-medium text-[#8E929B]">
+                    <span>Repositories (12)</span>
+                    <Plus className="w-3.5 h-3.5 hover:text-white cursor-pointer" />
+                  </div>
+                  {[
+                    "8ernity/CycloNet",
+                    "8ernity/ORION",
+                    "8ernity/sentinel-api",
+                    "8ernity/nexus-web",
+                    "8ernity/edge-proxy",
+                    "8ernity/audit-cli",
+                  ].map((repo) => (
+                    <div
+                      key={repo}
+                      className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11.5px] text-[#A4A8B0] hover:text-white hover:bg-[#202126] cursor-pointer transition"
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <Folder className="w-3.5 h-3.5 shrink-0 text-[#8E929B]" />
+                        <span className="truncate">{repo}</span>
+                      </span>
+                      <span className="text-[10px] text-[#6B707B] font-mono shrink-0">main</span>
+                    </div>
+                  ))}
+                  <div className="flex items-center gap-1 px-1.5 pt-1 text-[11px] text-[#8E929B] hover:text-white cursor-pointer">
+                    <ChevronRight className="w-3 h-3" />
+                    <span>Show all (12)</span>
                   </div>
                 </div>
               </div>
+
+              {/* Bottom status footer */}
+              <div className="px-3 py-2 border-t border-[#242529] flex items-center justify-between text-[11px] text-[#8E929B]">
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-full transition-colors"
+                    style={{ backgroundColor: themeColor.hex }}
+                  />
+                  <span>Sandbox ready</span>
+                </span>
+                <span className="font-mono text-[10px] text-[#6B707B]">v0.3.0</span>
+              </div>
+            </aside>
+
+            {/* 3. Main Agent Workspace */}
+            <div className="flex-1 min-w-0 bg-[#0F0F11] flex flex-col justify-between">
+              {/* Top Session Header */}
+              <div className="h-11 px-4 border-b border-[#242529] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#E5E7EB] truncate">
+                  <SquarePen className="w-3.5 h-3.5 shrink-0" style={{ color: themeColor.hex }} />
+                  <span className="truncate">
+                    {heroView === "security"
+                      ? "Security Command Center"
+                      : heroView === "ci"
+                        ? "Autonomous CI Monitor"
+                        : heroView === "integrations"
+                          ? "Integrations & Credentials"
+                          : "Find vulnerabilities in the repo."}
+                  </span>
+                </div>
+
+                {/* Connected Repo Pill */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    style={{ borderColor: themeColor.borderTint }}
+                    className="flex items-center gap-1.5 rounded-lg bg-[#18191D] border px-2.5 py-1 text-[11px] text-[#D1D5DB]"
+                  >
+                    <FolderGit2 className="w-3.5 h-3.5" style={{ color: themeColor.hex }} />
+                    <span>8ernity/CycloNet</span>
+                  </div>
+                  <RotateCw className="w-3.5 h-3.5 text-[#8E929B] hover:text-white cursor-pointer" />
+                </div>
+              </div>
+
+              {heroView === "security" ? (
+                <SecurityCommandCenterView themeColor={themeColor} />
+              ) : heroView === "ci" ? (
+                <AutonomousCiMonitorView themeColor={themeColor} />
+              ) : heroView === "integrations" ? (
+                <IntegrationsCredentialsView themeColor={themeColor} />
+              ) : (
+                <>
+
+              {/* Conversation & Approval Stream */}
+              <div className="flex-1 px-5 sm:px-6 py-4 space-y-4 overflow-hidden">
+                {/* Right-aligned User Prompt Bubble */}
+                <div className="flex justify-end">
+                  <div className="rounded-2xl bg-[#222429] border border-[#2F3239] px-4 py-2.5 text-xs text-[#EDEDED] max-w-[460px] leading-relaxed">
+                    Fix the application code or dependency vulnerabilities (without editing{" "}
+                    <span className="font-mono">.github/workflows/</span>) and create a Draft PR.
+                  </div>
+                </div>
+
+                {/* ORION Response + Tool Activity */}
+                <div className="flex items-start gap-2.5">
+                  <div className="h-6 w-6 rounded-full bg-[#181A1E] border border-[#2B2E35] flex items-center justify-center shrink-0 mt-0.5">
+                    <Image
+                      src="/logo.png"
+                      alt="ORION"
+                      width={14}
+                      height={14}
+                      className="h-3.5 w-3.5 object-contain"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold text-white">ORION</span>
+                      <span className="text-[11px] text-[#6B707B]">07:54</span>
+                    </div>
+
+                    {/* Collapsible Worked for Xs header */}
+                    <div className="space-y-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setHeroWorkedOpen(!heroWorkedOpen)}
+                        className="flex items-center gap-1 text-[#D1D5DB] hover:text-white transition cursor-pointer"
+                      >
+                        <span>Worked for 38s</span>
+                        <ChevronRight
+                          style={{ color: themeColor.hex }}
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            heroWorkedOpen ? "rotate-90" : ""
+                          }`}
+                        />
+                      </button>
+                      <div className="flex items-center gap-1.5 text-[11.5px] text-[#8E929B]">
+                        <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: themeColor.hex }} />
+                        <span>Scanned 294 files · Read 4 files · Prepared Draft PR</span>
+                      </div>
+                      {heroWorkedOpen && (
+                        <div className="mt-1.5 rounded-lg border border-[#24262C] bg-[#141519] px-3 py-2 font-mono text-[11px] text-[#9CA0A8] space-y-0.5">
+                          <div>1. security_scan (npm-audit + static rules) → 294 files</div>
+                          <div>2. read_file → frontend/package.json</div>
+                          <div>3. write_file → frontend/package.json overrides updated</div>
+                          <div>4. prepare_draft_pr → orion/chat-fix-fd72935b</div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Concise Agent Summary */}
+                    <p className="text-xs sm:text-[13px] text-[#D7D9DF] leading-relaxed">
+                      I resolved the high and critical dependency vulnerabilities in{" "}
+                      <code
+                        style={{ backgroundColor: themeColor.bgTint, borderColor: themeColor.borderTint, color: themeColor.hex }}
+                        className="px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      >
+                        frontend
+                      </code>{" "}
+                      by updating{" "}
+                      <code
+                        style={{ backgroundColor: themeColor.bgTint, borderColor: themeColor.borderTint, color: themeColor.hex }}
+                        className="px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      >
+                        overrides
+                      </code>{" "}
+                      for{" "}
+                      <code
+                        style={{ backgroundColor: themeColor.bgTint, borderColor: themeColor.borderTint, color: themeColor.hex }}
+                        className="px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      >
+                        minimatch
+                      </code>
+                      ,{" "}
+                      <code
+                        style={{ backgroundColor: themeColor.bgTint, borderColor: themeColor.borderTint, color: themeColor.hex }}
+                        className="px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      >
+                        cross-spawn
+                      </code>
+                      , and{" "}
+                      <code
+                        style={{ backgroundColor: themeColor.bgTint, borderColor: themeColor.borderTint, color: themeColor.hex }}
+                        className="px-1.5 py-0.5 rounded border font-mono text-[11px]"
+                      >
+                        dompurify
+                      </code>{" "}
+                      while keeping{" "}
+                      <code className="px-1.5 py-0.5 rounded bg-[#1E2025] border border-[#2C2E35] font-mono text-[11px] text-[#EDEDED]">
+                        .github/workflows/
+                      </code>{" "}
+                      untouched.
+                    </p>
+
+                    {/* Draft PR Approval Card (Signature ORION Card from Dash.png) */}
+                    <div
+                      style={{ borderColor: themeColor.borderTint }}
+                      className="rounded-2xl border bg-[#141619] p-4 space-y-2.5 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <GitPullRequest
+                            className="w-4 h-4 shrink-0"
+                            style={{ color: themeColor.hex }}
+                          />
+                          <span className="text-[13px] font-semibold text-white truncate">
+                            Security &amp; dependency fixes for 8ernity/CycloNet
+                          </span>
+                        </div>
+                        <span
+                          style={
+                            heroPrStatus === "pending"
+                              ? {
+                                  backgroundColor: themeColor.bgTint,
+                                  borderColor: themeColor.borderTint,
+                                  color: themeColor.hex,
+                                }
+                              : undefined
+                          }
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium border ${
+                            heroPrStatus === "approved"
+                              ? "bg-[#14291A] text-[#6EE787] border-[#254D30]"
+                              : heroPrStatus === "rejected"
+                                ? "bg-[#2A1618] text-[#F87171] border-[#4A2226]"
+                                : ""
+                          }`}
+                        >
+                          {heroPrStatus === "approved"
+                            ? "Draft PR #5 Opened"
+                            : heroPrStatus === "rejected"
+                              ? "Rejected"
+                              : "Awaiting Approval"}
+                        </span>
+                      </div>
+
+                      <div className="font-mono text-[11px] text-[#8E929B] truncate">
+                        8ernity/CycloNet • orion/chat-fix-fd72935b → main
+                      </div>
+
+                      <div>
+                        <span className="inline-flex items-center gap-1.5 rounded-md bg-[#1D1F24] border border-[#2C2F36] px-2 py-0.5 font-mono text-[11px] text-[#D1D5DB]">
+                          <span className="font-semibold" style={{ color: themeColor.hex }}>M</span>
+                          <span>frontend/package.json</span>
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setHeroDiffOpen(!heroDiffOpen)}
+                        className="flex items-center gap-1 text-[11.5px] text-[#8E929B] hover:text-white transition cursor-pointer"
+                      >
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            heroDiffOpen ? "rotate-90" : ""
+                          }`}
+                        />
+                        <span>{heroDiffOpen ? "Hide diff preview" : "Show diff preview"}</span>
+                      </button>
+
+                      {heroDiffOpen && (
+                        <div className="rounded-lg border border-[#25282E] bg-[#0D0F12] p-2.5 font-mono text-[11px] leading-relaxed overflow-x-auto">
+                          <div className="text-[#8E929B]">@@ -4,7 +4,9 @@</div>
+                          <div className="text-[#EF4444] bg-[#EF4444]/10 px-1.5">
+                            - &quot;minimatch&quot;: &quot;11.0.5&quot;
+                          </div>
+                          <div className="text-[#4ADE80] bg-[#4ADE80]/10 px-1.5">
+                            + &quot;minimatch&quot;: &quot;11.0.8&quot;,
+                          </div>
+                          <div className="text-[#4ADE80] bg-[#4ADE80]/10 px-1.5">
+                            + &quot;cross-spawn&quot;: &quot;7.0.6&quot;,
+                          </div>
+                          <div className="text-[#4ADE80] bg-[#4ADE80]/10 px-1.5">
+                            + &quot;dompurify&quot;: &quot;3.2.4&quot;
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setHeroPrStatus("approved")}
+                          style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:opacity-90 active:scale-[0.98] cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve &amp; Open Draft PR</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHeroPrStatus("rejected")}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1A1C20] hover:bg-[#23262C] border border-[#2D3038] px-3 py-1.5 text-xs font-medium text-[#D1D5DB] transition cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5 text-[#9CA0A8]" />
+                          <span>Reject</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom Composer + Disclaimer */}
+              <div className="px-5 sm:px-6 pb-3 pt-1 space-y-1.5">
+                <div
+                  style={{ borderColor: themeColor.borderTint }}
+                  className="rounded-2xl border bg-[#1E2025] px-4 py-2.5 space-y-2 transition-colors"
+                >
+                  <input
+                    type="text"
+                    readOnly
+                    placeholder="Ask ORION anything about your workspace or repositories..."
+                    className="w-full bg-transparent text-xs text-[#E5E7EB] placeholder-[#7B808C] outline-none"
+                  />
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <Plus className="w-4 h-4 text-[#8E929B] hover:text-white cursor-pointer" />
+                      <div className="flex items-center gap-1.5 rounded-lg bg-[#272A31] border border-[#343841] px-2.5 py-1 text-[11px] text-[#E5E7EB]">
+                        <FolderGit2 className="w-3.5 h-3.5" style={{ color: themeColor.hex }} />
+                        <span>8ernity/CycloNet</span>
+                        <ChevronDown className="w-3 h-3 text-[#8E929B]" />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-1 text-[11px] text-[#9CA0A8] cursor-pointer hover:text-white">
+                        <span>gemini-3.8-flash</span>
+                        <ChevronDown className="w-3 h-3" />
+                      </div>
+                      <Mic className="w-3.5 h-3.5 text-[#8E929B] hover:text-white cursor-pointer" />
+                      <Link
+                        href={APP_URL}
+                        className="w-7 h-7 rounded-full flex items-center justify-center transition hover:opacity-90"
+                        style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+                        title="Launch app"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5 stroke-[2.25]" />
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-center text-[10.5px] text-[#6B707B]">
+                  ORION may produce bugs or unintended patches. Verify code changes before merging.
+                </p>
+              </div>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -907,345 +1141,84 @@ export default function LandingPage() {
           </h2>
 
           <div className="flex flex-col gap-12 lg:gap-14">
-            {/* Feature 1: Terminal Test Runner & Powerful AI Models */}
+            {/* Feature 1: Security Command Center (Recreated from D:\Downloads\Secure.png) */}
             <article className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
-              {/* Left: Device Mockup */}
+              {/* Left: Live JSX Security Command Center Mockup */}
               <div
-                className="relative aspect-[4/3] w-full max-w-[488px] mx-auto rounded-[28px] overflow-hidden bg-[#0c0d0f] border border-white/[0.16] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] p-4 sm:p-5 flex flex-col justify-between order-1 lg:order-1"
+                className="relative h-[370px] sm:h-[395px] w-full max-w-[520px] mx-auto rounded-[24px] overflow-hidden bg-[#0F0F11] border border-white/[0.14] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] flex flex-col order-1 lg:order-1"
                 style={{ isolation: "isolate" }}
               >
-                {/* Ambient glow matching Freebuff .home-glow-art */}
                 <div
                   className="absolute inset-0 pointer-events-none -z-10 opacity-70"
                   style={{
-                    background:
-                      "radial-gradient(ellipse 70% 60% at 78% 100%, ${themeColor.bgTint}, transparent 70%)",
+                    background: `radial-gradient(ellipse 75% 65% at 85% 100%, ${themeColor.bgTint}, transparent 72%)`,
                   }}
                 />
-
-                {/* Window controls & Tab */}
-                <div className="flex items-center justify-between pb-2.5 border-b border-[#1c1f24] text-xs text-[#888d96]">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: themeColor.hex }} />
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#f4a261]" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#2a9d8f]" />
-                  </div>
-                  <div className="bg-[#181b20] px-3 py-0.5 rounded text-white text-[11px] font-medium">
-                    Fix the flaky auth test ✕
-                  </div>
-                  <div className="w-10" />
-                </div>
-
-                {/* User question bubble */}
-                <div className="flex justify-end pt-1">
-                  <div className="bg-white text-black font-semibold text-[11px] px-3.5 py-2 rounded-2xl max-w-xs shadow-sm">
-                    The auth test fails about one run in five
-                  </div>
-                </div>
-
-                {/* Agent execution */}
-                <div className="space-y-1.5 text-xs font-mono">
-                  <div className="text-[10px] text-[#888d96]">Worked for 1m 12s ⌄</div>
-                  <div className="flex items-center justify-between text-[#ef4444] text-[11px]">
-                    <span>▶ Run bun test auth --repeat 20</span>
-                    <span>4 failed &gt;</span>
-                  </div>
-                  <div className="text-[#9ca3af] text-[11px]">📄 Read tests/helpers/login.ts</div>
-                  <div className="text-[#9ca3af] text-[11px]">✏️ Edit tests/helpers/login.ts ⌄</div>
-
-                  {/* Code Diff Block */}
-                  <div className="rounded-lg bg-[#060708] border border-[#212429] p-2.5 text-[10.5px] space-y-0.5">
-                    <div className="text-[#888d96] pb-0.5">tests/helpers/login.ts +2 -1</div>
-                    <div className="text-neutral-400">
-                      export async function login(page, user) &#123;
-                    </div>
-                    <div className="bg-[#3b1219] text-[#f87171] px-1 rounded">
-                      - await page.fill(&quot;#email&quot;, user.email)
-                    </div>
-                    <div className="bg-[#122e1a] text-[#86efac] px-1 rounded">
-                      + await page.fill(&quot;#email&quot;, user.email)
-                    </div>
-                    <div className="bg-[#122e1a] text-[#86efac] px-1 rounded">
-                      + await expect(page).toHaveCookie(&quot;session&quot;)
-                    </div>
-                    <div className="text-neutral-400">&#125;</div>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-0.5 text-[11px]" style={{ color: themeColor.hex }}>
-                    <span>▶ Run bun test auth --repeat 20</span>
-                    <span className="font-bold">20 passed &gt;</span>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-[#d1d5db] font-sans leading-relaxed pt-1">
-                  The test typed the email before the session cookie landed. Waiting
-                  on the cookie makes it deterministic.
-                </p>
+                <SecurityCommandCenterView themeColor={themeColor} compact />
               </div>
 
               {/* Right: Copy description */}
               <div className="flex flex-col justify-center order-2 lg:order-2">
                 <h3 className="text-[clamp(22px,2.1vw,28px)] font-medium tracking-[-0.03em] text-[#EBECEA] leading-[1.2] text-balance">
-                  Powerful AI models, one workspace
+                  Security Command Center
                 </h3>
-                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[38ch]">
-                  Choose your preferred AI model to build, debug, and automate development workflows — all in one place.
+                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[40ch]">
+                  Continuous event-driven SAST, SCA dependency audits, and secret defense across every commit — with one-click Draft PR remediation.
                 </p>
               </div>
             </article>
 
-            {/* Feature 2: Your entire workflow, connected */}
+            {/* Feature 2: Autonomous CI Monitor (Recreated from D:\Downloads\CI.png) */}
             <article className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
               {/* Left: Copy */}
               <div className="flex flex-col justify-center order-2 lg:order-1">
                 <h3 className="text-[clamp(22px,2.1vw,28px)] font-medium tracking-[-0.03em] text-[#EBECEA] leading-[1.2] text-balance">
-                  Your entire workflow, connected
+                  Autonomous CI Monitor
                 </h3>
-                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[38ch]">
-                  Manage coding sessions, track agent progress, inspect changes, and resume your work from one unified workspace.
+                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[40ch]">
+                  Ingest exact-commit GitHub Actions failures, reproduce them inside an isolated sandbox, and generate verified repair Draft PRs under repo guardrails.
                 </p>
               </div>
 
-              {/* Right: Dual Screen Desktop + Phone Mockup */}
+              {/* Right: Live JSX Autonomous CI Monitor Mockup */}
               <div
-                className="relative aspect-[4/3] w-full max-w-[488px] mx-auto rounded-[28px] overflow-hidden bg-[#0c0d0f] border border-white/[0.16] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] p-4 sm:p-5 flex flex-col justify-between order-1 lg:order-2"
+                className="relative h-[370px] sm:h-[395px] w-full max-w-[520px] mx-auto rounded-[24px] overflow-hidden bg-[#0F0F11] border border-white/[0.14] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] flex flex-col order-1 lg:order-2"
                 style={{ isolation: "isolate" }}
               >
-                {/* Ambient glow */}
                 <div
                   className="absolute inset-0 pointer-events-none -z-10 opacity-70"
                   style={{
-                    background:
-                      "radial-gradient(ellipse 70% 60% at 78% 100%, ${themeColor.bgTint}, transparent 70%)",
+                    background: `radial-gradient(ellipse 75% 65% at 85% 100%, ${themeColor.bgTint}, transparent 72%)`,
                   }}
                 />
-
-                <div className="flex items-center justify-between pb-2.5 border-b border-[#1c1f24] text-xs text-[#888d96]">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: themeColor.hex }} />
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#f4a261]" />
-                  </div>
-                  <div className="bg-[#181b20] px-3.5 py-0.5 rounded text-white text-[11px] font-medium">
-                    Rate limit the webhook ✕
-                  </div>
-                  <div className="w-8" />
-                </div>
-
-                <div className="flex justify-end pt-1">
-                  <div className="bg-white text-black font-semibold text-[11px] px-3.5 py-2 rounded-2xl max-w-sm shadow-sm">
-                    Rate limit the Stripe webhook to 60 requests a minute
-                  </div>
-                </div>
-
-                <p className="text-neutral-400 text-[11px] leading-relaxed pt-1">
-                  Added a sliding-window limiter in{" "}
-                  <code style={{ color: themeColor.hex }}>lib/rate-limit.ts</code>, keyed by
-                  the Stripe account. Over the limit returns 429 with a Retry-After
-                  header.
-                </p>
-
-                {/* Floating synced phone preview on bottom right */}
-                <div className="flex justify-end pt-2">
-                  <div className="w-56 rounded-2xl border border-neutral-700 bg-black p-3 space-y-1.5 shadow-2xl">
-                    <div className="flex justify-between items-center text-[9px] text-neutral-400">
-                      <span>9:41</span>
-                      <span className="font-semibold" style={{ color: themeColor.hex }}>Synced</span>
-                    </div>
-                    <div className="bg-white text-black font-medium text-[9px] p-1.5 rounded-xl">
-                      Add a test for the 429 path
-                    </div>
-                    <div className="text-[9px] text-neutral-300">
-                      Done — webhook.test.ts sends 61 requests and asserts the last
-                      one is rejected.
-                    </div>
-                  </div>
-                </div>
+                <AutonomousCiMonitorView themeColor={themeColor} compact />
               </div>
             </article>
 
-            {/* Feature 3: Integrations Grid */}
+            {/* Feature 3: Integrations & Credentials (Recreated from D:\Downloads\Integ.png) */}
             <article className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
-              {/* Left: Integrations card */}
+              {/* Left: Live JSX Integrations & Credentials Mockup */}
               <div
-                className="relative aspect-[4/3] w-full max-w-[488px] mx-auto rounded-[28px] overflow-hidden bg-[#0c0d0f] border border-white/[0.16] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] p-4 sm:p-5 flex flex-col justify-between order-1 lg:order-1"
+                className="relative h-[370px] sm:h-[395px] w-full max-w-[520px] mx-auto rounded-[24px] overflow-hidden bg-[#0F0F11] border border-white/[0.14] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] flex flex-col order-1 lg:order-1"
                 style={{ isolation: "isolate" }}
               >
-                {/* Ambient glow */}
                 <div
                   className="absolute inset-0 pointer-events-none -z-10 opacity-70"
                   style={{
-                    background:
-                      "radial-gradient(ellipse 70% 60% at 78% 100%, ${themeColor.bgTint}, transparent 70%)",
+                    background: `radial-gradient(ellipse 75% 65% at 85% 100%, ${themeColor.bgTint}, transparent 72%)`,
                   }}
                 />
-
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-base font-bold text-white tracking-tight">
-                        Integrations
-                      </h4>
-                      <p className="text-[11px] text-[#888d96]">
-                        Connect your repositories and AI providers
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-[#888d96] absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      readOnly
-                      placeholder="Search integrations"
-                      className="w-full bg-[#14161a] border border-[#26282e] rounded-xl pl-9 pr-3 py-1.5 text-xs text-white placeholder-neutral-500 outline-none"
-                    />
-                  </div>
-
-                  {/* 3x3 Grid of integrations with exact logos */}
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    {[
-                      { name: "GitHub", connected: true, color: "text-white" },
-                      { name: "Linear", connected: true, color: "text-[#5e6ad2]" },
-                      { name: "Notion", connected: false, color: "text-white" },
-                      { name: "Stripe", connected: false, color: "text-[#635bff]" },
-                      { name: "Vercel", connected: false, color: "text-white" },
-                      { name: "Supabase", connected: false, color: "text-[#3ecf8e]" },
-                      { name: "Sentry", connected: false, color: "text-[#8a2be2]" },
-                      { name: "PostHog", connected: false, color: "text-[#f97316]" },
-                      { name: "Resend", connected: false, color: "text-white" },
-                    ].map((item) => (
-                      <div
-                        key={item.name}
-                        className="flex items-center justify-between p-2 rounded-xl bg-[#121417] border border-[#22252a] hover:border-[#383d45] transition cursor-pointer"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <div className="w-4 h-4 rounded bg-[#1c1f24] flex items-center justify-center font-bold text-[9px]">
-                            <span className={item.color}>{item.name[0]}</span>
-                          </div>
-                          <span className="text-[11px] font-semibold text-white">
-                            {item.name}
-                          </span>
-                        </div>
-                        {item.connected ? (
-                          <Check className="w-3 h-3" style={{ color: themeColor.hex }} />
-                        ) : (
-                          <Plus className="w-3 h-3 text-[#888d96]" />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <IntegrationsCredentialsView themeColor={themeColor} compact />
               </div>
 
               {/* Right: Copy */}
               <div className="flex flex-col justify-center order-2 lg:order-2">
                 <h3 className="text-[clamp(22px,2.1vw,28px)] font-medium tracking-[-0.03em] text-[#EBECEA] leading-[1.2] text-balance">
-                  Your repositories. Fully connected.
+                  Integrations &amp; Credentials
                 </h3>
-                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[38ch]">
-                  Connect GitHub to automate issue resolution, CI fixes, code reviews, and pull requests with intelligent AI agents.
+                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[40ch]">
+                  Bring your own API keys for Google Gemini, OpenRouter, DeepSeek, Mistral, Cohere, and Azure OpenAI with live model discovery and key testing.
                 </p>
-              </div>
-            </article>
-
-            {/* Feature 4: ORION in your pocket */}
-            <article className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-16 items-center">
-              {/* Left: Copy & Mobile Download */}
-              <div className="flex flex-col justify-center order-2 lg:order-1">
-                <h3 className="text-[clamp(22px,2.1vw,28px)] font-medium tracking-[-0.03em] text-[#EBECEA] leading-[1.2] text-balance">
-                  ORION in your pocket
-                </h3>
-                <p className="text-[15px] leading-[1.6] text-[#ACAFAB] mt-3 max-w-[38ch]">
-                  Kick off a task, review what changed and reply to the agent from your phone.
-                </p>
-
-                <div className="relative mt-[22px]">
-                  <button
-                    onClick={() => setMobileDropdown(!mobileDropdown)}
-                    style={{ backgroundColor: themeColor.hex }}
-                    className="text-[#0a0b0c] font-semibold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 transition shadow-sm active:scale-95 hover:opacity-90"
-                  >
-                    <Smartphone className="w-4 h-4" />
-                    <span>Download for mobile</span>
-                    <ChevronDown className="w-4 h-4 ml-1" />
-                  </button>
-
-                  {mobileDropdown && (
-                    <div className="absolute left-0 mt-2 w-52 bg-[#141619] border border-[#23262c] rounded-xl shadow-2xl py-2 z-50 text-xs">
-                      <a
-                        href="#ios"
-                        className="block px-4 py-2 hover:bg-[#1e2126] text-white"
-                      >
-                        iOS App (App Store)
-                      </a>
-                      <a
-                        href="#android"
-                        className="block px-4 py-2 hover:bg-[#1e2126] text-white"
-                      >
-                        Android APK / Play Store
-                      </a>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Right: Realistic Phone Mockup inside 4:3 Glow Card */}
-              <div
-                className="relative aspect-[4/3] w-full max-w-[488px] mx-auto rounded-[28px] overflow-hidden bg-[#0c0d0f] border border-white/[0.16] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.85)] p-4 flex items-center justify-center order-1 lg:order-2"
-                style={{ isolation: "isolate" }}
-              >
-                {/* Ambient glow */}
-                <div
-                  className="absolute inset-0 pointer-events-none -z-10 opacity-70"
-                  style={{
-                    background:
-                      "radial-gradient(ellipse 70% 60% at 78% 100%, ${themeColor.bgTint}, transparent 70%)",
-                  }}
-                />
-
-                {/* iPhone Frame */}
-                <div className="w-64 rounded-[2.2rem] border-2 border-neutral-700 bg-black p-3 space-y-2.5 shadow-2xl relative">
-                  {/* Dynamic Island / Status Bar */}
-                  <div className="flex justify-between items-center text-[10px] text-neutral-400 px-1.5 pt-0.5">
-                    <span>9:41</span>
-                    <div className="w-12 h-2.5 bg-neutral-900 rounded-full" />
-                    <div className="flex items-center gap-1">
-                      <span className="text-[9px]">5G</span>
-                      <span className="w-3 h-1.5 border border-neutral-400 rounded-xs" />
-                    </div>
-                  </div>
-
-                  {/* Chat Thread */}
-                  <div className="space-y-2 pt-1">
-                    <div className="flex justify-end">
-                      <div className="bg-white text-black text-[10px] font-semibold px-3 py-1.5 rounded-2xl max-w-[190px] shadow-sm">
-                        Add a dark mode toggle to settings
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl bg-[#14161a] border border-[#262930] p-2.5 space-y-1.5 text-xs">
-                      <p className="text-neutral-300 text-[10px] leading-relaxed">
-                        Added a toggle under Settings → Appearance. It follows the
-                        system theme by default.
-                      </p>
-
-                      <div className="rounded-md bg-[#0e1013] border border-[#22252b] p-1.5 flex justify-between items-center text-[9px] font-mono">
-                        <span className="text-neutral-400">3 files changed</span>
-                        <span style={{ color: themeColor.hex }}>+84 -6</span>
-                      </div>
-
-                      <button className="w-full bg-white text-black font-bold text-[9px] py-1.5 rounded-lg transition shadow"
-                        style={{ backgroundColor: themeColor.hex }}
-                        >
-                        Ship it
-                      </button>
-                    </div>
-
-                    <p className="text-[8px] text-neutral-500 text-center pt-1">
-                      Opened PR #142 and requested your review.
-                    </p>
-                  </div>
-                </div>
               </div>
             </article>
           </div>
@@ -1278,20 +1251,22 @@ export default function LandingPage() {
             </div>
             <div className="pt-8 flex flex-col items-start gap-2">
               <a
-                href="#download"
-                style={{ backgroundColor: themeColor.hex }}
-                className="text-[#0a0b0c] font-semibold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 transition hover:opacity-90"
+                href={WINDOWS_DOWNLOAD_URL}
+                style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+                className="font-semibold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 transition hover:opacity-90"
               >
                 <span>Download for Windows</span>
                 <MicrosoftLogo className="w-3.5 h-3.5" />
               </a>
-              <button
-                onClick={() => setOtherDropdown(!otherDropdown)}
+              <a
+                href={WEB_APP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="text-xs text-[#888d96] hover:text-white flex items-center gap-1 transition mt-1"
               >
-                <span>Other downloads</span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
+                <span>Use in web</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
           </div>
 
@@ -1302,15 +1277,17 @@ export default function LandingPage() {
               <p className="text-sm text-[#888d96]">iOS and Android</p>
             </div>
             <div className="pt-8 flex items-start">
-              <button
-                onClick={() => setMobileDropdown(!mobileDropdown)}
-                style={{ backgroundColor: themeColor.hex }}
-                className="text-[#0a0b0c] font-semibold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 transition hover:opacity-90"
+              <span
+                style={{
+                  backgroundColor: themeColor.bgTint,
+                  borderColor: themeColor.borderTint,
+                  color: themeColor.hex,
+                }}
+                className="inline-flex items-center gap-2 rounded-xl border px-5 py-2.5 text-sm font-semibold"
               >
                 <Smartphone className="w-4 h-4" />
-                <span>Download for mobile</span>
-                <ChevronDown className="w-3.5 h-3.5 ml-1" />
-              </button>
+                <span>Coming soon</span>
+              </span>
             </div>
           </div>
 
@@ -1360,8 +1337,8 @@ export default function LandingPage() {
             <div className="pt-8 flex items-start">
               <Link
                 href={APP_URL}
-                style={{ backgroundColor: themeColor.hex }}
-                className="text-[#0a0b0c] font-semibold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 transition group shadow-sm active:scale-95 hover:opacity-90"
+                style={{ backgroundColor: themeColor.hex, color: themeColor.onAccentHex }}
+                className="font-semibold px-5 py-2.5 rounded-xl text-sm flex items-center gap-2 transition group shadow-sm active:scale-95 hover:opacity-90"
               >
                 <span>Open in browser</span>
                 <ExternalLink className="w-4 h-4 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition" />

@@ -1,33 +1,42 @@
 <div align="center">
-  <img src="apps/web/public/logo.png" alt="ORION Logo" width="128" height="140" />
-  <h1>ORION</h1>
-  <h3>Orchestrated Repository Intelligence & Operations Network</h3>
-  <p><em>Autonomous, Permission-Aware AI Software Engineering Platform with Deterministic Sandbox Isolation, Multi-Model Routing & Verification Gates</em></p>
+  <br />
+  <p>
+    <img src="apps/web/public/logo.png" alt="ORION Logo" height="58" />
+    &nbsp;&nbsp;
+    <img src="docs/assets/orion-text-logo.png" alt="ORION" height="68" />
+  </p>
+
+  <h2>Orchestrated Repository Intelligence &amp; Operations Network</h2>
 
   <p>
+    <strong>The autonomous AI software engineering control plane for repositories, CI repair, and security audits.</strong>
+  </p>
+  <p>
+    Run Google Gemini, OpenRouter, DeepSeek, Mistral, Cohere, or Azure OpenAI across isolated sandboxes, continuous SAST/SCA scans, and verified Draft PRs.
+  </p>
+
+  <p>
+    <a href="https://github.com/8ernity/ORION/releases/download/v0.1.0/ORION_0.1.0_x64-setup.exe"><img src="https://img.shields.io/badge/Windows-v0.1.0%20Installer-95FF14?style=for-the-badge&logo=windows&logoColor=black" alt="Download for Windows" /></a>
+    <a href="https://orion-8ernity.onrender.com"><img src="https://img.shields.io/badge/Web%20App-orion--8ernity.onrender.com-14F5D0?style=for-the-badge" alt="Use ORION in Web" /></a>
     <a href="https://nextjs.org"><img src="https://img.shields.io/badge/Next.js%2016-black?style=for-the-badge&logo=next.js&logoColor=white" alt="Next.js 16" /></a>
-    <a href="https://react.dev"><img src="https://img.shields.io/badge/React%2019-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React 19" /></a>
-    <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript%205-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5" /></a>
-    <a href="https://tailwindcss.com"><img src="https://img.shields.io/badge/Tailwind%20CSS%204-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS 4" /></a>
     <a href="https://fastapi.tiangolo.com"><img src="https://img.shields.io/badge/FastAPI%200.115-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" /></a>
-    <a href="https://www.python.org"><img src="https://img.shields.io/badge/Python%203.11+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" /></a>
-    <a href="https://www.docker.com"><img src="https://img.shields.io/badge/Docker-Sandboxed-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Sandboxed" /></a>
     <a href="#"><img src="https://img.shields.io/badge/Tests-350%20Passed-44CC11?style=for-the-badge&logo=pytest&logoColor=white" alt="Tests 350 Passed" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="License MIT" /></a>
   </p>
 
   <p>
-    <a href="#overview">Overview</a> •
-    <a href="#key-features">Features</a> •
-    <a href="#operator-surfaces">Operator Surfaces</a> •
-    <a href="#autonomous-workflows">Workflows</a> •
-    <a href="#system-architecture">Architecture</a> •
-    <a href="#security--containment-boundaries">Security</a> •
-    <a href="#multi-provider-ai-inference-gateway">AI Gateway</a> •
-    <a href="#quickstart--setup">Quickstart</a> •
-    <a href="#verification--quality-gates">Verification</a> •
+    <a href="#quickstart--setup">Quickstart</a> |
+    <a href="https://orion-8ernity.onrender.com">Use in Web</a> |
+    <a href="https://github.com/8ernity/ORION/releases/download/v0.1.0/ORION_0.1.0_x64-setup.exe">Windows .exe</a> |
+    <a href="#operator-surfaces">Surfaces</a> |
+    <a href="#system-architecture">Architecture</a> |
+    <a href="#security--containment-boundaries">Security</a> |
+    <a href="#multi-provider-ai-inference-gateway">AI Gateway</a> |
     <a href="#core-documentation">Docs</a>
   </p>
+
+  <br />
+  <img src="docs/assets/orion-dashboard.png" alt="ORION Dashboard" width="900" />
 </div>
 
 ---
